@@ -22,7 +22,7 @@ async function setup(startedAt: number, catalogMtime: number) {
     mkdir(codexHome, { recursive: true }),
     mkdir(hostDir, { recursive: true }),
   ]);
-  await writeFile(join(codexHome, 'config.toml'), `model_catalog_json = "${catalog}"\n`);
+  await writeFile(join(codexHome, 'config.toml'), `model_catalog_json = ${JSON.stringify(catalog)}\n`);
   await writeFile(catalog, '{}');
   await utimes(catalog, catalogMtime / 1000, catalogMtime / 1000);
   await writeFile(join(profileDir, 'structured', 'app-server-registry.json'), JSON.stringify({
