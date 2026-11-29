@@ -64,3 +64,17 @@ it('uses the same journal through CODEX_HOME symlinks', async () => {
   await a.episode(3600, '503', 't1'); await a.reset('completed');
   expect(a.record.startedAt).toBeUndefined(); expect(a.record.attempts).toBe(0);
 });
+
+it('starts a new budget once for an identified native turn, even with two observers', async () => {
+  const { a, b } = await fixture();
+  await a.episode(3600, '503', 'first-turn');
+  await a.beginExternalTurn('new-user-turn');
+  await a.episode(3600, '503', 'new-user-turn');
+  const budget = a.record.deadline;
+  await b.beginExternalTurn('new-user-turn');
+  expect(b.record.deadline).toBe(budget);
+  expect(b.record.owner).toEqual(a.record.owner);
+  await a.invalidate('stop');
+  await b.beginExternalTurn('late-user-turn');
+  expect(b.record.blocked).toBe('stop');
+});

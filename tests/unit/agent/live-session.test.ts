@@ -746,9 +746,12 @@ describe('tmux input framing and snapshots', () => {
     expect(
       detectLiveTerminalFailure('Error: Invalid prompt: request blocked'),
     ).toBe('Codex API 拒绝了当前请求（Invalid prompt）。');
-    expect(
-      detectLiveTerminalFailure('◦ Reconnecting... 5/5 (connection timed out)'),
-    ).toBe('Codex API 连接重试已耗尽。');
+    const reconnecting = '◦ Reconnecting... 5/5 (connection timed out)\n└ network error\n';
+    expect(detectLiveTerminalFailure(reconnecting)).toBeUndefined();
+    expect(isLiveTerminalBusy(`${reconnecting}› Ask Codex to do anything`)).toBe(true);
+    const failed = `${reconnecting}■ stream disconnected before completion: Transport error: timeout\n› Ask Codex to do anything`;
+    expect(detectLiveTerminalFailure(failed)).toBe('Codex API 请求失败。');
+    expect(isLiveTerminalBusy(failed)).toBe(false);
     expect(detectLiveTerminalFailure('◦ Reconnecting... 1/5')).toBeUndefined();
     expect(
       detectLiveTerminalFailure('• 文档里的 "Invalid prompt:" 是一个需要解释的错误字符串。'),

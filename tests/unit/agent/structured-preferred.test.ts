@@ -96,4 +96,13 @@ describe('structured first with safe native fallback', () => {
     expect(h.live.run).not.toHaveBeenCalled();
     expect(h.structured.run).not.toHaveBeenCalled();
   });
+
+  it('retains reply delivery status after the bound structured pane exits', async () => {
+    const h = await setup();
+    state.panes[0]!.structured = { endpoint: 'unix:///shared.sock', threadId: 'thread' };
+    vi.spyOn(h.structured.tmux!, 'status').mockResolvedValue({ state: 'invalid', replyDelivery: '本条回复已处理 1/3 段' });
+    await h.adapter.tmux.bind('s', '1', 'om_bind');
+    state.panes = [];
+    await expect(h.adapter.tmux.status('s')).resolves.toMatchObject({ state: 'invalid', replyDelivery: '本条回复已处理 1/3 段' });
+  });
 });

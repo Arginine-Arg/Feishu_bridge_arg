@@ -1488,7 +1488,7 @@ export class LiveTerminalSession {
       // accepted for this turn: positioned tmux history intentionally retains
       // older diagnostics, and scanning that whole capture would falsely fail
       // a later /model or ordinary task before its own input has run.
-      const terminalFailure = accepted
+      const terminalFailure = accepted && !terminalWasBusy
         ? detectLiveTerminalFailure(output.lastAcceptedText())
         : undefined;
       if (terminalFailure) {
@@ -4526,10 +4526,7 @@ export function isLiveTerminalBusy(input: string): boolean {
   // ready classifier handles that evidence without mistaking the composer
   // shown during active work for a completed turn.
   if (isLiveTerminalReady(cleaned)) return false;
-  const recent = cleaned.split('\n').slice(-12).join('\n');
-  return /(?:(?:working|waiting\s+for\s+background\s+terminal)\s*\([^)]*(?:esc|escape)\s+to\s+interrupt|esc(?:ape)?\s+to\s+interrupt|compacting(?:\s+context)?|^\s*[•◦]\s+running\b)/imu.test(
-    recent,
-  );
+  return cleaned.split('\n').slice(-12).some(line => isLiveTerminalBusyLine(line.trim()));
 }
 
 /**
@@ -4602,12 +4599,14 @@ export function detectLiveTerminalFailure(input: string): string | undefined {
     .filter(Boolean)
     .slice(-24);
 
-  for (const line of lines) {
+  const lastReconnect = findLastLine(lines, isLiveReconnectLine);
+  for (const line of lines.slice(lastReconnect + 1)) {
     // Codex renders a terminal-owned failure under the tree connector (for
     // example: "└ Invalid prompt: ..."). Do not match assistant bullets.
-    const terminalLine = line.replace(/^[└│╰⚠✖]\s*/u, '').trim();
+    if (lastReconnect >= 0 && /^[└│╰]/u.test(line)) continue;
+    const terminalLine = line.replace(/^[└│╰⚠✖■]\s*/u, '').trim();
     const isTerminalRow =
-      /^[└│╰⚠✖]/u.test(line) ||
+      /^[└│╰⚠✖■]/u.test(line) ||
       /^(?:error|api error|request failed|authentication failed|connection failed)\b[:\s]/iu.test(
         terminalLine,
       );
@@ -4623,21 +4622,8 @@ export function detectLiveTerminalFailure(input: string): string | undefined {
     if (/(?:authentication|unauthori[sz]ed|invalid api key|login required)/iu.test(terminalLine)) {
       return 'Codex API 认证失败。';
     }
-    if (/(?:api error|request failed|connection failed|network error|service unavailable)/iu.test(terminalLine)) {
+    if (/(?:api error|request failed|connection failed|network error|service unavailable|stream disconnected before completion|connection retr(?:ies|y) (?:are )?exhausted)/iu.test(terminalLine)) {
       return 'Codex API 请求失败。';
-    }
-  }
-
-  // A transient reconnect notice is normal. Exhausting the advertised retry
-  // budget is terminal and should surface immediately instead of waiting for
-  // the regular idle watchdog (which may be configured for many minutes).
-  for (const line of lines) {
-    const retry = line.match(/reconnecting\D*(\d+)\s*\/\s*(\d+)/iu);
-    if (!retry) continue;
-    const attempt = Number.parseInt(retry[1]!, 10);
-    const limit = Number.parseInt(retry[2]!, 10);
-    if (Number.isSafeInteger(attempt) && Number.isSafeInteger(limit) && limit > 0 && attempt >= limit) {
-      return 'Codex API 连接重试已耗尽。';
     }
   }
   return undefined;
@@ -4651,7 +4637,8 @@ function isLiveTerminalReady(input: string): boolean {
   let lastCompletedLine = -1;
   for (const [index, line] of recent.entries()) {
     if (isLiveTerminalBusyLine(line.trim())) lastBusyLine = index;
-    if (/^─+\s*Worked for\b/u.test(line.trim())) lastCompletedLine = index;
+    if (/^─+\s*Worked for\b/u.test(line.trim()) ||
+        (/^■\s/u.test(line.trim()) && detectLiveTerminalFailure(line))) lastCompletedLine = index;
   }
   // The composer and its suggestions remain visible while Codex is working.
   // Their position below Working is not completion evidence. Only a later
@@ -4669,9 +4656,13 @@ function isLiveTerminalReady(input: string): boolean {
 }
 
 function isLiveTerminalBusyLine(trimmed: string): boolean {
-  return /(?:(?:working|waiting\s+for\s+background\s+terminal)\s*\([^)]*(?:esc|escape)\s+to\s+interrupt|esc(?:ape)?\s+to\s+interrupt|compacting(?:\s+context)?|^[•◦]\s+running\b)/iu.test(
+  return isLiveReconnectLine(trimmed) || /(?:(?:working|waiting\s+for\s+background\s+terminal)\s*\([^)]*(?:esc|escape)\s+to\s+interrupt|esc(?:ape)?\s+to\s+interrupt|compacting(?:\s+context)?|^[•◦]\s+running\b)/iu.test(
     trimmed,
   );
+}
+
+function isLiveReconnectLine(trimmed: string): boolean {
+  return /^(?:[•◦]\s*)?(?:reconnecting(?:\.{3}|…)?\s+\d+\s*\/\s*\d+\b|waiting\s+for\s+network\s*\([^)]*(?:esc|escape)\s+to\s+interrupt)/iu.test(trimmed);
 }
 
 export function isLiveTerminalInteraction(input: string): boolean {

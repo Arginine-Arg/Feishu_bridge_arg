@@ -4,7 +4,6 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { writeFileAtomic } from '../../platform/atomic-write';
-import type { Wire } from './rpc';
 
 /**
  * Lifecycle bookkeeping for bridge-spawned Codex App Servers.
@@ -392,7 +391,7 @@ export interface HostReclaimResult {
 
 export async function terminateProfileHosts(
   profileDir: string,
-  options: { force?: boolean; reclaimIdleClients?: boolean; candidateThreadIds?: string[] } = {},
+  options: { force?: boolean; reclaimIdleClients?: boolean } = {},
 ): Promise<HostReclaimResult> {
   const hosts = await readHostRegistry(profileDir);
   let terminated = 0;
@@ -401,18 +400,18 @@ export async function terminateProfileHosts(
     if (!processAlive(host.pid)) continue;
     // A native TUI (`--remote`) keeps an established connection. Killing the
     // server under it breaks that pane ("Connection lost ... could not be
-    // restored"), so an in-use server is only reclaimed when forced.
+    // restored"), so require an explicit idle check before reclaiming it.
     if (!options.force && !(await waitForIdleSocket(host.directory, 750))) {
       // An attached TUI can still be idle. Reclaiming it is what refreshes a
       // cached model catalog; a running turn must keep the server.
-      if (!options.reclaimIdleClients || !(await hostIsIdle(host, options.candidateThreadIds))) {
+      if (!options.reclaimIdleClients || !(await hostIsIdle(host))) {
         inUse += 1;
         continue;
       }
     }
     terminateHost(host.pid);
-    await waitForExit(host.pid);
-    terminated += 1;
+    if (await waitForExit(host.pid)) terminated += 1;
+    else inUse += 1;
   }
   await writeHostRegistry(profileDir, hosts.filter((host) => processAlive(host.pid)));
   return { terminated, inUse };
@@ -422,27 +421,22 @@ export async function terminateProfileHosts(
  * True when every thread loaded by this App Server is idle. A failed probe is
  * treated as busy so a restart never kills a server it cannot inspect.
  */
-export async function hostIsIdle(
-  host: Pick<CodexHostRegistration, 'directory'>,
-  candidateThreadIds: string[] = [],
-): Promise<boolean> {
+export async function hostIsIdle(host: Pick<CodexHostRegistration, 'directory'>): Promise<boolean> {
   const endpoint = join(host.directory, 'server.sock');
   let rpc: import('./rpc').RpcClient | undefined;
   try {
     const { RpcClient } = await import('./rpc');
     rpc = await RpcClient.connect(`ws+unix://${endpoint}:/`);
     await rpc.initialize();
-    const loaded = await rpc.request('thread/loaded/list', {}, 5_000);
-    const loadedIds = (Array.isArray(loaded.data) ? loaded.data : [])
-      .map((item: Wire) => item?.id ?? item?.threadId)
-      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0);
-    // `thread/loaded/list` is empty on some daemon builds even while a thread
-    // is active, so also probe the threads the profile knows about.
-    const ids = [...new Set([...loadedIds, ...candidateThreadIds])];
-    for (const threadId of ids) {
-      const result = await rpc.request('thread/read', { threadId, includeTurns: false }, 10_000);
-      const thread = result.thread ?? result;
-      if (thread?.status?.type === 'active') return false;
+    const deadline = Date.now() + 5_000;
+    const loaded = await rpc.request('thread/loaded/list', { limit: 50 }, deadline - Date.now());
+    if (!Array.isArray(loaded.data) || !loaded.data.length || loaded.nextCursor ||
+        loaded.data.some((id: unknown) => typeof id !== 'string' || !id)) return false;
+    for (const threadId of new Set<string>(loaded.data)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const result = await rpc.request('thread/read', { threadId, includeTurns: false }, remaining);
+      if (result.thread?.id !== threadId || result.thread?.status?.type !== 'idle') return false;
     }
     return true;
   } catch {

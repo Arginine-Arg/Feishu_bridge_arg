@@ -369,6 +369,28 @@ describe('Bridge command contracts', () => {
     expect(lastMarkdown(h.channel)).toContain('bridge 托管');
   });
 
+  it('shows terminal reply progress and mute state without starting an agent', async () => {
+    const h = await createHarness();
+    const status: TmuxBindingStatus = {
+      state: 'invalid',
+      message: '终端已关闭；绑定保留',
+      replyDelivery: '本条回复已处理 2/4 段；预计约 10 秒后重试',
+    };
+    h.agent.tmux = {
+      list: vi.fn(async () => []),
+      bind: vi.fn(),
+      unbind: vi.fn(async () => false),
+      status: vi.fn(async () => status),
+    };
+    h.sessions.setOutputMode('chat-1', 'off');
+
+    await expect(h.run('/tmux status')).resolves.toBe(true);
+    expect(lastMarkdown(h.channel)).toContain('绑定保留');
+    expect(lastMarkdown(h.channel)).toContain('终端回复投递：已静默（/output off）；本条回复已处理 2/4 段；预计约 10 秒后重试');
+    expect(h.agent.runOptions).toHaveLength(0);
+    expect(h.agent.tmux.bind).not.toHaveBeenCalled();
+  });
+
   it('offers a read-only /tmux attach shortcut for the current scope', async () => {
     const h = await createHarness();
     const attachCommand = 'tmux -S /tmp/tmux-2103/default attach -t argbridge-claude-abcd:0.0';

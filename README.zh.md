@@ -6,6 +6,8 @@
 
 [DeepSeek Harness 安装、配置与迁移](./docs/deepseek-harness.md)
 
+[断线后何时会自动续跑](./docs/structured-backend.md#provider-recovery) · [Bridge 稳定性检查与改进清单](./docs/stability-review.zh.md)
+
 `1.23.3` 修复了飞书在 Codex 长时间无进展时提前结束转发的问题。等待提示显示在当前卡片上，Codex 恢复输出后，同一张卡片会继续接收完整正文。结构化 Codex 会话中的 `/recover continue` 会先检查当前任务及待处理审批，确认中断后在原线程发送 `continue`。DeepSeek Harness 会话请先用 `/stop`，确认任务结束后再在同一聊天中发送后续消息。
 
 `1.22.0` 修复 native 退出后切换 provider 无法恢复、以及恢复时沿用旧模型的问题。活动重连不再追加 continue；自动恢复按同一故障阶段一小时计时。subagent 设置支持多个 provider、自动读取模型列表，并按所选优先级为新任务选择可用线路。
@@ -387,7 +389,7 @@ Project RSI 与 MixAgents、历史 Task RSI 是三个不同层次。Bridge 只�
 | `/session [status\|live\|turn]` | 查看终端执行状态。tmux/live 为默认模式；`turn` 仅作为兼容回退 |
 | `/tmux list [socket]` | 仅管理员：列出本机所有存活的 Codex/Claude tmux pane，包含工作目录、agent 类型、已识别 thread、共享 App Server endpoint 和 attach 命令。可选 `-S <绝对 socket 路径>` 或 `-L <名称>` 只扫描一个 tmux server；普通 shell 不会列出 |
 | `/tmux bind <编号\|pane id\|socket::pane id>` | 仅管理员：把当前 chat/topic scope 绑定到列表中的 pane。带有共享 Codex endpoint 的 pane 走 structured 转发，普通 Codex/Claude pane 回退到 live 转发。编号只在最近一次 `/tmux list` 结果内有效 |
-| `/tmux status` | 仅管理员：显示当前 scope 的绑定状态、归属（managed/external）、socket、pane 与接入命令 |
+| `/tmux status` | 仅管理员：显示绑定、接入命令和终端回复投递状态，包括静默、分段进度、最近送达与重试时间；不调用模型 |
 | `/tmux tail [N]` | 仅管理员：显示当前 scope tmux pane 的末尾 `N` 行（默认 27，最大 200） |
 | `/tmux attach` | 仅管理员：返回当前 live 会话可直接执行的只读 tmux 接入命令 |
 | `/tmux unbind` | 仅管理员：解除外部绑定，不影响 pane、session 与 agent。托管 session 会提示改用 `/tmux release` |
@@ -450,7 +452,7 @@ Project RSI 与 MixAgents、历史 Task RSI 是三个不同层次。Bridge 只�
 
 `arg-bridge settings --profile codex` 的主会话模型和子代理线路使用同一份目录，可以分别选择普通模型或路由组。子代理的只读 `/btw`、可写 worker 和 reviewer 共用所选顺序。选择 Magpie 条目时，Codex 必须已经接到 Magpie 网关；settings 会检查并提示。
 
-从终端发起的任务结束后，完整回复会发送到绑定的聊天或话题。Bridge 断开期间可以继续在 tmux 工作。在同一个 tmux 服务里重新打开原 Codex 线程后，Bridge 会重新连接。Bridge 离线期间产生的回复可在终端历史中查看。飞书提交沿用会话原有权限。如果原线程权限超过这次飞书请求允许的权限，Bridge 会拒绝提交，原线程仍可在终端操作。
+从终端发起的任务结束后，完整回复会发送到绑定的聊天或话题。Bridge 断开期间可以继续在 tmux 工作。重连或重启后，只要能读取原 Codex 线程，Bridge 就会补发尚未发送的已完成回复，不重跑任务，也不补发绑定前的历史。若补发暂停，可用 `/tmux status` 查看原因。[补发条件和限制](./docs/structured-backend.md#terminal-replies-after-a-feishu-disconnect)。飞书提交沿用会话原有权限。如果原线程权限超过这次飞书请求允许的权限，Bridge 会拒绝提交，原线程仍可在终端操作。
 
 已在 Linux 用 Codex 和 Magpie 实测 Getrich、Xinlab 和官方 Gemini API。HalfLong 读取模型目录时返回 HTTP 403。DeepSeek Harness、Claude Code 和 OpenCode 各有自己的会话协议，本节的共享线程流程使用 Codex 验证。
 

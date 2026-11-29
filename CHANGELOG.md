@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.24.4
+
+- Backfill completed Codex terminal replies into the original Feishu chat or topic after reconnection. Save the send position for each chunk and never resume the agent or rerun a task to recover a reply.
+- Show terminal reply progress, mute state, last confirmed Feishu delivery and retry timing in `/tmux status`, without a model request.
+- Keep the terminal reply open on the last Codex reconnect attempt. A final structured transport error checks the same turn's status before automatically continuing.
+- Enable bounded recovery for Bridge-managed native Codex sessions even when the Feishu bot is offline. Both clients share the recovery record and the thread's recovery setting.
+- Preserve access and safety refusals as terminal errors. Report Codex reconnects separately from Bridge continuation attempts.
+- Verify that the old bot has stopped and that attached App Servers are idle before reclaiming them on restart.
+
 ## 1.24.3
 
 - `arg-bridge native` now detects a model catalog rewritten after the target App Server started. If the thread is idle, it reclaims the stale server and starts a fresh one, so re-opening a TUI after Magpie changes the catalog shows the current list without a manual kill.

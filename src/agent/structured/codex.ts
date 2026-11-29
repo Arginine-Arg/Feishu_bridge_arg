@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import type {
   AgentEvent,
   AgentRunOptions,
@@ -19,9 +20,20 @@ import { log, redactDiagnosticText } from '../../core/logger';
 import { RecoveryLedger, type RecoveryPhase } from './recovery-ledger';
 import { registerThreadHandoffClient } from './thread-handoff';
 import { isManualRecoveryCommand } from '../native-commands';
+import { BRIDGE_CODEX_INPUT_PREFIX, isTerminalInput } from './input-origin';
 
 const toolItems = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'collabAgentToolCall', 'webSearch', 'imageGeneration', 'dynamicToolCall']);
-export const BRIDGE_CODEX_INPUT_PREFIX = 'arg-bridge-';
+const FINAL_PROVIDER_ERROR_CHECK_MS = 1_000;
+export { BRIDGE_CODEX_INPUT_PREFIX } from './input-origin';
+
+export interface CodexRecoveryOptions {
+  policy: ProviderRecoveryConfig;
+  providerIds: string[];
+  enabled?: boolean;
+  nativeLauncher?: boolean;
+  readEnabled?(): Promise<boolean | undefined>;
+  onEnabledChange?(enabled: boolean): Promise<void>;
+}
 
 export class CodexStructuredSession implements StructuredSession {
   private emit?: (event: AgentEvent) => void;
@@ -52,7 +64,7 @@ export class CodexStructuredSession implements StructuredSession {
   private recoveryEnabled = true;
   private recoverySettingVersion = 0;
   private internalRetries = 0;
-  private providerError?: { turnId: string; error: Wire };
+  private providerError?: { turnId: string; error: Wire; final: boolean };
   private providerRetryTurns = new Set<string>();
   private readonly ledger: RecoveryLedger;
   private ledgerReady: Promise<void> = Promise.resolve();
@@ -68,7 +80,11 @@ export class CodexStructuredSession implements StructuredSession {
   private unregisterHandoff?: () => Promise<void>;
   private handoffBlocked = false;
   private lifecycleInitialized = false;
+  private nativeInputTurnId?: string;
+  private inputOrigin?: { turnId: string; terminal: boolean };
   private retryStallTimer?: NodeJS.Timeout;
+  private retryStallDueAt?: number;
+  private retryStatusReading = false;
   private workingStallTimer?: NodeJS.Timeout;
   private manualRecovery?: { turnId: string; interrupted: boolean };
   private activeTools = new Set<string>();
@@ -84,10 +100,7 @@ export class CodexStructuredSession implements StructuredSession {
     readonly endpoint: string,
     private readonly rpc: RpcClient,
     private readonly brokerTools?: BrokerToolHost,
-    private readonly recovery?: {
-      policy: ProviderRecoveryConfig; providerIds: string[];
-      enabled?: boolean; onEnabledChange?(enabled: boolean): Promise<void>;
-    },
+    private readonly recovery?: CodexRecoveryOptions,
   ) {
     this.ledger = new RecoveryLedger(id);
     this.recoveryEnabled = recovery?.enabled ?? recovery?.policy.enabled !== false;
@@ -105,14 +118,23 @@ export class CodexStructuredSession implements StructuredSession {
     }
     assertCodexThreadPermissionCeiling(this.threadPermissions.sandbox, options.sandbox, options.cwd ?? this.threadPermissions.cwd);
   }
-  async initializeLifecycle(codexHome: string, profile: string, generation = this.endpoint, canRelease?: () => void): Promise<void> {
+  async initializeLifecycle(
+    codexHome: string,
+    profile: string,
+    options: { keepNativeAttached?: boolean; canRelease?: () => void } = {},
+  ): Promise<void> {
     this.lifecycleInitialized = true;
-    this.ledgerReady = this.ledger.persistIn(codexHome, generation);
+    this.ledgerReady = (async () => {
+      const socket = this.endpoint.startsWith('unix://')
+        ? await realpath(this.endpoint.slice('unix://'.length)).catch(() => undefined) : undefined;
+      await this.ledger.persistIn(codexHome, socket ? `unix://${socket}` : this.endpoint);
+    })();
     await this.ledgerReady;
     this.unregisterHandoff = await registerThreadHandoffClient({
       codexHome, threadId: this.id, endpoint: this.endpoint, profile,
       inspect: async () => {
-        canRelease?.();
+        if (options.keepNativeAttached) throw new Error('native 控制连接仍在使用该 thread');
+        options.canRelease?.();
         if (this.emit || this.turnId || this.goalActive || this.pending.size || this.activeTools.size || this.recoveryStarting || this.recoveryChecking || this.manualRecovery) throw new Error('Bot/relay 仍有任务、目标或交互');
         const result = await this.rpc.request('thread/read', { threadId: this.id, includeTurns: false }, 10_000);
         if (result.thread?.status?.type !== 'idle') throw new Error(`线程状态未确认空闲：${result.thread?.status?.type ?? 'unknown'}`);
@@ -204,35 +226,50 @@ export class CodexStructuredSession implements StructuredSession {
         // Other subscribers see our automatic turn/started notification too.
         // Only explicit user input may reset/invalidate the shared journal.
       }
+      if (this.turnId !== p.turn.id) this.internalRetries = 0;
       this.turnId = p.turn.id; this.phase = 'busy'; this.underlyingTurn = 'running';
       this.providerError = undefined;
       this.activeTools.clear();
       this.notifyRecovery('normal');
       this.armWorkingStall(p.turn.id);
+      this.rememberInputOrigin(p.turn.id, p.turn.items);
     }
-    if (message.method === 'error' && p.turnId === this.turnId) {
-      this.providerError = { turnId: p.turnId, error: p.error ?? {} };
+    if ((message.method === 'item/started' || message.method === 'item/completed') && p.turnId && p.turnId === this.turnId && p.item?.type === 'userMessage') {
+      this.rememberInputOrigin(p.turnId, [p.item]);
+    }
+    if (message.method === 'error' && this.turnId && p.turnId === this.turnId) {
+      const previous = this.providerError;
+      const alreadyFinal = previous?.turnId === p.turnId && previous?.final;
+      const final = p.willRetry === false;
+      if (alreadyFinal && (!final || !p.error || !isTransientProviderError(previous?.error))) return;
+      this.providerError = { turnId: p.turnId, error: p.error ?? {}, final: final && Boolean(p.error) };
+      if (final && !alreadyFinal && (isTransientProviderError(p.error) || this.providerRetryTurns.has(p.turnId))) {
+        this.clearWorkingStall();
+        this.watchRetryStall(p.turnId, FINAL_PROVIDER_ERROR_CHECK_MS);
+      }
       if (p.willRetry === true) {
         this.clearWorkingStall();
         this.internalRetries += 1;
+        if (!isTransientProviderError(p.error) || !this.recoveryAllowed()) return;
         const first = !this.providerRetryTurns.has(p.turnId);
         this.providerRetryTurns.add(p.turnId);
         if (!first) {
           const expired = this.ledger.record.deadline !== undefined && Date.now() >= this.ledger.record.deadline;
           this.notifyRecovery(expired ? 'recovery_exhausted' : 'provider_retrying');
-          if (!expired) this.watchRetryStall(p.turnId, p.error);
+          if (!expired) this.watchRetryStall(p.turnId);
         }
         // A retry notice is not a terminal failure. No steer, queued input,
         // interrupt or competing turn/start is permitted here.
-        if (first && isTransientProviderError(p.error)) {
+        if (first) {
           const epoch = this.recoveryEpoch;
           this.queueRecoveryEvent(async () => {
+            await this.refreshRecoveryEnabled();
             if (epoch !== this.recoveryEpoch || !this.recoveryAllowed() || this.turnId !== p.turnId) return;
             if (await this.ledger.episode(this.recovery!.policy.budgetSeconds, redactDiagnosticText(p.error?.message ?? 'Provider reconnect'), p.turnId)) {
               if (epoch !== this.recoveryEpoch || !this.recoveryAllowed() || this.turnId !== p.turnId) return;
               this.armRecoveryDeadline();
               this.notifyRecovery('provider_retrying', true);
-              this.watchRetryStall(p.turnId, p.error);
+              this.watchRetryStall(p.turnId);
             } else this.notifyRecovery(this.ledger.record.phase);
           });
         }
@@ -265,6 +302,11 @@ export class CodexStructuredSession implements StructuredSession {
     }
     if (message.method === 'item/completed') {
       const item = p.item ?? {};
+      if (this.recovery && item.type === 'userMessage' && typeof p.turnId === 'string' && p.turnId === this.turnId &&
+          this.nativeInputTurnId !== p.turnId && !this.emit && !this.stopRequested &&
+          typeof item.clientId === 'string' && item.clientId && !item.clientId.startsWith(BRIDGE_CODEX_INPUT_PREFIX)) {
+        this.observeNativeInput(p.turnId);
+      }
       if (item.type === 'agentMessage') {
         this.completeMessage(p.turnId, item);
       }
@@ -317,10 +359,15 @@ export class CodexStructuredSession implements StructuredSession {
     }
     if (message.method === 'turn/completed' && (!this.turnId || p.turn?.id === this.turnId)) {
       if (!p.turn?.id || this.finishedTurns.has(p.turn.id)) return;
+      this.rememberInputOrigin(p.turn.id, p.turn.items);
       this.clearRetryStall();
       this.clearWorkingStall();
       this.activeTools.clear();
-      for (const item of p.turn.items ?? []) if (item.type === 'agentMessage') this.completeMessage(p.turn.id, item, true);
+      for (const item of p.turn.items ?? []) {
+        if (item.type === 'agentMessage') {
+          this.completeMessage(p.turn.id, item, p.turn.itemsView === 'summary' ? 'summary' : 'terminal');
+        }
+      }
       for (const key of this.deltas.keys()) if (key.startsWith(`${p.turn.id}:`)) this.deltas.delete(key);
       this.finishedTurns.add(p.turn.id);
       if (this.finishedTurns.size > 100) this.finishedTurns.delete(this.finishedTurns.values().next().value!);
@@ -333,10 +380,14 @@ export class CodexStructuredSession implements StructuredSession {
         return;
       }
       if (p.turn.status === 'failed') {
-        const error = p.turn.error ?? (this.providerError?.turnId === p.turn.id ? this.providerError?.error : undefined);
+        const notification = this.providerError;
+        const finalError = notification?.final && notification.turnId === p.turn.id ? notification.error : undefined;
+        const error = finalError && !isTransientProviderError(finalError) ? finalError : p.turn.error ?? finalError;
+        this.providerError = { turnId: p.turn.id, error: error ?? {}, final: true };
         if (!this.scheduleRecovery(p.turn.id, error)) {
           this.cancelRecovery();
-          this.emit?.({ type: 'error', message: error?.message ?? 'Codex turn failed', terminationReason: this.recoveryBlocked ? 'interrupted' : 'failed' }); this.finish();
+          if (this.recovery) this.notifyRecovery(!this.recoveryEnabled ? 'disabled' : this.stopRequested ? 'stopped' : 'needs_attention', true);
+          this.reportProviderFailure(error?.message, error?.additionalDetails);
         }
       }
       else {
@@ -354,11 +405,27 @@ export class CodexStructuredSession implements StructuredSession {
     const turn = typeof turnId === 'string' ? turnId : this.turnId;
     return turn && typeof itemId === 'string' && itemId ? `${turn}:${itemId}` : undefined;
   }
-  private completeMessage(turnId: string, item: Wire, authoritative = false): void {
+  private observeNativeInput(turnId: string): void {
+    this.nativeInputTurnId = turnId;
+    this.recoveryBlocked = false;
+    this.statusChecks = 0;
+    this.queueRecoveryEvent(async () => {
+      await this.refreshRecoveryEnabled();
+      await this.ledger.beginExternalTurn(turnId);
+    });
+    this.armWorkingStall(turnId);
+  }
+  private rememberInputOrigin(turnId: string, items: unknown): void {
+    if (!Array.isArray(items) || this.inputOrigin?.turnId === turnId) return;
+    const user = items.find(item => item?.type === 'userMessage' && Object.hasOwn(item, 'clientId'));
+    if (user) this.inputOrigin = { turnId, terminal: isTerminalInput(user.clientId) };
+  }
+  private completeMessage(turnId: string, item: Wire, source: 'item' | 'summary' | 'terminal' = 'item'): void {
     const key = this.messageKey(turnId, item.id);
     if (!key || typeof item.text !== 'string' || !item.text) return;
     const draft = this.completedMessages.get(key) ?? this.deltas.get(key) ?? '';
-    if (!authoritative && draft.startsWith(item.text) && draft.length > item.text.length) return;
+    if (source === 'summary' && !item.text.startsWith(draft)) return;
+    if (source === 'item' && draft.startsWith(item.text) && draft.length > item.text.length) return;
     this.completedMessages.set(key, item.text);
     if (this.completedMessages.size > 1000) this.completedMessages.delete(this.completedMessages.keys().next().value!);
     this.lastAssistantText = item.text.slice(-2000);
@@ -373,26 +440,31 @@ export class CodexStructuredSession implements StructuredSession {
   }
   private queueRecoveryEvent(work: () => Promise<void>): void {
     this.recoveryEvents = this.recoveryEvents.then(() => this.ledgerReady).then(work).catch(error => {
+      const failedTurnIsWaiting = this.pendingRecoveryTurn !== undefined && this.underlyingTurn === 'terminal';
       this.cancelRecovery(); this.notifyRecovery('needs_attention', true);
       log.fail('agent', error, { step: 'provider-recovery-state' });
+      if (failedTurnIsWaiting) this.failRecovery('自动恢复状态无法保存；未重新提交任务。');
     });
   }
   private recoveryStatus(): ProviderRecoveryStatus {
     const state = this.ledger.record;
+    const latestError = this.providerError?.error.message;
     return {
       state: this.recoveryPhase,
       lastActivityAt: this.lastActivityAt, lastEventAt: this.lastEventAt,
-      lastError: state.lastError ?? this.providerError?.error.message,
+      lastError: typeof latestError === 'string' ? redactDiagnosticText(latestError) : state.lastError,
       waitingReason: this.recoveryPhase === 'working_stalled' ? 'Codex 仍在运行。如果确认任务卡住，可发送 /recover continue。' :
-        this.recoveryPhase === 'provider_retrying' ? 'Codex 原生重试；Bridge 未注入输入' :
-        this.recoveryPhase === 'bridge_backoff' ? '等待退避和终态复核' :
-        this.recoveryPhase === 'recovery_exhausted' ? '故障预算已用尽或不足以下次退避；等待人工处理，底层任务未被中断' :
-        this.recoveryPhase === 'status_unknown' ? '状态查询不可用或本次有界监视已结束；底层任务未被中断' :
+        this.recoveryPhase === 'provider_retrying' ? 'Codex 在重试同一请求；Bridge 未发送新任务。' :
+        this.recoveryPhase === 'bridge_backoff' ? '上一轮已失败；到时间后会再次核实，并在原会话续跑。' :
+        this.recoveryPhase === 'recovery_exhausted' ? '已停止自动续跑，不会中断仍在运行的任务。' :
+        this.recoveryPhase === 'status_unknown' ? '未能确认本轮是否结束；Bridge 未重复提交。' :
         this.recoveryPhase === 'needs_attention' ? state.blocked ?? '无法安全确认恢复结果' : undefined,
       attempts: state.attempts,
+      nativeRetries: this.internalRetries,
       budgetSeconds: this.recovery?.policy.budgetSeconds ?? 3600,
       usedSeconds: state.startedAt === undefined ? 0 : Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000)),
-      nextRecoveryAt: state.nextAt, underlyingTurn: this.underlyingTurn,
+      nextRecoveryAt: this.recoveryPhase === 'bridge_backoff' ? state.nextAt : undefined,
+      underlyingTurn: this.underlyingTurn,
     };
   }
   private notifyRecovery(phase: RecoveryPhase, force = false): void {
@@ -434,11 +506,19 @@ export class CodexStructuredSession implements StructuredSession {
   private recoveryAllowed(): boolean {
     const policy = this.recovery?.policy;
     return Boolean(policy && this.recoveryEnabled && !this.recoveryBlocked && !this.handoffBlocked && this.isAlive() &&
+      !(this.recovery?.nativeLauncher && this.turnId && (this.inputOrigin?.turnId !== this.turnId || !this.inputOrigin.terminal)) &&
       (!policy.providers.length || this.recovery?.providerIds.some(id => policy.providers.includes(id))));
+  }
+  private async refreshRecoveryEnabled(): Promise<void> {
+    if (!this.recovery?.readEnabled) return;
+    const version = this.recoverySettingVersion;
+    const enabled = await this.recovery.readEnabled();
+    if (version === this.recoverySettingVersion) this.recoveryEnabled = enabled ?? this.recovery.policy.enabled;
   }
   private clearRetryStall(): void {
     if (this.retryStallTimer) clearTimeout(this.retryStallTimer);
     this.retryStallTimer = undefined;
+    this.retryStallDueAt = undefined;
   }
   private clearWorkingStall(): void {
     if (this.workingStallTimer) clearTimeout(this.workingStallTimer);
@@ -561,49 +641,80 @@ export class CodexStructuredSession implements StructuredSession {
     }
   }
   /** A finite, non-overlapping metadata monitor. Never fetch full history. */
-  private watchRetryStall(turnId: string, error: Wire): void {
+  private watchRetryStall(turnId: string, firstDelayMs?: number): void {
     const policy = this.recovery?.policy;
-    if (!policy?.retryStallSeconds || !this.recoveryAllowed() || this.retryStallTimer ||
-      this.statusChecks >= policy.maxStatusChecks || this.activeTools.size || this.pending.size) return;
+    if (!policy?.retryStallSeconds || !this.recoveryAllowed() || this.retryStatusReading ||
+      policy.maxStatusChecks === 0 || (firstDelayMs === undefined && this.statusChecks >= policy.maxStatusChecks) ||
+      this.activeTools.size || this.pending.size) return;
     const epoch = this.recoveryEpoch;
-    const delay = Math.min(300, policy.retryStallSeconds * 2 ** Math.min(this.statusChecks, 3));
-    this.retryStallTimer = setTimeout(() => {
-      const timer = this.retryStallTimer;
+    const delay = firstDelayMs ?? Math.min(300, policy.retryStallSeconds * 2 ** Math.min(this.statusChecks, 3)) * 1000;
+    const dueAt = Date.now() + delay;
+    if (this.retryStallDueAt !== undefined && (firstDelayMs === undefined || this.retryStallDueAt <= dueAt)) return;
+    this.clearRetryStall();
+    this.retryStallDueAt = dueAt;
+    const timer = setTimeout(() => {
+      this.retryStatusReading = true;
       this.statusChecks += 1;
       void (async () => {
-        const result = await this.rpc.request('thread/turns/list', { threadId: this.id, limit: 1, sortDirection: 'desc' }, policy.statusTimeoutSeconds * 1000);
+        const result = await this.rpc.request('thread/turns/list', {
+          threadId: this.id, limit: 1, sortDirection: 'desc', itemsView: 'summary',
+        }, policy.statusTimeoutSeconds * 1000);
         if (epoch !== this.recoveryEpoch || this.retryStallTimer !== timer || this.turnId !== turnId) return;
         const latest = result.data?.[0];
-        if (latest?.id !== turnId) { this.notifyRecovery('status_unknown'); return; }
+        if (latest?.id !== turnId) { this.underlyingTurn = 'unknown'; this.notifyRecovery('status_unknown'); return; }
         if (['failed', 'interrupted', 'completed'].includes(latest.status)) {
           this.receive({ method: 'turn/completed', params: { threadId: this.id, turn: latest } });
         } else if (latest.status === 'inProgress') {
-          this.underlyingTurn = 'running'; this.notifyRecovery('provider_retrying');
+          this.underlyingTurn = 'running';
+          this.notifyRecovery(this.providerError?.final ? 'status_unknown' : 'provider_retrying');
         } else this.notifyRecovery('status_unknown');
       })().catch(readError => {
-        if (epoch !== this.recoveryEpoch) return;
+        if (epoch !== this.recoveryEpoch || this.retryStallTimer !== timer || this.turnId !== turnId) return;
         this.underlyingTurn = 'unknown'; this.notifyRecovery('status_unknown');
-        log.warn('agent', 'provider-retry-state-unavailable', { thread: this.id, reason: String(readError) });
+        log.warn('agent', 'provider-retry-state-unavailable', { thread: this.id, reason: redactDiagnosticText(String(readError)) });
       }).finally(() => {
+        this.retryStatusReading = false;
         if (this.retryStallTimer !== timer) return;
         this.clearRetryStall();
         if (epoch === this.recoveryEpoch && this.turnId === turnId) {
-          if (this.statusChecks < policy.maxStatusChecks) this.watchRetryStall(turnId, error);
+          if (this.statusChecks < policy.maxStatusChecks) this.watchRetryStall(turnId);
           else this.notifyRecovery('status_unknown', true);
         }
       });
-    }, delay * 1000);
-    this.retryStallTimer.unref?.();
+    }, delay);
+    this.retryStallTimer = timer;
+    timer.unref?.();
   }
   private failRecovery(message?: string): void {
     this.cancelRecovery();
     if (this.underlyingTurn !== 'terminal') this.emit?.({ type: 'pending', message: message ?? '底层任务状态未知，自动恢复待人工确认。', taskId: this.id });
-    else this.emit?.({ type: 'error', message: message ?? this.ledger.record.lastError ?? this.providerError?.error.message ?? 'Codex turn failed', terminationReason: this.recoveryBlocked ? 'interrupted' : 'failed' });
+    else { this.reportProviderFailure(message ?? this.ledger.record.lastError ?? this.providerError?.error.message); return; }
+    this.finish();
+  }
+  private reportProviderFailure(message: unknown, details?: unknown): void {
+    const text = typeof message === 'string' ? message : 'Codex turn failed';
+    const cause = typeof details === 'string' ? details : '';
+    const hint = /\b403\b|forbidden|unauthori[sz]ed/iu.test(`${text}\n${cause}`)
+      ? '\n供应商拒绝了访问，未自动续跑。请检查账号权限和 API 地址。' : '';
+    this.emit?.({ type: 'error', message: redactDiagnosticText(text) + hint, terminationReason: this.recoveryBlocked ? 'interrupted' : 'failed' });
+    this.finish();
+  }
+  private deferRecovery(message = '无法确认可以安全续跑；未提交新任务。请查看 /recover status。'): void {
+    this.underlyingTurn = 'unknown';
+    this.notifyRecovery('needs_attention', true);
+    this.failRecovery(message);
+  }
+  private finishStoppedRecovery(): void {
+    this.cancelRecovery();
+    this.notifyRecovery('stopped', true);
+    this.emit?.({ type: 'done', terminationReason: 'interrupted' });
     this.finish();
   }
   private scheduleRecovery(failedTurnId: string, error: Wire | undefined): boolean {
     const policy = this.recovery?.policy;
     if (!policy || !this.recoveryAllowed() || this.pending.size || !isTransientProviderError(error)) return false;
+    const terminalReply = this.inputOrigin?.turnId === failedTurnId && this.inputOrigin.terminal && (!this.emit || this.waitingForPriorTurn);
+    if (this.recovery?.nativeLauncher && !terminalReply) return false;
     this.clearRetryStall();
     const epoch = this.recoveryEpoch;
     if (this.pendingRecoveryTurn === failedTurnId) return true;
@@ -611,7 +722,9 @@ export class CodexStructuredSession implements StructuredSession {
     const goalWasActive = this.goalActive;
     this.phase = 'busy';
     this.queueRecoveryEvent(async () => {
-      if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
+      await this.refreshRecoveryEnabled();
+      if (epoch !== this.recoveryEpoch) return;
+      if (!this.recoveryAllowed()) { this.failRecovery(error?.message); return; }
       const owned = await this.ledger.episode(policy.budgetSeconds, redactDiagnosticText(error?.message ?? 'Codex turn failed'), failedTurnId);
       if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
       if (!owned) {
@@ -643,24 +756,38 @@ export class CodexStructuredSession implements StructuredSession {
         this.recoveryTimer = undefined;
         this.pendingRecoveryTurn = undefined;
         const previous = this.recoveryWork;
-        this.recoveryWork = previous.then(() => this.performRecovery(failedTurnId, error, epoch, ledgerEpoch, goalWasActive));
+        this.recoveryWork = previous.then(() => this.performRecovery(failedTurnId, error, epoch, ledgerEpoch, goalWasActive, terminalReply)).catch(failure => {
+          if (epoch !== this.recoveryEpoch) return;
+          log.fail('agent', failure, { step: 'provider-recovery-reconcile' });
+          this.deferRecovery('无法确认自动续跑的结果；未重复提交。请查看 /recover status。');
+        });
       }, delay);
       this.recoveryTimer.unref?.();
     });
     return true;
   }
-  private async performRecovery(failedTurnId: string, error: Wire | undefined, epoch: number, ledgerEpoch: number, goalWasActive: boolean): Promise<void> {
+  private async performRecovery(failedTurnId: string, error: Wire | undefined, epoch: number, ledgerEpoch: number, goalWasActive: boolean, terminalReply: boolean): Promise<void> {
     if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
     let submitted = false;
     this.recoveryChecking = true;
     try {
-      const result = await this.rpc.request('thread/turns/list', { threadId: this.id, limit: 1, sortDirection: 'desc' }, this.recovery!.policy.statusTimeoutSeconds * 1000);
+      await this.refreshRecoveryEnabled();
+      if (epoch !== this.recoveryEpoch) return;
+      if (!this.recoveryAllowed()) { this.failRecovery(error?.message); return; }
+      const result = await this.rpc.request('thread/turns/list', {
+        threadId: this.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      }, this.recovery!.policy.statusTimeoutSeconds * 1000);
       if (epoch !== this.recoveryEpoch || !this.recoveryAllowed() || this.turnId) return;
-      if (this.pending.size || this.activeTools.size) { this.notifyRecovery('needs_attention', true); this.finish(); return; }
+      if (this.pending.size || this.activeTools.size) { this.deferRecovery(); return; }
       const latest = result.data?.[0];
       if (latest?.id !== failedTurnId || latest.status !== 'failed') {
         if (latest?.status === 'inProgress') { this.turnId = latest.id; this.underlyingTurn = 'running'; this.notifyRecovery('normal'); }
-        else { this.notifyRecovery('needs_attention', true); this.finish(); }
+        else this.deferRecovery();
+        return;
+      }
+      if (latest.error && !isTransientProviderError(latest.error)) {
+        this.notifyRecovery('needs_attention', true);
+        this.failRecovery(latest.error.message);
         return;
       }
       if (goalWasActive) {
@@ -668,11 +795,17 @@ export class CodexStructuredSession implements StructuredSession {
         if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
         if (goal.goal?.status !== 'active') { await this.ledger.invalidate('goal_paused'); this.notifyRecovery('needs_attention', true); this.finish(); return; }
       }
-      const operation = await this.ledger.reserve(failedTurnId, ledgerEpoch, this.recovery!.policy.maxAttempts);
+      const operation = await this.ledger.reserve(failedTurnId, ledgerEpoch, this.recovery!.policy.maxAttempts, terminalReply);
+      if (epoch !== this.recoveryEpoch || this.turnId) return;
+      if (this.ledger.record.blocked === 'stop') { this.finishStoppedRecovery(); return; }
       if (!operation) { this.notifyRecovery(this.ledger.record.phase, true); this.failRecovery(error?.message); return; }
-      if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
       await this.ledger.refresh();
-      if (this.ledger.record.epoch !== ledgerEpoch || this.ledger.record.blocked || epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
+      if (epoch !== this.recoveryEpoch || this.turnId) return;
+      if (this.ledger.record.blocked === 'stop') { this.finishStoppedRecovery(); return; }
+      if (this.ledger.record.epoch !== ledgerEpoch || this.ledger.record.blocked || this.pending.size || this.activeTools.size) {
+        this.deferRecovery();
+        return;
+      }
       this.recoveryStarting = true;
       this.recoveryChecking = false;
       submitted = true;
@@ -680,10 +813,13 @@ export class CodexStructuredSession implements StructuredSession {
       await this.ledger.acknowledge(failedTurnId, started.turn?.id);
       if (!started.turn?.id) throw new Error('turn/start 缺少确认 ID');
       this.recoveryTurnIds.add(started.turn.id);
-      if (!this.finishedTurns.has(started.turn.id)) {
+      if (!this.finishedTurns.has(started.turn.id) && (!this.turnId || this.turnId === started.turn.id)) {
+        if (this.turnId !== started.turn.id) this.internalRetries = 0;
         this.turnId = started.turn.id; this.underlyingTurn = 'running'; this.phase = 'busy';
+        if (!this.retryStallTimer) this.armWorkingStall(started.turn.id);
       }
-      if (epoch !== this.recoveryEpoch && this.stopRequested && !this.finishedTurns.has(started.turn.id)) {
+      if ((this.ledger.record.blocked === 'stop' || (epoch !== this.recoveryEpoch && this.stopRequested)) &&
+          !this.finishedTurns.has(started.turn.id)) {
         await this.rpc.request('turn/interrupt', { threadId: this.id, turnId: started.turn.id });
       }
       // off/teardown leave an already accepted backend turn intact.
@@ -709,7 +845,9 @@ export class CodexStructuredSession implements StructuredSession {
     // of metadata/item reads; never replay the turn/start mutation.
     for (let check = 0; check < 4 && Date.now() < deadline; check += 1) {
       try {
-        const result = await this.rpc.request('thread/turns/list', { threadId: this.id, limit: 2, sortDirection: 'desc' }, Math.max(1, deadline - Date.now()));
+        const result = await this.rpc.request('thread/turns/list', {
+          threadId: this.id, limit: 2, sortDirection: 'desc', itemsView: 'summary',
+        }, Math.max(1, deadline - Date.now()));
         if (epoch !== this.recoveryEpoch) return;
         let accepted = result.data?.find((turn: Wire) => turn.id === turnId || turn.items?.some((item: Wire) => item.type === 'userMessage' && operationId && item.clientId === operationId));
         if (!accepted && operationId) {
@@ -725,7 +863,10 @@ export class CodexStructuredSession implements StructuredSession {
           await this.ledger.acknowledge(failedTurnId, accepted.id);
           this.recoveryTurnIds.add(accepted.id);
           if (this.finishedTurns.has(accepted.id)) return;
-          if (accepted.status === 'inProgress') { this.turnId = accepted.id; this.underlyingTurn = 'running'; this.notifyRecovery('normal'); return; }
+          if (accepted.status === 'inProgress') {
+            this.turnId = accepted.id; this.underlyingTurn = 'running';
+            this.notifyRecovery('normal'); this.armWorkingStall(accepted.id); return;
+          }
           this.turnId = accepted.id;
           this.receive({ method: 'turn/completed', params: { threadId: this.id, turn: accepted } });
           return;
@@ -780,6 +921,7 @@ export class CodexStructuredSession implements StructuredSession {
     this.cancelRecovery(); this.statusChecks = 0;
     if (!options.liveInputMode || /^\/goal\s+(?!pause\b|clear\b|status\b|edit\b)/.test(options.prompt)) {
       this.recoveryBlocked = false; this.stopRequested = false;
+      this.internalRetries = 0;
     }
     this.providerRetryTurns.clear();
     this.lastUserText = options.prompt.slice(0, 800);
@@ -791,6 +933,7 @@ export class CodexStructuredSession implements StructuredSession {
     try {
       if (this.recovery || this.lifecycleInitialized) {
         await this.ledgerReady;
+        await this.refreshRecoveryEnabled();
         if (!options.liveInputMode) await this.ledger.reset('user_input');
       }
     } catch (error) {
@@ -833,9 +976,8 @@ export class CodexStructuredSession implements StructuredSession {
         const result = await this.rpc.request('turn/start', {
           threadId: this.id,
           input,
-          ...(this.threadPermissions
-            ? { clientUserMessageId: BRIDGE_CODEX_INPUT_PREFIX + randomUUID() }
-            : codexTurnPermissionOverrides(options.sandbox, options.cwd)),
+          clientUserMessageId: BRIDGE_CODEX_INPUT_PREFIX + randomUUID(),
+          ...(this.threadPermissions ? {} : codexTurnPermissionOverrides(options.sandbox, options.cwd)),
         });
         if (!this.finishedTurns.has(result.turn?.id)) {
           this.turnId = result.turn?.id ?? this.turnId;
@@ -873,7 +1015,7 @@ export class CodexStructuredSession implements StructuredSession {
         if (this.turnId && isTransientProviderError(this.providerError?.error)) {
           this.statusChecks = 0;
           this.armRecoveryDeadline();
-          this.watchRetryStall(this.turnId, this.providerError!.error);
+          this.watchRetryStall(this.turnId, this.providerError?.final ? FINAL_PROVIDER_ERROR_CHECK_MS : undefined);
         }
         return [textEvent(`自动恢复已开启；保留原故障阶段的 ${this.recovery?.policy.budgetSeconds ? this.recovery.policy.budgetSeconds / 60 : 60} 分钟预算，不重置，也不续跑已停止的任务。`)];
       }
@@ -893,6 +1035,7 @@ export class CodexStructuredSession implements StructuredSession {
       }
       if (action === 'status') {
         await this.ledgerReady;
+        await this.refreshRecoveryEnabled();
         await this.ledger.refresh();
         const policy = this.recovery?.policy;
         return [textEvent(JSON.stringify({
@@ -1017,6 +1160,8 @@ export class CodexStructuredSession implements StructuredSession {
     this.providerError = undefined;
     this.providerRetryTurns.clear();
     await this.ledgerReady;
+    await this.ledger.refresh();
+    acted ||= this.ledger.record.phase === 'bridge_backoff' && this.ledger.record.nextAt !== undefined;
     await this.ledger.invalidate('stop');
     this.notifyRecovery('stopped', true);
     try { await this.syncState(); } catch { /* keep local state */ }
@@ -1151,9 +1296,13 @@ export class CodexStructuredSession implements StructuredSession {
     }
     catch { /* Older servers may lack goals; ordinary turns remain available. */ }
     try {
-      const result = await this.rpc.request('thread/turns/list', { threadId: this.id, limit: 1, sortDirection: 'desc' });
+      const turnIdBeforeRead = this.turnId;
+      const result = await this.rpc.request('thread/turns/list', {
+        threadId: this.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      });
+      if (this.turnId !== turnIdBeforeRead) return;
       if (!Array.isArray(result.data)) return;
-      const active = result.data?.find((turn: Wire) => turn.status === 'inProgress');
+      const active = result.data?.find((turn: Wire) => turn.status === 'inProgress' && !this.finishedTurns.has(turn.id));
       if (active) {
         this.turnId = active.id; this.phase = 'busy'; this.underlyingTurn = 'running';
         this.armWorkingStall(active.id);
@@ -1163,7 +1312,9 @@ export class CodexStructuredSession implements StructuredSession {
         this.turnId = undefined;
         const latest = result.data?.[0];
         if (latest?.status === 'failed' && this.ledger.record.startedAt !== undefined && !this.ledger.record.blocked && !this.stopRequested) {
-          const error = latest.error ?? { message: this.ledger.record.lastError };
+          const savedError = this.ledger.record.failedTurnId === latest.id && this.ledger.record.phase === 'bridge_backoff'
+            ? this.ledger.record.lastError : undefined;
+          const error = latest.error ?? (savedError ? { message: savedError } : undefined);
           this.scheduleRecovery(latest.id, error);
         }
       }

@@ -96,7 +96,9 @@ describe('structured transport contracts', () => {
     rpc.emit('message', { method: 'turn/completed', params: { threadId: 'parent', turn: { id: 'main-turn', status: 'completed' } } });
     await child.discardSide();
     await turn;
-    expect(rpc.request.mock.calls.filter(call => call[0] === 'turn/start')).toEqual([['turn/start', { threadId: 'child', input: [{ type: 'text', text: 'Exact side question' }] }]]);
+    expect(rpc.request.mock.calls.filter(call => call[0] === 'turn/start')).toEqual([['turn/start', {
+      threadId: 'child', input: [{ type: 'text', text: 'Exact side question' }], clientUserMessageId: expect.stringMatching(/^arg-bridge-/),
+    }]]);
     expect(rpc.request.mock.calls.filter(call => call[0] === 'turn/interrupt')).toEqual([['turn/interrupt', { threadId: 'child', turnId: 'child-turn' }]]);
     expect(rpc.request.mock.calls.filter(call => call[0] === 'thread/unsubscribe')).toEqual([['thread/unsubscribe', { threadId: 'child' }]]);
     await main.close();
@@ -182,7 +184,9 @@ describe('structured transport contracts', () => {
     let finished = false;
     const done = session.submit({ runId: 'run', prompt: 'exact\nuser input', cwd: '/test' }, event => events.push(event), new AbortController().signal).then(() => { finished = true; });
     await Promise.resolve();
-    expect(rpc.request).toHaveBeenCalledWith('turn/start', { threadId: 'main', input: [{ type: 'text', text: 'exact\nuser input' }] });
+    expect(rpc.request).toHaveBeenCalledWith('turn/start', {
+      threadId: 'main', input: [{ type: 'text', text: 'exact\nuser input' }], clientUserMessageId: expect.stringMatching(/^arg-bridge-/),
+    });
     rpc.emit('message', { method: 'item/agentMessage/delta', params: { threadId: 'main', turnId: 'turn-1', itemId: 'a', delta: 'hello' } });
     rpc.emit('message', { method: 'turn/completed', params: { threadId: 'side', turn: { id: 'side-turn', status: 'completed' } } });
     await new Promise(resolve => setTimeout(resolve, 30)); expect(finished).toBe(false);
@@ -202,6 +206,7 @@ describe('structured transport contracts', () => {
     expect(rpc.request).toHaveBeenCalledWith('turn/start', {
       threadId: 'main',
       input: [{ type: 'text', text: 'task' }],
+      clientUserMessageId: expect.stringMatching(/^arg-bridge-/),
       sandboxPolicy: { type: 'dangerFullAccess' },
       approvalPolicy: 'never',
     });

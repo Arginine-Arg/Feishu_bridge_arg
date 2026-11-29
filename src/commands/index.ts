@@ -1270,7 +1270,7 @@ async function handleSession(args: string, ctx: CommandContext): Promise<void> {
       ? `运行中（run \`${active.run.runId.slice(0, 8)}…\`）`
       : '无运行任务';
     const terminal = await ctx.agent.tmux?.status(ctx.scope, effectiveWorkspaceCwd(ctx));
-    const terminalText = formatTmuxStatus(terminal);
+    const terminalText = formatTmuxStatus(terminal, ctx.sessions.getOutputMode(ctx.scope) === 'off');
     await reply(
       ctx,
       `当前 agent session 模式：\`${label}\`\n当前 scope：${runStatus}${terminalText ? `\n\n${terminalText}` : ''}\n\n用法：\`/session live\` 或 \`/session turn\`；完整运行状态用 \`/status\`。`,
@@ -1371,7 +1371,7 @@ async function handleTmux(args: string, ctx: CommandContext): Promise<void> {
     }
     if (action === 'status') {
       const status = await tmux.status(ctx.scope, effectiveWorkspaceCwd(ctx));
-      await reply(ctx, formatTmuxStatus(status) || '当前 scope 尚未创建或绑定 tmux terminal。');
+      await reply(ctx, formatTmuxStatus(status, ctx.sessions.getOutputMode(ctx.scope) === 'off') || '当前 scope 尚未创建或绑定 tmux terminal。');
       return;
     }
     if (action === 'attach') {
@@ -1520,11 +1520,12 @@ function shellQuoteForCommand(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function formatTmuxStatus(status: TmuxBindingStatus | undefined): string {
+function formatTmuxStatus(status: TmuxBindingStatus | undefined, muted: boolean): string {
   if (!status || status.state === 'none') return '';
+  const delivery = status.replyDelivery ? `\n终端回复投递：${muted ? '已静默（/output off）；' : ''}${status.replyDelivery}` : '';
   if (status.state === 'invalid') {
-    if (status.message?.includes('绑定保留')) return `tmux：${status.message}\n在原 pane 手动 resume 后可继续，无需解绑。`;
-    return `tmux 绑定状态：失效（${status.message ?? '目标不可用'}）\n请运行 \`/tmux unbind\`。`;
+    if (status.message?.includes('绑定保留')) return `tmux：${status.message}\n在原 pane 手动 resume 后可继续，无需解绑。${delivery}`;
+    return `tmux 绑定状态：失效（${status.message ?? '目标不可用'}）\n请运行 \`/tmux unbind\`。${delivery}`;
   }
   const terminal = status.terminal ?? (status.target
     ? {
@@ -1534,12 +1535,13 @@ function formatTmuxStatus(status: TmuxBindingStatus | undefined): string {
         ownership: status.target.ownership,
       }
     : undefined);
-  if (!terminal) return `tmux 状态：${status.state}`;
+  if (!terminal) return `tmux 状态：${status.state}${delivery}`;
   return [
     `tmux 状态：${status.state === 'external' ? '外部绑定' : 'bridge 托管'}`,
     `socket：\`${terminal.socketPath}\``,
     `target：\`${terminal.target}\``,
     ...(status.message ? [`连接：${status.message}`] : []),
+    ...(delivery ? [delivery.trimStart()] : []),
     `监督命令：\`${terminal.attachCommand}\``,
   ].join('\n');
 }

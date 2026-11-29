@@ -72,6 +72,7 @@ export interface ProviderRecoveryStatus {
   lastError?: string;
   waitingReason?: string;
   attempts: number;
+  nativeRetries?: number;
   budgetSeconds: number;
   usedSeconds: number;
   nextRecoveryAt?: number;

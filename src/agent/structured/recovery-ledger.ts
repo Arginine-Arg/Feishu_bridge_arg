@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path';
 import { withConfigFileLock } from '../../config/profile-store';
 import { writeFileAtomic } from '../../platform/atomic-write';
 import { processAlive } from './host-registry';
+import { TERMINAL_RECOVERY_INPUT_PREFIX } from './input-origin';
 
 export type RecoveryPhase = 'normal' | 'tool_running' | 'working_stalled' | 'provider_retrying' | 'bridge_backoff' |
   'recovery_exhausted' | 'needs_attention' | 'status_unknown' | 'disabled' | 'stopped';
@@ -27,6 +28,7 @@ export interface RecoveryRecord {
   lastError?: string;
   nextAt?: number;
   failedTurnId?: string;
+  externalTurnId?: string;
   generation?: string;
   blocked?: string;
   owner?: { pid: number; start?: string; token: string };
@@ -115,14 +117,15 @@ export class RecoveryLedger {
     });
   }
 
-  async reserve(failedTurnId: string, epoch: number, maxAttempts: number): Promise<RecoveryOperation | undefined> {
+  async reserve(failedTurnId: string, epoch: number, maxAttempts: number, terminalReply = false): Promise<RecoveryOperation | undefined> {
     return this.change(async state => {
       if (epoch !== state.epoch || state.blocked || !await this.claim(state)) return;
       if (!state.deadline || Date.now() >= state.deadline || (maxAttempts > 0 && state.attempts >= maxAttempts)) {
         state.phase = 'recovery_exhausted'; state.nextAt = undefined; return;
       }
       if (state.operations[failedTurnId]) return;
-      const id = `arg-bridge-recovery-${createHash('sha256').update(`${this.threadId}:${state.episodeId}:${failedTurnId}:${epoch}`).digest('hex').slice(0, 32)}`;
+      const prefix = terminalReply ? TERMINAL_RECOVERY_INPUT_PREFIX : 'arg-bridge-recovery-';
+      const id = prefix + createHash('sha256').update(`${this.threadId}:${state.episodeId}:${failedTurnId}:${epoch}`).digest('hex').slice(0, 32);
       const operation: RecoveryOperation = { id, failedTurnId, state: 'reserved', createdAt: Date.now() };
       state.operations[failedTurnId] = operation;
       state.attempts += 1; state.nextAt = undefined;
@@ -140,13 +143,22 @@ export class RecoveryLedger {
 
   /** Only explicit user work or an authoritative successful turn resets time. */
   async reset(reason: 'user_input' | 'completed'): Promise<void> {
+    await this.change(state => this.resetEpisode(state, reason === 'user_input'));
+  }
+
+  async beginExternalTurn(turnId: string): Promise<void> {
     await this.change(state => {
-      state.epoch += 1; state.startedAt = undefined; state.deadline = undefined;
-      state.episodeId = undefined; state.attempts = 0; state.nextAt = undefined;
-      state.blocked = undefined; state.phase = 'normal'; state.lastError = undefined;
-      if (reason === 'user_input') state.owner = undefined;
-      // Keep the tombstones: a late duplicate failure must never run twice.
+      if (state.externalTurnId === turnId || state.blocked === 'off' || state.blocked === 'stop') return;
+      state.externalTurnId = turnId;
+      this.resetEpisode(state, true);
     });
+  }
+
+  private resetEpisode(state: RecoveryRecord, clearOwner: boolean): void {
+    state.epoch += 1; state.startedAt = undefined; state.deadline = undefined;
+    state.episodeId = undefined; state.attempts = 0; state.nextAt = undefined;
+    state.blocked = undefined; state.phase = 'normal'; state.lastError = undefined;
+    if (clearOwner) state.owner = undefined;
   }
 
   async invalidate(reason: string): Promise<void> {

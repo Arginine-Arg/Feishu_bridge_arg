@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-  loaded: [] as Array<{ id: string }>,
-  status: 'idle' as 'idle' | 'active',
+  loaded: { data: ['first', 'second'] } as { data?: unknown; nextCursor?: string },
+  statuses: {} as Record<string, string | undefined>,
   fail: false,
 }));
 
@@ -12,9 +12,9 @@ vi.mock('../../../src/agent/structured/rpc', () => ({
       if (state.fail) throw new Error('connect failed');
       return {
         initialize: vi.fn(async () => {}),
-        request: vi.fn(async (method: string) => {
-          if (method === 'thread/loaded/list') return { data: state.loaded };
-          return { thread: { status: { type: state.status } } };
+        request: vi.fn(async (method: string, params: { threadId: string }) => {
+          if (method === 'thread/loaded/list') return state.loaded;
+          return { thread: { id: params.threadId, status: { type: state.statuses[params.threadId] } } };
         }),
         close: vi.fn(),
       };
@@ -27,17 +27,17 @@ import { hostIsIdle } from '../../../src/agent/structured/host-registry';
 const host = { directory: '/tmp/host' };
 
 describe('host idle probe', () => {
-  it('is idle when every loaded thread is idle', async () => {
-    state.loaded = [{ id: 'a' }, { id: 'b' }];
-    state.status = 'idle';
+  beforeEach(() => {
+    state.loaded = { data: ['first', 'second'] };
+    state.statuses = { first: 'idle', second: 'idle' };
     state.fail = false;
+  });
+  it('is idle when every loaded thread is idle', async () => {
     await expect(hostIsIdle(host)).resolves.toBe(true);
   });
 
-  it('is busy when any loaded thread is active', async () => {
-    state.loaded = [{ id: 'a' }];
-    state.status = 'active';
-    state.fail = false;
+  it.each(['active', 'notLoaded', undefined])('requires every thread to be confirmed idle, not %s', async status => {
+    state.statuses.second = status;
     await expect(hostIsIdle(host)).resolves.toBe(false);
   });
 
@@ -46,10 +46,10 @@ describe('host idle probe', () => {
     await expect(hostIsIdle(host)).resolves.toBe(false);
   });
 
-  it('probes known threads when the loaded list is empty', async () => {
-    state.loaded = [];
-    state.status = 'active';
-    state.fail = false;
-    await expect(hostIsIdle(host, ['known-thread'])).resolves.toBe(false);
-  });
+  it.each([{ data: [] }, { data: [{ id: 'first' }] }, { data: ['first'], nextCursor: 'next' }, {}])(
+    'preserves the server when its thread list is incomplete or cannot be verified: %j', async loaded => {
+      state.loaded = loaded;
+      await expect(hostIsIdle(host)).resolves.toBe(false);
+    },
+  );
 });

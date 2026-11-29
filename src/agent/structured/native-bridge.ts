@@ -4,6 +4,7 @@ import { mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ProfileConfig, SubagentConfig } from '../../config/profile-schema';
+import { normalizeProviderRecovery } from '../../config/provider-recovery';
 import { loadRootConfig } from '../../config/profile-store';
 import { materializeCcSwitchBrokerRuntime } from '../../integrations/cc-switch-provider';
 import { readCcSwitchCurrentProvider } from '../../integrations/cc-switch';
@@ -44,11 +45,11 @@ import {
   waitForIdleSocket,
 } from './host-registry';
 import { RpcClient, type Wire } from './rpc';
+import { codexRecoveryOptions } from './recovery-controls';
 import { resolveAppServerSocketPath } from './socket-security';
 import { discoverCodexThreadWriterOwners } from './thread-owner';
 import {
   acquireNativeThreadLease,
-  registerThreadHandoffClient,
   releaseThreadHandoffClients,
   withHostConnectionLock,
 } from './thread-handoff';
@@ -224,7 +225,6 @@ export async function createNativeBridgeSession(
     leases.push(await acquireNativeThreadLease(codexHome, id, input.profileName)); leased.add(id);
   };
   let bridge: NativeBridgeSession | undefined;
-  let unregister: (() => Promise<void>) | undefined;
   try {
     if (input.threadId?.trim()) await claim(input.threadId.trim());
     if (input.adoptThreadId?.trim()) {
@@ -234,24 +234,17 @@ export async function createNativeBridgeSession(
     }
     bridge = await createNativeBridgeSessionInternal(input);
     await claim(bridge.threadId);
-    unregister = await registerThreadHandoffClient({
-      codexHome,
-      threadId: bridge.threadId,
-      endpoint: bridge.endpoint,
-      profile: input.profileName,
-      inspect: async () => { throw new Error('native 控制连接仍在使用该 thread'); },
-      release: async () => {},
-    });
+    await bridge.session?.initializeLifecycle(codexHome, input.profileName, { keepNativeAttached: true });
     for (const lease of leases) await lease.attached();
+    await bridge.session?.syncState();
     const close = bridge.close;
     let closing: Promise<void> | undefined;
     bridge.close = () => closing ??= (async () => {
-      try { await unregister?.(); await close(); }
+      try { await close(); }
       finally { for (const lease of leases) await lease.release(); }
     })();
     return bridge;
   } catch (error) {
-    await unregister?.();
     await bridge?.close();
     for (const lease of leases) await lease.release();
     throw error;
@@ -440,6 +433,7 @@ async function createNativeBridgeSessionInternal(
   let providerRebound = false;
   let controller: BrokerToolController | undefined;
   let session: CodexStructuredSession | undefined;
+  let effectiveProvider: string | undefined;
   let sessionCwd = input.cwd;
   const owned = ownsHost;
 
@@ -496,6 +490,7 @@ async function createNativeBridgeSessionInternal(
         );
       }
       markerThreadId = existingThread;
+      effectiveProvider = resumed.modelProvider ?? resumed.thread?.modelProvider;
       if (typeof resumed.cwd === 'string' && resumed.cwd) sessionCwd = resumed.cwd;
       else if (typeof resumed.thread?.cwd === 'string' && resumed.thread.cwd) sessionCwd = resumed.thread.cwd;
       if (providerSelection) {
@@ -651,7 +646,19 @@ async function createNativeBridgeSessionInternal(
         providerCompatibility?.resumeProvider,
       );
     }
-    session = new CodexStructuredSession(markerThreadId, endpoint, rpc, controller);
+    const policy = normalizeProviderRecovery(input.config.codex?.providerRecovery);
+    const runningHost = policy.providers.length
+      ? (await readHostRegistry(input.profileDir)).find(record => record.directory === host.directory)?.runtimeIdentity
+      : undefined;
+    const recovery = await codexRecoveryOptions({
+      profileDir: input.profileDir,
+      threadId: markerThreadId,
+      policy,
+      providerIds: [providerSelection?.ccSwitchProviderId ?? runningHost?.ccSwitchProviderId, providerSelection?.modelProvider ?? runningHost?.codexProviderId,
+        effectiveProvider ?? providerCompatibility?.resumeProvider ?? (!existingThread ? prepared.runtimeIdentity?.codexProviderId : undefined)]
+        .filter((id): id is string => typeof id === 'string' && !!id),
+    });
+    session = new CodexStructuredSession(markerThreadId, endpoint, rpc, controller, { ...recovery, nativeLauncher: true });
     return {
       mode,
       threadId: markerThreadId,

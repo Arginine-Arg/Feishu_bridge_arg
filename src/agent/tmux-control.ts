@@ -63,12 +63,13 @@ export interface TmuxBindingStatus {
   target?: TmuxPaneTarget;
   terminal?: TmuxTerminalTarget;
   message?: string;
+  replyDelivery?: string;
 }
 
 export interface AgentTmuxControl {
   list(socket?: string): Promise<TmuxPaneTarget[]>;
   bind(scopeId: string, selector: string, replyAnchor?: string): Promise<TmuxPaneTarget>;
-  relayTerminalReplies?(send: (reply: TerminalReply) => Promise<void>): () => void;
+  relayTerminalReplies?(send: TerminalReplySender, account: string): () => Promise<void>;
   unbind(scopeId: string): Promise<boolean>;
   /** Release a Bridge-managed tmux session without killing its pane/process. */
   releaseManaged?(scopeId: string, cwd?: string): Promise<boolean>;
@@ -103,7 +104,10 @@ export interface TerminalReply {
   replyAnchor: string;
   turnId: string;
   text: string;
+  uuid: string;
 }
+
+export type TerminalReplySender = (reply: TerminalReply) => Promise<void | 'muted'>;
 
 interface TmuxBindingsFile {
   version: 1;

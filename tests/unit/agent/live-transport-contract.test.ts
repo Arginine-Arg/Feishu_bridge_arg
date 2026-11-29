@@ -8,7 +8,7 @@ import type { AgentEvent } from '../../../src/agent/types';
 
 const tmuxIt = process.platform === 'linux' && spawnSync('tmux', ['-V']).status === 0 ? it : it.skip;
 
-tmuxIt('honors TUI Paste/Key semantics and relays a final answer after a long Working/suggestion frame', async () => {
+tmuxIt('honors TUI Paste/Key semantics and relays the answer after the last API retry', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'argbridge-transport-contract-'));
   const script = join(cwd, 'tui.mjs');
   await writeFile(script, String.raw`
@@ -37,6 +37,7 @@ process.stdin.on('data', chunk => {
     if (draft === 'run delayed work') {
       draft = '';
       screen(['• initial update', '• Working (1s • esc to interrupt)', '› Ask Codex to do anything', 'gpt-test · /tmp · Main [default]']);
+      setTimeout(() => screen(['• initial update', '• Reconnecting... 5/5 (1s • esc to interrupt)', '└ Network error: response body interrupted', '› Ask Codex to do anything', 'gpt-test · /tmp · Main [default]']), 1000);
       setTimeout(() => screen(['• final answer after delayed work', '─ Worked for 8s ─', '› Ask Codex to do anything', 'gpt-test · /tmp · Main [default]']), 8000);
     }
   }

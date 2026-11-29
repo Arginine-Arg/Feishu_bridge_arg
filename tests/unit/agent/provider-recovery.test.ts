@@ -9,6 +9,13 @@ import { initialState, reduce } from '../../../src/card/run-state';
 const sessions: CodexStructuredSession[] = [];
 afterEach(async () => { for (const s of sessions.splice(0)) await s.close(); vi.useRealTimers(); });
 const transient = { message: 'stream disconnected', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } };
+const exhausted = {
+  message: 'stream disconnected before completion: Transport error: timeout',
+  codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: null } },
+};
+const forbidden = {
+  message: 'stream disconnected before completion: 403 Forbidden: a web page, not an API reply: "Attention Required! | Cloudflare"',
+};
 const tick = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); };
 function harness(policy: Partial<ProviderRecoveryConfig> = {}) {
   vi.useFakeTimers();
@@ -96,6 +103,78 @@ describe('bounded terminal-only provider recovery', () => {
   it('recognizes waiting-for-network and response-decoding transport failures', () => {
     expect(isTransientProviderError({ message: 'Waiting for network' })).toBe(true);
     expect(isTransientProviderError({ message: 'network error: error decoding response body' })).toBe(true);
+  });
+  it('keeps access and safety refusals terminal even when wrapped in a stream error', () => {
+    expect(isTransientProviderError(forbidden)).toBe(false);
+    expect(isTransientProviderError({ ...exhausted, message: '403 Forbidden: quota exhausted' })).toBe(false);
+    expect(isTransientProviderError({ ...exhausted, message: 'stream disconnected: HTTP status code 403' })).toBe(false);
+    expect(isTransientProviderError({ ...exhausted, additionalDetails: 'content_filter' })).toBe(false);
+    expect(isTransientProviderError({ ...exhausted, misalignment: {} })).toBe(false);
+    expect(isTransientProviderError(exhausted)).toBe(true);
+    expect(isTransientProviderError({ message: 'Transport error: timeout' })).toBe(true);
+  });
+  it('promptly verifies a missed terminal event after the fifth native retry', async () => {
+    const run = harness(); await tick();
+    for (let attempt = 0; attempt < 5; attempt += 1) run.retry();
+    await tick();
+    expect(run.session.diagnostics().recovery).toMatchObject({ state: 'provider_retrying', nativeRetries: 5, attempts: 0 });
+    expect(run.calls('turn/start')).toHaveLength(1);
+    run.setLatest({ id: 't1', status: 'failed', error: exhausted });
+    run.emit('error', { turnId: 't1', willRetry: false, error: exhausted });
+    await tick(999); expect(run.calls('thread/turns/list')).toHaveLength(0);
+    await tick(1);
+    expect(run.session.diagnostics().recovery).toMatchObject({ state: 'bridge_backoff', underlyingTurn: 'terminal' });
+    await tick(29_999); expect(run.calls('turn/start')).toHaveLength(1);
+    await tick(1); expect(run.calls('turn/start')).toHaveLength(2);
+    expect(run.calls('turn/interrupt')).toHaveLength(0);
+    expect(run.calls('turn/start')[1]?.[1]).toMatchObject({ threadId: 'thread', input: [{ type: 'text', text: 'continue' }] });
+    run.complete('completed'); await run.done;
+  });
+  it('does not treat a final error notification alone as permission to start', async () => {
+    const run = harness({ budgetSeconds: 60 }); await tick();
+    run.retry(); await tick();
+    run.emit('error', { turnId: 't1', willRetry: false, error: exhausted });
+    await tick(59_999);
+    expect(run.calls('thread/turns/list').length).toBeGreaterThan(0);
+    expect(run.calls('turn/start')).toHaveLength(1);
+    expect(run.calls('turn/interrupt')).toHaveLength(0);
+    run.complete('completed'); await run.done;
+  });
+  it('does not use an earlier reconnect notice to retry an unclassified terminal failure', async () => {
+    const run = harness(); await tick();
+    run.retry(); await tick();
+    run.complete('failed'); await tick(60_000); await run.done;
+    expect(run.calls('turn/start')).toHaveLength(1);
+    expect(run.events).toContainEqual(expect.objectContaining({ type: 'error', message: 'Codex turn failed' }));
+  });
+  it('respects a final access refusal when the completion only reports a generic transport error', async () => {
+    const run = harness(); await tick();
+    run.retry();
+    run.emit('error', { turnId: 't1', willRetry: false, error: forbidden });
+    run.complete('failed', exhausted);
+    await tick(60_000); await run.done;
+    expect(run.calls('turn/start')).toHaveLength(1);
+    expect(run.session.diagnostics().recovery).toMatchObject({ state: 'needs_attention', underlyingTurn: 'terminal', lastError: forbidden.message });
+    expect(run.events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('供应商拒绝了访问，未自动续跑') }));
+  });
+  it('does not resume when preflight returns an authoritative permanent error', async () => {
+    const run = harness(); await tick();
+    run.complete('failed', exhausted);
+    run.setLatest({ id: 't1', status: 'failed', error: forbidden });
+    await tick(30_000); await run.done;
+    expect(run.calls('turn/start')).toHaveLength(1);
+    expect(run.session.diagnostics().recovery).toMatchObject({ state: 'needs_attention', attempts: 0 });
+    expect(run.events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining(forbidden.message) }));
+  });
+  it.each(['回复正文', '回复正文…'])('does not replace delivered text with the turn summary %s', async summary => {
+    const run = harness(); await tick();
+    run.emit('item/agentMessage/delta', { turnId: 't1', itemId: 'answer', delta: '回复正文，包括最后一行。' });
+    run.emit('turn/completed', { turn: {
+      id: 't1', status: 'completed', itemsView: 'summary',
+      items: [{ type: 'agentMessage', id: 'answer', text: summary }],
+    } });
+    await run.done;
+    expect(run.events.reduce(reduce, initialState).blocks).toContainEqual(expect.objectContaining({ content: '回复正文，包括最后一行。' }));
   });
   it('reports a silent Working turn without interrupting it, then supports safe manual continue', async () => {
     const h = harness({ workingStallSeconds: 60 }); await tick();

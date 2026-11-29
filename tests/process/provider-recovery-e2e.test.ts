@@ -5,13 +5,15 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { connectCodexHost, shutdownProfileHosts } from '../../src/agent/structured/host';
 import { CodexStructuredSession } from '../../src/agent/structured/codex';
+import { hostIsIdle } from '../../src/agent/structured/host-registry';
 import { normalizeProviderRecovery } from '../../src/config/provider-recovery';
 import type { AgentEvent } from '../../src/agent/types';
 import { initialState, reduce } from '../../src/card/run-state';
 
 const native = process.env.ARG_BRIDGE_RECOVERY_E2E === '1' && process.platform !== 'win32' ? it : it.skip;
-native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost continuation acknowledgement', 'manual Esc comparison', 'manual recovery command'])('real Codex recovery/control comparison: %s', async mode => {
+native.each(['native retry', 'last native retry', 'terminal continuation', 'missed terminal event', 'recovery disabled', 'lost continuation acknowledgement', 'manual Esc comparison', 'manual recovery command'])('real Codex recovery/control comparison: %s', async mode => {
   const manual = mode === 'manual Esc comparison' || mode === 'manual recovery command';
+  const resumesAfterFailure = ['terminal continuation', 'missed terminal event', 'lost continuation acknowledgement'].includes(mode);
   const root = await mkdtemp(join(tmpdir(), 'bridge-recovery-e2e-'));
   const home = join(root, 'codex-home');
   const profile = join(root, 'profile');
@@ -30,6 +32,7 @@ native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost
       if (!req.url?.includes('/responses')) { res.writeHead(404); res.end(); return; }
       requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
       const id = `response-${++calls}`;
+      if (mode === 'last native retry' && calls > 5) healthy = true;
       if (mode === 'native retry' || mode === 'manual Esc comparison') {
         outageStartedAt ??= Date.now();
         if (Date.now() - outageStartedAt >= 1000) healthy = true;
@@ -54,11 +57,25 @@ native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost
     `base_url = "http://127.0.0.1:${port}/v1"`, 'wire_api = "responses"',
     'requires_openai_auth = false', `stream_max_retries = ${5}`, 'request_max_retries = 0',
   ].join('\n'));
-  const env = { ...process.env, CODEX_HOME: home, OPENAI_API_KEY: 'local-test-only',
+  const env = { ...process.env, CODEX_HOME: home, XDG_RUNTIME_DIR: root, OPENAI_API_KEY: 'local-test-only',
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '', https_proxy: '', all_proxy: '', NO_PROXY: '127.0.0.1' };
-  const host = await connectCodexHost({ binary: 'codex', profileDir: profile, scope: 'test', cwd: root, env });
+  const host = await connectCodexHost({ binary: 'codex', profileDir: profile, scope: 'test', cwd: root, env,
+    fingerprint: { credentials: {}, networkMode: 'inherit' },
+  });
   let session: CodexStructuredSession | undefined;
   const wire: any[] = [];
+  if (mode === 'missed terminal event') {
+    const emit = host.rpc.emit.bind(host.rpc);
+    vi.spyOn(host.rpc, 'emit').mockImplementation((event, ...args) => {
+      const message = args[0];
+      if (event === 'message' && message?.method === 'turn/completed' && message.params.turn.status === 'failed') {
+        wire.push(message);
+        healthy = true;
+        return true;
+      }
+      return emit(event, ...args);
+    });
+  }
   const request = host.rpc.request.bind(host.rpc);
   const outgoing = vi.spyOn(host.rpc, 'request');
   let lostAcknowledgement = false;
@@ -108,13 +125,13 @@ native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost
     expect(events.some(e => e.type === 'text' && e.delta.trim() === 'continue')).toBe(false);
     expect(wire.some(m => m.method === 'error' && m.params.willRetry === true)).toBe(true);
     expect(wire.filter(m => m.method === 'turn/completed').map(m => m.params.turn.status)).toEqual(
-      manual ? ['interrupted', 'completed'] : ['terminal continuation', 'lost continuation acknowledgement'].includes(mode) ? ['failed', 'completed'] : ['completed']);
+      manual ? ['interrupted', 'completed'] : resumesAfterFailure ? ['failed', 'completed'] : ['completed']);
     expect(outgoing.mock.calls.filter(([method]) => method === 'turn/interrupt')).toHaveLength(manual ? 1 : 0);
     const text = events.reduce(reduce, initialState).blocks.filter(b => b.kind === 'text').map(b => b.content).join('');
     expect(text).toContain(finalText);
     expect(requests.length).toBeGreaterThan(1);
     const starts = outgoing.mock.calls.filter(([method]) => method === 'turn/start');
-    expect(starts).toHaveLength(manual || ['terminal continuation', 'lost continuation acknowledgement'].includes(mode) ? 2 : 1);
+    expect(starts).toHaveLength(manual || resumesAfterFailure ? 2 : 1);
     const steers = outgoing.mock.calls.filter(([method]) => method === 'turn/steer');
     expect(steers).toHaveLength(0);
     if (starts.length === 2) {
@@ -123,6 +140,10 @@ native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost
         mode === 'manual recovery command' ? /^arg-bridge-manual-continue-/ : /^arg-bridge-recovery-/,
       );
     }
+    if (mode === 'last native retry' || mode === 'missed terminal event') {
+      expect(wire.filter(m => m.method === 'error' && m.params.willRetry === true)).toHaveLength(5);
+    }
+    if (mode === 'missed terminal event') expect(outgoing.mock.calls.some(([method]) => method === 'thread/turns/list')).toBe(true);
     if (mode === 'lost continuation acknowledgement') expect(lostAcknowledgement).toBe(true);
     if (mode === 'native retry' || mode === 'manual Esc comparison') console.info(JSON.stringify({ comparison: mode, simulatedOutageMs: 1000, elapsedMs: Date.now() - beganAt, starts: starts.length, providerRequests: requests.length }));
     expect(new Set(wire.map(m => m.params.threadId))).toEqual(new Set([started.thread.id]));
@@ -133,3 +154,26 @@ native.each(['native retry', 'terminal continuation', 'recovery disabled', 'lost
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 180_000);
+
+native('confirms idle against the real loaded-thread RPC without loading history', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-restart-idle-e2e-'));
+  const home = join(root, 'codex-home');
+  const profile = join(root, 'profile');
+  await mkdir(home);
+  const host = await connectCodexHost({
+    binary: 'codex', profileDir: profile, scope: 'test', cwd: root,
+    env: { ...process.env, CODEX_HOME: home, XDG_RUNTIME_DIR: root },
+    fingerprint: { credentials: {}, networkMode: 'inherit' },
+  });
+  try {
+    const directory = host.endpoint.slice('unix://'.length, -'/server.sock'.length);
+    expect(await hostIsIdle({ directory })).toBe(false);
+    const started = await host.rpc.request('thread/start', { cwd: root, approvalPolicy: 'never', sandbox: 'read-only' });
+    expect(started.thread?.id).toBeTruthy();
+    expect(await hostIsIdle({ directory })).toBe(true);
+  } finally {
+    host.rpc.close();
+    await shutdownProfileHosts(profile);
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

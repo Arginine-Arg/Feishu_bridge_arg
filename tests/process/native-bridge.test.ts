@@ -1,11 +1,16 @@
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createNativeBridgeSession } from '../../src/agent/structured/native-bridge';
+import { StructuredAdapter } from '../../src/agent/structured/adapter';
+import { TerminalReplyOutbox } from '../../src/agent/structured/terminal-reply-outbox';
+import { codexRecoveryOptions } from '../../src/agent/structured/recovery-controls';
+import { normalizeProviderRecovery } from '../../src/config/provider-recovery';
 import { processAlive } from '../../src/agent/structured/host-registry';
 import { shutdownProfileHosts } from '../../src/agent/structured/host';
 import { RpcClient } from '../../src/agent/structured/rpc';
@@ -14,6 +19,129 @@ import { createDefaultProfileConfig, DEFAULT_SUBAGENT_CONFIG } from '../../src/c
 
 const nativeBridge = process.env.ARG_BRIDGE_NATIVE_BRIDGE_E2E === '1' ? it : it.skip;
 const fixture = fileURLToPath(new URL('../fixtures/fake-mixagents-mcp.mjs', import.meta.url));
+
+nativeBridge.each(['without Feishu', 'cancelled from Feishu', 'with an active Feishu reply'])('handles terminal recovery %s', async mode => {
+  const root = await mkdtemp(join(tmpdir(), 'arg-bridge-native-retry-'));
+  const codexHome = join(root, 'codex-home');
+  const profileDir = join(root, 'profile');
+  const env = { ...process.env, XDG_RUNTIME_DIR: root, OPENAI_API_KEY: 'local-test-only', FAKE_MIXAGENTS_STATE: join(root, 'broker.json') };
+  await mkdir(codexHome);
+  const requests: Array<Record<string, unknown>> = [];
+  let healthy = false;
+  const upstream = createServer((request, response) => {
+    if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
+    const chunks: Buffer[] = [];
+    request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    request.on('end', () => {
+      requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const id = `external-${requests.length}`;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(sse(healthy ? [created(id), assistantMessage('answer', 'NATIVE_RECOVERY_OK'), completed(id)] : [created(id)]));
+    });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+  let bridge: Awaited<ReturnType<typeof createNativeBridgeSession>> | undefined;
+  let observer: RpcClient | undefined;
+  let feishu: CodexStructuredSession | undefined;
+  let adapter: StructuredAdapter | undefined;
+  let outbox: TerminalReplyOutbox | undefined;
+  try {
+    await writeFile(join(codexHome, 'config.toml'), [
+      'model = "native-local"', 'model_provider = "native-local"',
+      '[model_providers.native-local]', 'name = "Native test"',
+      `base_url = "http://127.0.0.1:${port}/v1"`, 'wire_api = "responses"',
+      'requires_openai_auth = false', 'stream_max_retries = 0', 'request_max_retries = 0',
+    ].join('\n'));
+    const config = createDefaultProfileConfig({
+      agentKind: 'codex', accounts: { app: { id: 'test', secret: 'unused', tenant: 'feishu' } },
+      codex: { binaryPath: 'codex', codexHome, providerRecovery: { version: 2, delaySeconds: 5, jitterRatio: 0 } },
+    });
+    config.subagents = {
+      ...DEFAULT_SUBAGENT_CONFIG, mode: 'broker', routeMode: 'manual', readRoute: 'read-a',
+      mixagents: { mcpCommand: process.execPath, mcpArgs: [fixture], credentialEnvKeys: ['FAKE_MIXAGENTS_STATE'] },
+    };
+    bridge = await createNativeBridgeSession({
+      profileName: 'codex', profileDir, cwd: root, config, codexHome, binary: 'codex', sandbox: 'read-only',
+      env,
+    });
+    const threadId = bridge.threadId;
+    await bridge.session!.command('/recover off');
+    await bridge.close();
+    bridge = await createNativeBridgeSession({
+      profileName: 'codex', profileDir, cwd: root, config, codexHome, binary: 'codex', sandbox: 'read-only', threadId,
+      env,
+    });
+    expect(await bridge.session!.command('/recover status')).toContainEqual(expect.objectContaining({ delta: expect.stringContaining('"enabled": false') }));
+    await bridge.session!.command('/recover on');
+    observer = await RpcClient.connect(`ws+unix://${bridge.endpoint.slice('unix://'.length)}:/`);
+    await observer.initialize();
+    const resumed = await observer.request('thread/resume', { threadId, excludeTurns: true });
+    const sendTerminalReply = vi.fn(async () => {});
+    outbox = new TerminalReplyOutbox(profileDir, { scope: 'chat:topic', replyAnchor: 'original', threadId, cwd: root }, 'test', sendTerminalReply);
+    const syncReplies = () => outbox!.sync(read => read(observer!));
+    await syncReplies();
+    const statuses: string[] = [];
+    observer.on('message', message => {
+      if (message.method !== 'turn/completed' || message.params.threadId !== threadId) return;
+      statuses.push(message.params.turn.status);
+      if (message.params.turn.status === 'failed') healthy = true;
+    });
+    if (mode === 'with an active Feishu reply') {
+      feishu = new CodexStructuredSession(threadId, bridge.endpoint, observer, undefined, await codexRecoveryOptions({
+        profileDir, threadId, policy: normalizeProviderRecovery(config.codex?.providerRecovery), providerIds: ['native-local'],
+      }));
+      await feishu.initializeLifecycle(codexHome, 'codex');
+      feishu.inheritThreadPermissions(resumed);
+      const replies: string[] = [];
+      await feishu.submit({ runId: 'feishu', prompt: 'Return the test answer.', cwd: root }, event => {
+        if (event.type === 'text') replies.push(event.delta);
+      }, AbortSignal.timeout(20_000));
+      expect(replies.join('')).toContain('NATIVE_RECOVERY_OK');
+      expect(replies).not.toContain('continue');
+      await syncReplies();
+      expect(sendTerminalReply).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(2);
+      return;
+    }
+    await observer.request('turn/start', {
+      threadId, clientUserMessageId: 'native-external-message',
+      input: [{ type: 'text', text: 'Return the test answer.' }],
+    });
+    if (mode === 'without Feishu') {
+      await vi.waitFor(() => expect(statuses).toEqual(['failed', 'completed']), { timeout: 20_000 });
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1])).toContain('"text":"continue"');
+      await vi.waitFor(async () => {
+        await syncReplies();
+        expect(sendTerminalReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'NATIVE_RECOVERY_OK' }));
+      });
+      expect(sendTerminalReply).not.toHaveBeenCalledWith(expect.objectContaining({ text: 'continue' }));
+    } else {
+      await vi.waitFor(() => expect(bridge?.session?.diagnostics().recovery).toMatchObject({ state: 'bridge_backoff' }));
+      const scope = 'bound-chat';
+      const stateName = createHash('sha256').update(scope).update('\0').update(root).digest('hex');
+      await writeFile(join(profileDir, 'structured', `${stateName}.json`), JSON.stringify({
+        id: threadId, kind: 'codex', endpoint: bridge.endpoint, scope, cwd: root,
+      }));
+      adapter = new StructuredAdapter({ kind: 'codex', binary: 'codex', profileDir, codexHome, nativeView: false });
+      expect(await adapter.tmux.interrupt?.(scope, root)).toBe(true);
+      await vi.waitFor(() => expect(bridge?.session?.diagnostics().recovery).toMatchObject({ state: 'stopped' }), { timeout: 12_000 });
+      expect(statuses).toEqual(['failed']);
+      expect(requests).toHaveLength(1);
+    }
+  } finally {
+    await outbox?.close();
+    await feishu?.close();
+    observer?.close();
+    await bridge?.close();
+    await adapter?.shutdown();
+    await shutdownProfileHosts(profileDir);
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 60_000);
 
 nativeBridge('registers dynamic tools and safely migrates a legacy thread into a new Bridge thread', async () => {
   const root = await mkdtemp(join(tmpdir(), 'arg-bridge-native-bridge-'));
@@ -635,7 +763,7 @@ nativeBridge.each([false, true])('resumes exclusive idle writers and preserves s
       await observerRpc.initialize();
       await observerRpc.request('thread/resume', { threadId, excludeTurns: true });
       botObserver = new CodexStructuredSession(threadId, originalEndpoint, observerRpc);
-      await botObserver.initializeLifecycle(codexHome, 'background-bot', originalEndpoint);
+      await botObserver.initializeLifecycle(codexHome, 'background-bot');
       await botObserver.syncState();
       otherRpc = await RpcClient.connect(`ws+unix://${originalEndpoint.slice('unix://'.length)}:/`, { codexHome });
       await otherRpc.initialize();

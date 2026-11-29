@@ -17,7 +17,7 @@ import type {
 } from '../types';
 import { checkAgentAvailability } from '../preflight';
 import { ensureBundledCodexSkill } from '../bundled-skill';
-import { captureTmuxPaneTail, discoverTmuxSockets, listTmuxAgentPanes, type AgentTmuxControl, type TerminalReply, type TmuxPaneTarget } from '../tmux-control';
+import { captureTmuxPaneTail, discoverTmuxSockets, listTmuxAgentPanes, type AgentTmuxControl, type TerminalReplySender, type TmuxPaneTarget } from '../tmux-control';
 import { buildLarkChannelEnv, withArtifactDeliveryEnv, type LarkChannelEnvContext, type ArtifactDeliveryEnv } from '../lark-channel-env';
 import { bindArtifactWorkerState, bindThreadArtifactDelivery } from '../artifact-context';
 import { writeFileAtomic } from '../../platform/atomic-write';
@@ -76,8 +76,8 @@ import {
   writeRsiReviewEvidence,
 } from '../../integrations/project-rsi';
 import { CodexStructuredSession } from './codex';
-import { relayCodexTerminalReplies } from './terminal-relay';
-import { registerThreadHandoffClient } from './thread-handoff';
+import { latestTerminalReplyTurn, readTerminalReplyThread } from './terminal-relay';
+import { TerminalReplyDeliveryPaused, TerminalReplyOutbox, terminalReplyKey } from './terminal-reply-outbox';
 import { ClaudeStructuredSession } from './claude';
 import { DshStructuredSession } from '../dsh/session';
 import { dshHome } from '../dsh/model-state';
@@ -87,6 +87,7 @@ import { textEvent } from './contracts';
 import { normalizeProviderRecovery, type ProviderRecoveryConfig } from '../../config/provider-recovery';
 import { StructuredView } from './view';
 import { isNativePickerControl, sendNativePickerControl } from './native-picker';
+import { codexRecoveryOptions } from './recovery-controls';
 import { RpcClient, type Wire } from './rpc';
 import type { TmuxBindingStatus } from '../tmux-control';
 import { activeStructuredTmuxPane, listStructuredTmuxPanes, processEnvironmentForPidTree } from './tmux-discovery';
@@ -416,12 +417,8 @@ function isSafeSocketParent(info: {
 
 const candidateKey = (socketPath: string, sessionName: string, threadId: string): string => `${socketPath}\0${sessionName}\0${threadId}`;
 
-interface StructuredBinding { target: TmuxPaneTarget; endpoint: string; threadId: string; cwd: string; updatedAt: number; replyAnchor?: string }
-interface TerminalRelay {
-  binding: StructuredBinding;
-  endpoint: string;
-  rpc?: RpcClient;
-  unregister?: () => Promise<void>;
+interface StructuredBinding { target: TmuxPaneTarget; endpoint: string; threadId: string; cwd: string; updatedAt: number; replyAnchor?: string; replyStartAfter?: string | null; replyAccount?: string; replyCodexHome?: string }
+interface TerminalReplyThreadStatus {
   busy?: boolean;
   model?: string;
   provider?: string;
@@ -484,12 +481,15 @@ export class StructuredAdapter implements AgentAdapter {
   readonly tmux: AgentTmuxControl;
   private sessions = new Map<string, ScopeSession>();
   private recoveryObservers = new Map<string, CodexStructuredSession>();
-  private recoveryControlWrites: Promise<void> = Promise.resolve();
   private starting = new Map<string, Promise<ScopeSession>>();
   private selecting = new Map<string, Promise<void>>();
   private bindings = new Map<string, StructuredBinding>();
-  private terminalRelays = new Map<string, TerminalRelay>();
-  private sendTerminalReply?: (reply: TerminalReply) => Promise<void>;
+  private terminalReplyStatuses = new Map<string, TerminalReplyThreadStatus>();
+  private terminalOutboxes = new Map<string, TerminalReplyOutbox>();
+  private changingReplyBindings = new Set<string>();
+  private terminalDelivery?: { send: TerminalReplySender; account: string };
+  private terminalReplyTimer?: NodeJS.Timeout;
+  private terminalReplyShutdown?: Promise<void>;
   private autoDiscoveryDisabled = new Set<string>();
   private readonly bindingsFile: string;
   private readonly candidatesFile: string;
@@ -518,32 +518,47 @@ export class StructuredAdapter implements AgentAdapter {
     this.loadMixagentsSides();
     this.loadBrokerThreads();
     this.tmux = {
-      ...(this.id === 'codex' ? { relayTerminalReplies: (send: (reply: TerminalReply) => Promise<void>) => {
-        this.sendTerminalReply = send;
+      ...(this.id === 'codex' ? { relayTerminalReplies: (send: TerminalReplySender, account: string) => {
+        if (this.terminalDelivery || this.terminalReplyShutdown) throw new Error('终端回复转发仍在运行或关闭中');
+        const delivery = { send, account };
+        this.terminalDelivery = delivery;
         const refresh = () => {
-          for (const [scope, binding] of this.bindings) if (binding.replyAnchor) this.refreshTerminalRelay(scope, binding);
+          if (this.terminalDelivery !== delivery) return;
+          for (const [scope, binding] of this.bindings) {
+            if (binding.replyAnchor) void this.refreshTerminalRelay(scope, binding);
+          }
         };
         const timer = setInterval(refresh, 5000);
         timer.unref?.();
+        this.terminalReplyTimer = timer;
         refresh();
-        return () => {
+        return async () => {
           clearInterval(timer);
-          this.sendTerminalReply = undefined;
-          for (const scope of this.terminalRelays.keys()) this.closeTerminalRelay(scope);
+          if (this.terminalDelivery === delivery || !this.terminalDelivery) await this.stopTerminalReplies();
         };
       } } : {}),
       restoreArtifactDelivery: (scope, artifact) => this.restoreArtifactDelivery(scope, artifact),
       list: async (socket?: string) => this.listStructuredPanes(socket),
       bind: async (scope, selector, replyAnchor) => this.bindTmuxPane(scope, selector, replyAnchor),
       unbind: async scope => {
-        this.closeTerminalRelay(scope);
+        if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
+        this.terminalReplyStatuses.delete(scope);
+        const previous = this.bindings.get(scope);
+        const outbox = this.terminalOutboxes.get(scope);
+        this.terminalOutboxes.delete(scope);
+        const removed = this.bindings.delete(scope);
+        if (removed) {
+          this.autoDiscoveryDisabled.add(scope);
+          this.changingReplyBindings.add(scope);
+          try {
+            await this.saveBindings();
+            await this.discardTerminalReplies(scope, previous, outbox);
+          } finally { this.changingReplyBindings.delete(scope); }
+        }
         const observer = this.recoveryObservers.get(scope);
         if (observer) { await observer.close(); observer.disconnect(); this.recoveryObservers.delete(scope); }
         const main = this.sessions.get(scope)?.main;
         if (main instanceof CodexStructuredSession) main.cancelAutoRecovery();
-        const removed = this.bindings.delete(scope);
-        if (removed) this.autoDiscoveryDisabled.add(scope);
-        if (removed) await this.saveBindings();
         return removed;
       },
       status: async (scope, cwd) => {
@@ -551,15 +566,23 @@ export class StructuredAdapter implements AgentAdapter {
         const binding = this.bindings.get(scope) ?? current?.bound;
         if (binding) {
           const pane = this.refreshBindingTarget(binding);
-          const relay = this.terminalRelays.get(scope);
-          const message = relay?.model ? `${relay.busy ? '运行中 · 下一轮模型' : '当前模型'} ${relay.model}${relay.provider ? ` (${relay.provider})` : ''}` : undefined;
-          return pane ? { state: 'external', target: pane, message } : { state: 'invalid', target: binding.target, message: '结构化 pane 已关闭或 resume 到其他会话' };
+          const relay = this.terminalReplyStatuses.get(scope);
+          const outbox = this.terminalOutboxes.get(scope);
+          const message = [
+            pane ? undefined : '结构化 pane 已关闭或 resume 到其他会话；绑定保留',
+            relay?.model ? `${relay.busy ? '运行中 · 下一轮模型' : '当前模型'} ${relay.model}${relay.provider ? ` (${relay.provider})` : ''}` : undefined,
+          ].filter(Boolean).join('；') || undefined;
+          const replyDelivery = !binding.replyAnchor ? '未开启；在当前群或话题重新执行 /tmux bind。'
+            : !this.terminalDelivery ? '未启动。'
+            : binding.replyAccount && binding.replyAccount !== this.terminalDelivery.account ? '绑定属于另一飞书应用；请重新绑定。'
+            : outbox?.status ?? (relay ? '已开启，暂无待发送分段。' : '等待核对原 Codex 线程。');
+          return pane ? { state: 'external', target: pane, message, replyDelivery } : { state: 'invalid', target: binding.target, message, replyDelivery };
         }
         return (current?.sideView ?? current?.view)?.status() ?? (cwd ? (await this.saved(scope, cwd))?.view : undefined) ?? { state: 'none' };
       },
       diagnostics: async scope => {
         const current = this.sessions.get(scope);
-        const relay = this.terminalRelays.get(scope);
+        const relay = this.terminalReplyStatuses.get(scope);
         return {
           ...(current?.side ?? current?.main)?.diagnostics() ?? { phase: relay?.busy ? 'busy' : 'idle', inputState: relay?.busy ? 'submitted' : 'unknown', retryCount: 0 },
           sideConversation: Boolean(current?.side || this.mixagentsSideForScope(scope)),
@@ -578,7 +601,7 @@ export class StructuredAdapter implements AgentAdapter {
       },
       interrupt: async (scope, cwd, options) => {
         const current = this.sessions.get(scope);
-        if (current) {
+        if (current && (!(current.main instanceof CodexStructuredSession) || current.main.isAlive() || options?.sideOnly)) {
           const sideOnly = options?.sideOnly === true;
           if (sideOnly) {
             const mixagents = this.mixagentsSideForScope(scope);
@@ -617,7 +640,7 @@ export class StructuredAdapter implements AgentAdapter {
           await rpc.initialize();
           const loaded = await rpc.request('thread/loaded/list', {});
           if (!loaded.data?.includes(saved.id)) return false;
-          const session = new CodexStructuredSession(saved.id, saved.endpoint, rpc);
+          const session = await this.createMainSession(saved.id, saved.endpoint, rpc);
           try { await session.syncState(); await session.interrupt(); return true; }
           finally { await session.close(); }
         } finally { rpc.close(); }
@@ -2000,6 +2023,7 @@ export class StructuredAdapter implements AgentAdapter {
   }
   private async bindTmuxPane(scope: string, selector: string, replyAnchor?: string): Promise<TmuxPaneTarget> {
     if (this.id !== 'codex') throw new Error('Claude 结构化会话暂不支持接管任意 tmux resume；请使用 terminal 后端。');
+    if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
     const explicitSocket = selector.includes('::') ? selector.slice(0, selector.lastIndexOf('::')) : undefined;
     const candidates = await this.listStructuredPanes(explicitSocket);
     const key = selector.trim();
@@ -2010,17 +2034,37 @@ export class StructuredAdapter implements AgentAdapter {
     if (!target.structured.endpoint && target.structured.legacy) return this.adoptLegacyPane(scope, target);
     if (!target.structured.endpoint) throw new Error('该 pane 尚未连接 App Server，无法结构化接管');
     const previous = this.bindings.get(scope);
-    const anchor = replyAnchor ?? (previous?.threadId === target.structured.threadId ? previous.replyAnchor : undefined);
-    const binding: StructuredBinding = { target, endpoint: target.structured.endpoint, threadId: target.structured.threadId, cwd: target.paneCurrentPath, updatedAt: Date.now(), replyAnchor: anchor };
-    await this.verifyBinding(binding);
+    const sameThread = previous?.threadId === target.structured.threadId && previous.cwd === target.paneCurrentPath;
+    const anchor = replyAnchor ?? (sameThread ? previous.replyAnchor : undefined);
+    const sameDelivery = sameThread && previous.replyAnchor === anchor && (!replyAnchor || previous.replyAccount === this.terminalDelivery?.account);
+    const binding: StructuredBinding = {
+      target, endpoint: target.structured.endpoint, threadId: target.structured.threadId, cwd: target.paneCurrentPath, updatedAt: Date.now(), replyAnchor: anchor,
+      ...(sameDelivery ? { replyStartAfter: previous.replyStartAfter, replyAccount: previous.replyAccount, replyCodexHome: previous.replyCodexHome } : {}),
+    };
+    await this.verifyBinding(binding, !!anchor && !sameDelivery);
+    if (anchor && !sameDelivery) binding.replyAccount = this.terminalDelivery?.account;
+    if (this.bindings.get(scope) !== previous) {
+      throw new Error('飞书绑定已变化，请重新执行 /tmux bind');
+    }
     for (const [otherScope, other] of this.bindings) {
       if (otherScope !== scope && other.threadId === binding.threadId) throw new Error('该线程已绑定到另一处飞书会话');
     }
-    this.closeTerminalRelay(scope);
-    this.autoDiscoveryDisabled.delete(scope);
+    if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
+    this.terminalReplyStatuses.delete(scope);
+    const oldOutbox = this.terminalOutboxes.get(scope);
+    const wasDisabled = this.autoDiscoveryDisabled.delete(scope);
+    this.changingReplyBindings.add(scope);
     this.bindings.set(scope, binding);
-    await this.saveBindings();
-    await this.refreshTerminalRelay(scope, binding);
+    try { await this.saveBindings(); }
+    catch (error) {
+      if (previous) this.bindings.set(scope, previous);
+      else this.bindings.delete(scope);
+      if (wasDisabled) this.autoDiscoveryDisabled.add(scope);
+      throw error;
+    }
+    finally { this.changingReplyBindings.delete(scope); }
+    if (!sameDelivery) await this.discardTerminalReplies(scope, previous, oldOutbox);
+    void this.refreshTerminalRelay(scope, binding);
     return target;
   }
   private async adoptLegacyPane(scope: string, target: TmuxPaneTarget & { structured?: { threadId: string; legacy?: boolean; codexHome?: string } }): Promise<TmuxPaneTarget> {
@@ -2152,96 +2196,99 @@ export class StructuredAdapter implements AgentAdapter {
         ? item.paneCurrentPath === binding.cwd
         : item.paneId === binding.target.paneId && item.structured.endpoint === binding.endpoint));
   }
-  private async verifyBinding(binding: StructuredBinding): Promise<void> {
+  private async verifyBinding(binding: StructuredBinding, captureStart: boolean): Promise<void> {
     const rpc = await this.connectExisting(binding.endpoint);
     try {
       await rpc.initialize();
-      const loaded = await rpc.request('thread/loaded/list', {});
+      const loaded = await rpc.request('thread/loaded/list', {}, 8_000);
       if (!Array.isArray(loaded.data) || !loaded.data.includes(binding.threadId)) throw new Error('App Server 未加载该 thread，未创建绑定');
+      if (captureStart) {
+        await this.verifyTerminalReplyWorkspace(rpc, binding);
+        if (rpc.codexHome) binding.replyCodexHome = await realpath(rpc.codexHome);
+        binding.replyStartAfter = await latestTerminalReplyTurn(rpc, binding.threadId);
+      }
     } finally { rpc.close(); }
   }
-  private closeTerminalRelay(scope: string): void {
-    const relay = this.terminalRelays.get(scope);
-    this.terminalRelays.delete(scope);
-    if (!relay) return;
-    void this.releaseTerminalRelay(relay);
+  private async discardTerminalReplies(scope: string, binding?: StructuredBinding, existing?: TerminalReplyOutbox): Promise<void> {
+    if (!binding?.replyAnchor) return;
+    const outbox = existing ?? new TerminalReplyOutbox(this.options.profileDir, { ...binding, scope, replyAnchor: binding.replyAnchor }, '', async () => {});
+    await outbox.discard().catch(error => log.fail('outbound', error, { step: 'terminal-reply-discard', scope }));
   }
-  private async releaseTerminalRelay(relay: TerminalRelay): Promise<void> {
-    try {
-      if (relay.rpc && !relay.rpc.closed && relay.unregister) {
-        await relay.rpc.request('thread/unsubscribe', { threadId: relay.binding.threadId }, 5_000);
-      }
-    } catch (error) {
-      log.fail('agent', error, { step: 'terminal-relay-unsubscribe' });
-    } finally {
-      relay.rpc?.close();
-      await relay.unregister?.().catch(error => log.fail('agent', error, { step: 'terminal-relay-release' }));
-    }
+  private stopTerminalReplies(): Promise<void> {
+    if (this.terminalReplyShutdown) return this.terminalReplyShutdown;
+    if (this.terminalReplyTimer) clearInterval(this.terminalReplyTimer);
+    this.terminalReplyTimer = undefined;
+    this.terminalDelivery = undefined;
+    const closing = [...this.terminalOutboxes.values()].map(outbox => outbox.close());
+    this.terminalOutboxes.clear();
+    this.terminalReplyStatuses.clear();
+    this.terminalReplyShutdown = Promise.all(closing).then(() => {}).finally(() => { this.terminalReplyShutdown = undefined; });
+    return this.terminalReplyShutdown;
   }
   private refreshTerminalRelay(scope: string, binding: StructuredBinding): Promise<void> | undefined {
     const replyAnchor = binding.replyAnchor;
-    if (!this.sendTerminalReply || !replyAnchor) return;
-    const target = this.refreshBindingTarget(binding);
-    const endpoint = target?.structured?.endpoint;
-    const current = this.terminalRelays.get(scope);
-    if (current && current.endpoint === endpoint && current.binding.threadId === binding.threadId && current.binding.replyAnchor === replyAnchor && !current.rpc?.closed) return;
-    this.closeTerminalRelay(scope);
-    if (!endpoint) return;
-    const connection: TerminalRelay = { binding, endpoint };
-    this.terminalRelays.set(scope, connection);
-    return (async () => {
-      const rpc = await this.connectExisting(endpoint);
-      connection.rpc = rpc;
-      if (this.terminalRelays.get(scope) !== connection) { rpc.close(); return; }
-      await rpc.initialize();
-      const loaded = await rpc.request('thread/loaded/list', {});
-      if (!loaded.data?.includes(binding.threadId)) throw new Error('终端线程尚未加载');
-      if (!rpc.codexHome) throw new Error('无法确认 Codex home');
-      const unregister = await registerThreadHandoffClient({
-        codexHome: rpc.codexHome, threadId: binding.threadId, endpoint,
-        profile: this.options.profile ?? 'unknown',
-        inspect: async () => {
-          const state = await rpc.request('thread/read', { threadId: binding.threadId, includeTurns: false }, 5_000);
-          if (state.thread?.status?.type !== 'idle') throw new Error('终端转发仍在观察活动线程');
-        },
-        release: async () => {
-          await rpc.request('thread/unsubscribe', { threadId: binding.threadId }, 5_000);
-          rpc.close();
-          if (this.terminalRelays.get(scope) === connection) this.closeTerminalRelay(scope);
-        },
-      });
-      if (this.terminalRelays.get(scope) !== connection) { await unregister(); return; }
-      connection.unregister = unregister;
-      rpc.on('message', (message: Wire) => {
-        const params = message.params;
-        if (params?.threadId !== binding.threadId) return;
-        if (message.method === 'thread/settings/updated') {
-          connection.model = params.threadSettings?.model;
-          connection.provider = params.threadSettings?.modelProvider;
+    const delivery = this.terminalDelivery;
+    if (!delivery || !replyAnchor || this.changingReplyBindings.has(scope)) return;
+    if (binding.replyAccount && delivery.account !== binding.replyAccount) return;
+    const route = { ...binding, scope, replyAnchor };
+    const key = terminalReplyKey(route);
+    const isCurrent = () => {
+      const current = this.bindings.get(scope);
+      return this.terminalDelivery === delivery && !this.changingReplyBindings.has(scope) && !!current?.replyAnchor &&
+        current.replyAccount === binding.replyAccount &&
+        terminalReplyKey({ ...current, scope, replyAnchor: current.replyAnchor }) === key;
+    };
+    let outbox = this.terminalOutboxes.get(scope);
+    if (!outbox || outbox.key !== key) {
+      void outbox?.close();
+      outbox = new TerminalReplyOutbox(this.options.profileDir, route, delivery.account, delivery.send, isCurrent);
+      this.terminalOutboxes.set(scope, outbox);
+    }
+    return outbox.sync(async read => {
+      const target = this.refreshBindingTarget(binding);
+      const endpoint = target?.structured?.endpoint ?? (binding.replyAccount ? binding.endpoint : undefined);
+      if (!endpoint) { this.terminalReplyStatuses.delete(scope); return; }
+      let rpc: RpcClient;
+      try { rpc = await this.connectExisting(endpoint); }
+      catch (error) {
+        this.terminalReplyStatuses.delete(scope);
+        if (error instanceof StaleStructuredEndpointError) throw new Error('原 Codex 后台已关闭；尚未读取的回复要等原线程重新可读后补发。');
+        throw error;
+      }
+      const deadline = setTimeout(() => rpc.close(), 20_000);
+      deadline.unref();
+      try {
+        await rpc.initialize();
+        if (binding.replyCodexHome && (!rpc.codexHome || await realpath(rpc.codexHome) !== binding.replyCodexHome)) {
+          throw new TerminalReplyDeliveryPaused('终端连接的 Codex 存储与原绑定不同，未自动补发。请重新绑定。');
         }
-        if (message.method === 'thread/status/changed') connection.busy = params.status?.type === 'active';
-      });
-      relayCodexTerminalReplies(rpc, binding.threadId, async (turnId, text) => {
-        if (this.terminalRelays.get(scope) === connection) await this.sendTerminalReply?.({ scope, replyAnchor, turnId, text });
-      });
-      const state = await resumeCodexThread(rpc, { threadId: binding.threadId, excludeTurns: true }, {}, 10_000, { preserveProviderModel: true });
-      connection.model ??= state.model;
-      connection.provider ??= state.modelProvider;
-      connection.busy ??= state.thread?.status?.type === 'active';
-    })().catch(error => {
-      if (this.terminalRelays.get(scope) !== connection) return;
-      this.closeTerminalRelay(scope);
-      log.warn('agent', 'terminal-relay-attach-failed', { scope, reason: redactDiagnosticText(String(error)) });
+        const thread = await this.verifyTerminalReplyWorkspace(rpc, binding);
+        if (!isCurrent()) return;
+        this.terminalReplyStatuses.set(scope, {
+          model: thread.model,
+          provider: thread.provider,
+          busy: thread.busy,
+        });
+        await read(rpc);
+      } finally { clearTimeout(deadline); rpc.close(); }
     });
   }
+  private async verifyTerminalReplyWorkspace(rpc: RpcClient, binding: StructuredBinding): Promise<Awaited<ReturnType<typeof readTerminalReplyThread>>> {
+    const thread = await readTerminalReplyThread(rpc, binding.threadId);
+    const [actual, expected] = await Promise.all([realpath(thread.cwd), realpath(binding.cwd)]);
+    if (actual !== expected) throw new Error('终端回复的工作目录与绑定不一致');
+    return thread;
+  }
   private async interruptBinding(binding: StructuredBinding): Promise<boolean> {
-    if (!this.refreshBindingTarget(binding)) return false;
-    const rpc = await this.connectExisting(binding.endpoint);
+    const target = this.refreshBindingTarget(binding);
+    const endpoint = target?.structured?.endpoint;
+    if (!endpoint) return false;
+    const rpc = await this.connectExisting(endpoint);
     try {
       await rpc.initialize();
       const loaded = await rpc.request('thread/loaded/list', {});
       if (!Array.isArray(loaded.data) || !loaded.data.includes(binding.threadId)) return false;
-      const session = new CodexStructuredSession(binding.threadId, binding.endpoint, rpc);
+      const session = await this.createMainSession(binding.threadId, endpoint, rpc);
       try { return await session.interrupt(); } finally { await session.close(); }
     } finally { rpc.close(); }
   }
@@ -2781,6 +2828,7 @@ export class StructuredAdapter implements AgentAdapter {
   private async session(options: AgentRunOptions): Promise<ScopeSession> {
     const scope = options.scopeId ?? options.cwd;
     if (!scope || !options.cwd) throw new Error('Structured session requires scope and cwd');
+    if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，当前消息未发送；请稍后重试。');
     const selection = this.selecting.get(scope);
     if (selection) await selection;
     let found = this.sessions.get(scope);
@@ -3304,41 +3352,20 @@ export class StructuredAdapter implements AgentAdapter {
       const config: Wire = await rpc.request('config/read', {}).catch(() => ({}));
       if (typeof config.config?.model_provider === 'string') providerIds.push(config.config.model_provider);
     }
-    const controls = await this.readRecoveryControls();
-    const session = new CodexStructuredSession(id, endpoint, rpc, brokerTools, {
-      policy, providerIds, enabled: controls[id],
-      onEnabledChange: enabled => this.saveRecoveryControl(id, enabled),
-    });
+    const recovery = await codexRecoveryOptions({ profileDir: this.options.profileDir, threadId: id, policy, providerIds });
+    const session = new CodexStructuredSession(id, endpoint, rpc, brokerTools, recovery);
     const codexHome = rpc.codexHome ?? this.options.codexHome ?? (rpc instanceof RpcClient ? defaultCodexHome(this.options.env ?? process.env) : undefined);
-    if (codexHome) await session.initializeLifecycle(codexHome, this.options.profile ?? 'unknown', endpoint, () => {
-      for (const current of this.sessions.values()) {
-        if (current.main === session && current.side) throw new Error('该连接仍在承载 side 任务，不能释放共享连接');
-      }
+    if (codexHome) await session.initializeLifecycle(codexHome, this.options.profile ?? 'unknown', {
+      canRelease: () => {
+        for (const current of this.sessions.values()) {
+          if (current.main === session && current.side) throw new Error('该连接仍在承载 side 任务，不能释放共享连接');
+        }
+      },
     });
     return session;
   }
-  private async readRecoveryControls(): Promise<Record<string, boolean>> {
-    try {
-      const saved = JSON.parse(await readFile(join(this.options.profileDir, 'structured', 'recovery-controls.json'), 'utf8'));
-      return Object.fromEntries(Object.entries(saved.threads ?? {}).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      return {};
-    }
-  }
-  private saveRecoveryControl(id: string, enabled: boolean): Promise<void> {
-    const work = this.recoveryControlWrites.catch(() => {}).then(async () => {
-      const controls = await this.readRecoveryControls();
-      controls[id] = enabled;
-      await mkdir(join(this.options.profileDir, 'structured'), { recursive: true, mode: 0o700 });
-      await writeFileAtomic(join(this.options.profileDir, 'structured', 'recovery-controls.json'),
-        JSON.stringify({ version: 1, threads: controls }, null, 2) + '\n', { mode: 0o600 });
-    });
-    this.recoveryControlWrites = work;
-    return work;
-  }
   async shutdown(): Promise<void> {
-    for (const scope of this.terminalRelays.keys()) this.closeTerminalRelay(scope);
+    await this.stopTerminalReplies();
     for (const observer of this.recoveryObservers.values()) { await observer.close(); observer.disconnect(); }
     this.recoveryObservers.clear();
     const signal = new AbortController().signal;

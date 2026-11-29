@@ -162,9 +162,7 @@ wire API and model come from the current cc-switch provider.
 
 An empty shell is not automatically overwritten: run the native command there
 when ready. Proxy environment changes cannot modify an already-running server.
-Use the intended proxy environment before first starting its server. Shared
-thread context does not imply that idle terminal-originated output is always
-pushed unsolicited to Feishu; the Bridge relay forwards its active requests.
+Use the intended proxy environment before first starting its server.
 
 Codex persists the provider id and model in each thread. Native and structured
 reattachment calls `resumeCodexThread` with `preserveProviderModel`, so a later
@@ -175,6 +173,37 @@ the provider error; the operator must start a new thread or otherwise make an
 explicit migration decision. If the App Server home/config is unknown or
 unreadable, the bridge does not guess `openai`. Resume changes request
 parameters only; it does not rewrite history.
+
+### Terminal replies after a Feishu disconnect
+
+Bind a structured Codex pane with `/tmux bind` in the destination chat or topic.
+Bridge records the last completed turn at binding time. On reconnect or bot
+restart it checks the original thread on a short polling interval, using
+read-only App Server requests. Terminal replies normally appear within a few
+seconds. A later turn never overtakes an earlier undelivered reply.
+It does not resume a thread, start a turn, or resend the user prompt to catch
+up. Already-staged replies can be delivered even if the App Server goes away;
+to recover replies not yet staged, make the same thread readable again. A bind
+from an older build with no checkpoint starts at the latest completed turn on
+its first connection, rather than sending older history.
+
+Only terminal-originated replies are eligible; replies to work already sent
+from Feishu are excluded. A multi-message reply saves progress one message at a
+time. Feishu deduplicates a repeated message UUID within one hour. Bridge stops
+retrying an unconfirmed message after 50 minutes and reports the pause in
+`/tmux status`. The same command reads the cached delivery progress, last
+acknowledged Feishu send time and next retry; it does not ask the model or post
+automatic progress notices. An invalid or unavailable topic is never replaced with its
+parent group. `/output off` suppresses undelivered chunks handled while muted;
+`/tmux unbind` abandons the old binding's undelivered queue.
+Unconfirmed reply text is stored in the profile's private
+`structured/terminal-replies` directory; it is dropped from the sending
+record after delivery or unbinding, not from the Codex history.
+
+The scan is bounded to 500 turns per catch-up and 2 MiB of reply text per
+turn. If the old position is missing or the scan would exceed its bounds,
+Bridge preserves the terminal history and reports that it could not backfill.
+Binding again starts at the new boundary; it does not replay older replies.
 
 Claude uses the official Agent SDK streaming-input mode with one persistent
 Claude process per scope. The default `claude_code` preset and normal user/project
@@ -330,9 +359,10 @@ References: [Codex App Server](https://developers.openai.com/codex/app-server),
 [Claude system prompt presets](https://platform.claude.com/docs/en/agent-sdk/modifying-system-prompts).
 
 <a id="provider-recovery-1200"></a>
+<a id="provider-recovery-1220"></a>
 <a id="provider-recovery-1190"></a>
 
-## Provider recovery (1.22.0)
+## Provider recovery
 
 An explicit `error.willRetry=true` means Codex is still retrying its API request.
 Bridge records `provider_retrying` and lets that request finish. It never steers
@@ -354,6 +384,20 @@ continuation. In one deterministic one-second local outage, native retry took
 seconds (two turns/five requests). This small synthetic comparison does not
 measure a real provider's availability or guarantee lower outage latency.
 
+`Reconnecting 5/5` means the fifth attempt is still in progress, not that it
+failed. With structured Codex, a final transport error can trigger an earlier
+read-only status check. If the completion notification was missed, Bridge
+continues only after Codex confirms the same turn failed. Native sessions
+started with `arg-bridge native --bridge` or `--adopt` can recover while their
+launcher is running, even without the Feishu bot. A terminal-only binding can
+report a terminal error but does not type `continue` automatically.
+
+If a provider rejects access (HTTP 403), requires fresh credentials, or
+rejects the content, retrying the same model is not a repair. Check the
+account and connector settings before sending new work. For transient
+availability failures, a Magpie group is more useful when its compatible
+members come from independent providers rather than the same relay.
+
 The default budget is **one hour per continuous failure episode**, starting at
 the first recognized retry/failure. This is a time budget, not a three-attempt
 limit. Continuations use approximately 30/60/120 seconds of exponential backoff
@@ -372,8 +416,9 @@ can briefly have an empty interrupted placeholder, so reconciliation allows a
 short settling period and checks its first user item by client ID. Unknown
 outcomes remain `needs_attention`. Research transcripts are untouched.
 
-Monitoring prefers events. After explicit retry evidence, at most eight
+Monitoring prefers events. After explicit retry evidence, by default up to eight
 non-overlapping metadata queries back off from 60 seconds to five minutes.
+An explicit final error may additionally prompt one earlier check for that turn.
 Each query has a ten-second deadline. No full long history is polled. The
 monitor ends pending/unknown when its bounded checks end. Budget expiry stops
 Bridge submissions, not healthy backend work. Status reports the underlying

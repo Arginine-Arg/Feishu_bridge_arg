@@ -121,20 +121,21 @@ function truncate(s, max) {
 // src/agent/structured/recovery-status.ts
 function recoveryStatusText(status) {
   const label = {
-    normal: "\u6B63\u5E38\u6267\u884C",
+    normal: "\u6B63\u5E38",
     tool_running: "\u5DE5\u5177\u8FD0\u884C\u4E2D",
     working_stalled: "\u957F\u65F6\u95F4\u65E0\u65B0\u8FDB\u5C55",
-    provider_retrying: "Provider \u539F\u751F\u91CD\u8BD5\u4E2D",
-    bridge_backoff: "Bridge \u9000\u907F\u7B49\u5F85",
-    recovery_exhausted: "\u6062\u590D\u9884\u7B97\u5DF2\u8017\u5C3D\uFF0C\u7B49\u5F85\u7528\u6237\u5904\u7406",
+    provider_retrying: "Codex \u6B63\u5728\u91CD\u8FDE API",
+    bridge_backoff: "\u7B49\u5F85\u5728\u539F\u4F1A\u8BDD\u7EED\u8DD1",
+    recovery_exhausted: "\u81EA\u52A8\u7EED\u8DD1\u65F6\u95F4\u5DF2\u7528\u5C3D",
     needs_attention: "\u7B49\u5F85\u7528\u6237\u5904\u7406",
     status_unknown: "\u72B6\u6001\u672A\u77E5",
     disabled: "Bridge \u81EA\u52A8\u6062\u590D\u5DF2\u5173\u95ED",
     stopped: "\u5DF2\u505C\u6B62\u81EA\u52A8\u6062\u590D"
   };
-  const time = (value) => value === void 0 ? "\u672A\u77E5" : new Date(value).toISOString();
-  return `${label[status.state] ?? status.state} \xB7 \u81EA\u52A8\u6062\u590D ${status.attempts} \u6B21 \xB7 \u6545\u969C\u9884\u7B97 ${Math.floor(status.usedSeconds / 60)}/${Math.floor(status.budgetSeconds / 60)} \u5206\u949F
-\u5E95\u5C42 turn\uFF1A${status.underlyingTurn === "running" ? "\u4ECD\u5728\u8FD0\u884C" : status.underlyingTurn === "terminal" ? "\u5DF2\u7ED3\u675F" : "\u672A\u77E5"}\uFF1B\u6700\u8FD1\u6D3B\u52A8\uFF1A${time(status.lastActivityAt)}` + (status.nextRecoveryAt ? `\uFF1B\u4E0B\u6B21\u6062\u590D\uFF1A${time(status.nextRecoveryAt)}` : "") + (status.waitingReason ? `
+  const relativeTime = (value) => new Date(value).toLocaleTimeString("zh-CN", { hour12: false });
+  const native = status.nativeRetries ? ` \xB7 Codex \u672C\u8F6E\u91CD\u8FDE ${status.nativeRetries} \u6B21` : "";
+  return `${label[status.state] ?? status.state}${native} \xB7 Bridge \u5DF2\u5C1D\u8BD5\u7EED\u8DD1 ${status.attempts} \u6B21 \xB7 \u6062\u590D\u7528\u65F6 ${Math.floor(status.usedSeconds / 60)}/${Math.floor(status.budgetSeconds / 60)} \u5206\u949F
+\u672C\u8F6E\u4EFB\u52A1\uFF1A${status.underlyingTurn === "running" ? "\u4ECD\u5728\u8FD0\u884C" : status.underlyingTurn === "terminal" ? "\u5DF2\u7ED3\u675F" : "\u672A\u77E5"}` + (status.lastActivityAt ? `\uFF1B\u6700\u8FD1\u6D3B\u52A8\uFF08\u670D\u52A1\u5668\u65F6\u95F4\uFF09\uFF1A${relativeTime(status.lastActivityAt)}` : "") + (status.nextRecoveryAt ? `\uFF1B\u4E0B\u6B21\u5C1D\u8BD5\uFF08\u670D\u52A1\u5668\u65F6\u95F4\uFF09\uFF1A${relativeTime(status.nextRecoveryAt)}` : "") + (status.waitingReason ? `
 ${status.waitingReason}` : "") + (status.lastError ? `
 \u6700\u8FD1\u9519\u8BEF\uFF1A${status.lastError.slice(0, 1e3)}` : "");
 }

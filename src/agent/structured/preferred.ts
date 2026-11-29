@@ -77,10 +77,15 @@ export class PreferredStructuredAdapter implements AgentAdapter {
         const saved = this.targets.get(scope);
         if (!saved) return this.structured.tmux!.status(scope, cwd);
         const current = this.current(scope);
-        return current ? { state: 'external', target: current, message: current.structured?.endpoint
-          ? (await this.structured.tmux!.status(scope, cwd)).message ?? 'structured'
-          : 'live fallback: native process has no shared endpoint' }
-          : { state: 'invalid', target: saved, message: 'pane 已退出 agent；绑定保留，等待手动 resume' };
+        if (!current) {
+          const protocol = saved.structured?.endpoint ? await this.structured.tmux!.status(scope, cwd) : undefined;
+          return { state: 'invalid', target: saved, message: protocol?.message ?? 'pane 已退出 agent；绑定保留，等待手动 resume', replyDelivery: protocol?.replyDelivery };
+        }
+        if (current.structured?.endpoint) {
+          const protocol = await this.structured.tmux!.status(scope, cwd);
+          return { state: 'external', target: current, message: protocol.message ?? 'structured', replyDelivery: protocol.replyDelivery };
+        }
+        return { state: 'external', target: current, message: 'live fallback: native process has no shared endpoint' };
       },
       tail: (scope, lines, cwd) => this.selected(scope).tmux!.tail!(scope, lines, cwd),
       diagnostics: (scope, cwd) => this.selected(scope).tmux!.diagnostics!(scope, cwd),

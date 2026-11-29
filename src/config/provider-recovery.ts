@@ -68,19 +68,35 @@ export function providerRecoveryDelayMs(policy: ProviderRecoveryConfig, attempt:
   return Math.max(Math.round(jittered), providerRetryAfterMs(error, now));
 }
 
-/** API failures only. Tool failures and ambiguous transport losses cannot
- * safely be treated as evidence that a turn ended. */
-export function isTransientProviderError(error: { codexErrorInfo?: unknown; message?: string } | undefined): boolean {
+const TRANSIENT_CODEX_ERRORS = new Set([
+  'rateLimitExceeded', 'serverOverloaded', 'internalServerError', 'flexUnavailable',
+  'httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts',
+]);
+const PERMANENT_PROVIDER_ERROR = /unauthori[sz]ed|forbidden|api.?key|quota|usage.limit|billing|balance|credit|insufficient|context.window|context.length|token.limit|budget|permission|sandbox|(?:content|safety)[ _-]?filter|policy[ _-]?violation|余额|额度|鉴权|上下文.*(?:超|限)/iu;
+
+export function isTransientProviderError(error: {
+  codexErrorInfo?: unknown;
+  message?: unknown;
+  additionalDetails?: unknown;
+  misalignment?: unknown;
+} | undefined): boolean {
   if (!error) return false;
-  const text = error.message ?? '';
-  if (/unauthori[sz]ed|forbidden|api.?key|quota|usage.limit|billing|balance|credit|insufficient|context.window|context.length|token.limit|budget|permission|sandbox|余额|额度|鉴权|上下文.*(?:超|限)/i.test(text)) return false;
+  if (error.misalignment != null) return false;
+  const text = [error.message, error.additionalDetails].filter(value => typeof value === 'string').join('\n');
+  if (PERMANENT_PROVIDER_ERROR.test(text)) return false;
   const info = error.codexErrorInfo;
   const kind = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] : undefined;
   const detail = info && typeof info === 'object' && kind ? (info as Record<string, unknown>)[kind] : undefined;
   const status = detail && typeof detail === 'object' ? (detail as { httpStatusCode?: number }).httpStatusCode : undefined;
-  if (status && status >= 400 && status < 500 && ![408, 429].includes(status)) return false;
-  if (kind && ['rateLimitExceeded', 'serverOverloaded', 'internalServerError', 'flexUnavailable',
-    'httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'].includes(kind)) return true;
+  if (typeof status === 'number' && isPermanentHttpStatus(status)) return false;
+  for (const match of text.matchAll(/(?:^|\b(?:https?(?:\/[\d.]+)?(?:\s+status)?|status(?:\s+code)?|returned|error\s+code)\s*[:=]?\s*|:\s*)(4\d{2})\b/gimu)) {
+    if (isPermanentHttpStatus(Number(match[1]))) return false;
+  }
+  if (kind && TRANSIENT_CODEX_ERRORS.has(kind)) return true;
   if (kind && kind !== 'other') return false;
-  return /\b(?:408|429|500|502|503|504)\b|stream disconnected|connection reset|ECONNRESET|ETIMEDOUT|reconnect(?:ion|ing).*\d|waiting for network|network error|error decoding response body|temporarily unavailable|server overloaded/i.test(text);
+  return /\b(?:408|429|500|502|503|504)\b|stream disconnected|connection reset|ECONNRESET|ETIMEDOUT|reconnect(?:ion|ing).*\d|waiting for network|network error|(?:transport error:\s*)?(?:connection|request|read|stream) (?:time(?:d)?[ -]?out)|transport error:\s*timeout|error decoding response body|temporarily unavailable|server overloaded/iu.test(text);
+}
+
+function isPermanentHttpStatus(code: number): boolean {
+  return code >= 400 && code < 500 && code !== 408 && code !== 429;
 }

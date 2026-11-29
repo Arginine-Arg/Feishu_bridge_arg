@@ -6,6 +6,8 @@ A lightweight bot that bridges Feishu / Lark messenger with local Claude Code, C
 
 [DeepSeek Harness setup and profile migration](./docs/deepseek-harness.md)
 
+[When Bridge continues after a disconnect](./docs/structured-backend.md#provider-recovery)
+
 Version 1.23.3 keeps the Feishu reply open when a structured Codex turn stalls. The live card shows the waiting notice and then receives the full reply when Codex resumes. In a structured Codex chat, `/recover continue` checks the current turn and its pending approvals before interrupting it and sending `continue` on the same thread. In a DeepSeek Harness chat, use `/stop`, wait for the run to end, then send a follow-up in that chat.
 
 Version 1.22.1 makes the subagent settings use one provider/model priority list for read-only side sessions, writable workers, Broker tools, and RSI reviewers. The advanced section no longer asks for a separate model or write route; old manual model pins are cleared when settings is saved.
@@ -398,7 +400,7 @@ See [MixAgents subagents](./docs/mixagents-subagents.md), [Bridge-managed native
 | `/session [status\|live\|turn]` | Inspect terminal execution. tmux/live is the default; `turn` remains a legacy compatibility fallback |
 | `/tmux list [socket]` | Admin-only: list every live Codex/Claude tmux pane on this host, including working directory, agent kind, adopted thread, shared App Server endpoint, and attach command. Optional `-S <absolute socket path>` or `-L <socket name>` selects one tmux server; plain shells are never listed |
 | `/tmux bind <number\|pane id\|socket::pane id>` | Admin-only: bind the current chat/topic scope to a listed pane. A pane with a shared Codex endpoint is driven through structured transport; a plain Codex/Claude pane falls back to live transport. `/tmux list` numbers are only valid for the most recent listing |
-| `/tmux status` | Admin-only: show the current scope's tmux binding state, ownership (managed/external), socket, pane, and attach command |
+| `/tmux status` | Admin-only: show the tmux binding, attach command, and terminal reply delivery progress, mute state, last acknowledgement and retry timing without a model request |
 | `/tmux tail [N]` | Admin-only: display the final `N` lines from the current scope's tmux pane (default: 27; maximum: 200) |
 | `/tmux attach` | Admin-only: return a ready-to-run, read-only tmux attach command for the current live session |
 | `/tmux unbind` | Admin-only: drop an external binding without touching the pane, session, or agent. A bridge-managed session answers with a pointer to `/tmux release` |
@@ -461,7 +463,7 @@ A pane without a shared endpoint still works: `/tmux bind` uses live transport, 
 
 `arg-bridge settings --profile codex` uses the same catalog for the main-session model and subagent routes, so each can pick a plain model or a routing group. Read-only `/btw`, writable workers and the reviewer share the selected order. When a Magpie entry is chosen, Codex must already be connected to the Magpie gateway; settings checks this and warns.
 
-Terminal replies go to the bound chat or topic after Codex finishes the turn. You can keep working in tmux while Bridge is disconnected. Reopen the same Codex thread in the same tmux server to let Bridge reattach its relay. Replies generated while Bridge is offline remain in the terminal history. Feishu submissions inherit the thread permissions. If those permissions exceed the Feishu request's allowed access, the submission is declined and the native thread policy stays intact.
+Terminal replies go to the bound chat or topic after Codex finishes the turn. You can keep working in tmux while Bridge is disconnected. After reconnect or restart, Bridge sends missing completed replies when the original thread is readable, without rerunning the task. Replies from before the binding are not sent. See [offline replies and limits](./docs/structured-backend.md#terminal-replies-after-a-feishu-disconnect). Feishu submissions inherit the thread permissions. If those permissions exceed the Feishu request's allowed access, the submission is declined and the native thread policy stays intact.
 
 The live test used Codex and Magpie on Linux with Getrich, Xinlab and the official Gemini API. HalfLong returned HTTP 403 during catalog discovery in that test. DeepSeek Harness, Claude Code and OpenCode have separate session protocols. The shared Codex thread workflow described here was verified with Codex.
 
