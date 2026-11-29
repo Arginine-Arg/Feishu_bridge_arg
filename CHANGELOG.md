@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.24.5
+## 1.24.6
 
 - Keep a connected Codex terminal alive on bot restart. A thread waiting for input is not a disconnected terminal; a disconnected server can still have a running turn.
 - Refresh and verify an idle Magpie model picker on supported Codex App Servers without killing the process, changing account settings, or sending a model prompt. Report skipped or unverifiable refreshes.

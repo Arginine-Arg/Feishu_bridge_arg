@@ -19,8 +19,9 @@ native('refreshes Magpie in the original idle Codex TUI across bot stop and rest
   const env = { HOME: root, PATH: process.env.PATH, CODEX_HOME: home, XDG_RUNTIME_DIR: root, TERM: 'xterm-256color' };
   const tmux = (...args: string[]) => spawnSync('tmux', ['-S', socket, '-f', '/dev/null', ...args], { env, encoding: 'utf8' });
   const screen = () => tmux('capture-pane', '-p', '-t', 'test').stdout;
-  const command = (text: string) => {
+  const command = async (text: string) => {
     expect(tmux('send-keys', '-t', 'test', '-l', text).status).toBe(0);
+    await expect.poll(screen, { timeout: 5_000 }).toContain(`› ${text}`);
     expect(tmux('send-keys', '-t', 'test', 'Enter').status).toBe(0);
   };
   const requests: string[] = [];
@@ -40,7 +41,7 @@ native('refreshes Magpie in the original idle Codex TUI across bot stop and rest
     await writeModels('group/before-refresh');
     const configPath = join(home, 'config.toml');
     const configText = [
-      'model_provider = "magpie"', 'model = "restart-marker"', 'check_for_update_on_startup = false', `model_catalog_json = ${JSON.stringify(catalog)}`,
+      'model_provider = "magpie"', 'model = "restart-marker"', 'disable_paste_burst = true', 'check_for_update_on_startup = false', `model_catalog_json = ${JSON.stringify(catalog)}`,
       `[projects.${JSON.stringify(root)}]`, 'trust_level = "trusted"',
       '[model_providers.magpie]', 'name = "Magpie"', `base_url = "http://127.0.0.1:${port}/v1"`, 'wire_api = "responses"',
       'experimental_bearer_token = "test-local-only" # keep this comment',
@@ -53,7 +54,7 @@ native('refreshes Magpie in the original idle Codex TUI across bot stop and rest
     expect(tmux('new-session', '-d', '-s', 'test', '-x', '140', '-y', '40', '-c', root, binary, ...codexRemoteResumeArgs(host.endpoint, threadId)).status).toBe(0);
     await expect.poll(screen, { timeout: 20_000 }).toContain('restart-marker');
     expect(await hostIsIdle({ directory: host.endpoint.slice(7, -'/server.sock'.length) })).toBe(true);
-    command('/model');
+    await command('/model');
     await expect.poll(screen, { timeout: 8_000 }).toContain('group/before-refresh');
     tmux('send-keys', '-t', 'test', 'Escape');
     const panePid = () => tmux('display-message', '-p', '-t', 'test', '#{pane_pid}').stdout.trim();
@@ -67,11 +68,11 @@ native('refreshes Magpie in the original idle Codex TUI across bot stop and rest
     expect(await refreshProfileMagpieCatalogs(profile, home)).toEqual({ refreshed: 1, busy: 0, unconfirmed: 0 });
     expect(await readFile(configPath, 'utf8')).toBe(configBeforeRefresh);
     expect((await stat(configPath)).mtimeMs).toBe(before.mtimeMs);
-    command('/model');
+    await command('/model');
     await expect.poll(screen, { timeout: 8_000 }).toContain('group/after-refresh');
     expect(screen()).not.toContain('group/before-refresh');
     tmux('send-keys', '-t', 'test', 'Escape');
-    command('/status');
+    await command('/status');
     await expect.poll(screen, { timeout: 8_000 }).toContain(threadId);
     expect(panePid()).toBe(originalPid);
     expect(screen()).not.toMatch(/Connection lost|Reconnecting|Restarting/iu);
