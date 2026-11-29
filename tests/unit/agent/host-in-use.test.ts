@@ -1,15 +1,20 @@
 import { spawn } from 'node:child_process';
-import { lstat, mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   fingerprintCredentialEnv,
   hostHasActiveClients,
+  hostIsIdle,
   processAlive,
+  readHostRegistry,
   recordHost,
+  recordOwner,
   terminateProfileHosts,
 } from '../../../src/agent/structured/host-registry.js';
+import { findStaleHost } from '../../../src/agent/structured/host.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -26,11 +31,34 @@ describe('App Server reclaim safety', () => {
       await rm(runtimeDir, { recursive: true, force: true });
     });
     const socketPath = join(runtimeDir, 'server.sock');
+    const activityFile = join(runtimeDir, 'activity');
+    await writeFile(activityFile, 'idle');
     // Stand-in for the App Server: a detached process owning the socket so the
     // process-group signal can be verified too.
     const child = spawn(
       process.execPath,
-      ['-e', `require('node:net').createServer().listen(${JSON.stringify(socketPath)}); setInterval(() => {}, 1000);`],
+      ['-e', `
+const server = require('node:http').createServer();
+const ws = require(${JSON.stringify(createRequire(import.meta.url).resolve('ws'))});
+new ws.WebSocketServer({ server }).on('connection', socket => socket.on('message', data => {
+  const { id, method } = JSON.parse(data);
+  if (!id) return;
+  const fs = require('node:fs');
+  const reply = () => {
+    const activity = fs.readFileSync(${JSON.stringify(activityFile)}, 'utf8');
+    if (method === 'thread/read' && activity === 'wait') {
+      fs.writeFileSync(${JSON.stringify(activityFile + '.pending')}, '');
+      setTimeout(reply, 10);
+      return;
+    }
+    const result = method === 'thread/loaded/list' ? { data: ['original'] }
+      : method === 'thread/read' ? { thread: { id: 'original', status: { type: activity } } } : {};
+    socket.send(JSON.stringify({ id, result }));
+  };
+  reply();
+}));
+server.listen(${JSON.stringify(socketPath)});
+`],
       { detached: true, stdio: 'ignore' },
     );
     cleanups.push(async () => {
@@ -69,12 +97,32 @@ connect();
 
     // A native TUI (`--remote`) holds exactly such a connection.
     expect(hostHasActiveClients(runtimeDir)).toBe(true);
+    expect(await hostIsIdle({ directory: runtimeDir })).toBe(true);
+    const unchanged = { credentials: fingerprintCredentialEnv({ OPENAI_API_KEY: 'sk-x' }), networkMode: 'inherit' };
+    await expect(findStaleHost(profileDir, runtimeDir, 'codex', unchanged)).resolves.toBeUndefined();
+    await recordOwner(profileDir);
+    await expect(findStaleHost(profileDir, runtimeDir, 'new-codex', unchanged)).resolves.toBeUndefined();
+    await expect(findStaleHost(profileDir, runtimeDir, 'codex', { credentials: {}, networkMode: 'direct' })).resolves.toBeUndefined();
     const firstPass = await terminateProfileHosts(profileDir);
     expect(firstPass).toEqual({ terminated: 0, inUse: 1 });
     expect(processAlive(child.pid!)).toBe(true);
 
     client.kill('SIGTERM');
     await waitFor(() => !hostHasActiveClients(runtimeDir), 3_000);
+    await writeFile(activityFile, 'active');
+    expect(await terminateProfileHosts(profileDir)).toEqual({ terminated: 0, inUse: 1 });
+    expect(processAlive(child.pid!)).toBe(true);
+    const [original] = await readHostRegistry(profileDir);
+    const replacement = { ...original!, startedAt: original!.startedAt + 1 };
+    const another = { ...original!, directory: join(runtimeDir, 'another'), pid: 0 };
+    await writeFile(activityFile, 'wait');
+    const pending = terminateProfileHosts(profileDir);
+    await waitForFile(activityFile + '.pending', 3_000);
+    await Promise.all([recordHost(profileDir, replacement), recordHost(profileDir, another)]);
+    await writeFile(activityFile, 'idle');
+    expect(await pending).toEqual({ terminated: 0, inUse: 1 });
+    expect(await readHostRegistry(profileDir)).toEqual(expect.arrayContaining([replacement, another]));
+    expect(processAlive(child.pid!)).toBe(true);
     const secondPass = await terminateProfileHosts(profileDir);
     expect(secondPass.terminated).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 400));

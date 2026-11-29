@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import type { AgentAdapter, AgentRun, AgentRunOptions } from '../types';
 import { AsyncEventQueue } from '../event-queue';
 import { listTmuxAgentPanes, type AgentTmuxControl, type TmuxPaneTarget } from '../tmux-control';
-import { listStructuredTmuxPanes } from './tmux-discovery';
+import { findResumedStructuredPane, listStructuredTmuxPanes, sameTmuxPath } from './tmux-discovery';
 import { writeFileAtomic } from '../../platform/atomic-write';
 
 /** Choose once before submission. An uncertain submission never gets replayed
@@ -87,12 +87,12 @@ export class PreferredStructuredAdapter implements AgentAdapter {
         }
         return { state: 'external', target: current, message: 'live fallback: native process has no shared endpoint' };
       },
-      tail: (scope, lines, cwd) => this.selected(scope).tmux!.tail!(scope, lines, cwd),
-      diagnostics: (scope, cwd) => this.selected(scope).tmux!.diagnostics!(scope, cwd),
-      sendInput: (scope, input, cwd, active) => this.selected(scope).tmux!.sendInput?.(scope, input, cwd, active) ?? Promise.resolve(false),
+      tail: (scope, lines, cwd) => this.verifiedBackend(scope).tmux!.tail!(scope, lines, cwd),
+      diagnostics: (scope, cwd) => this.verifiedBackend(scope).tmux!.diagnostics!(scope, cwd),
+      sendInput: (scope, input, cwd, active) => this.verifiedBackend(scope).tmux!.sendInput?.(scope, input, cwd, active) ?? Promise.resolve(false),
       sendCommand: (scope, command, cwd, active) =>
-        this.selected(scope).tmux!.sendCommand?.(scope, command, cwd, active) ?? Promise.resolve(false),
-      interrupt: (scope, cwd, options) => this.selected(scope).tmux!.interrupt!(scope, cwd, options),
+        this.verifiedBackend(scope).tmux!.sendCommand?.(scope, command, cwd, active) ?? Promise.resolve(false),
+      interrupt: (scope, cwd, options) => this.verifiedBackend(scope).tmux!.interrupt!(scope, cwd, options),
     };
   }
   private async save() {
@@ -103,22 +103,29 @@ export class PreferredStructuredAdapter implements AgentAdapter {
     const target = this.targets.get(scope);
     if (!target) return undefined;
     if (target.structured?.endpoint && this.id === 'codex') {
-      const resumed = listStructuredTmuxPanes(target.socketPath).find(pane =>
-        pane.structured?.threadId === target.structured?.threadId && pane.paneCurrentPath === target.paneCurrentPath);
-      if (resumed?.structured?.endpoint) return resumed;
-      return undefined;
+      return findResumedStructuredPane(target, listStructuredTmuxPanes(target.socketPath));
     }
     const raw = listTmuxAgentPanes(target.socketPath).find(pane => pane.paneId === target.paneId && pane.sessionName === target.sessionName && pane.agentKind === this.id);
     if (!raw) return undefined;
     return this.id === 'codex' ? listStructuredTmuxPanes(target.socketPath).find(pane => pane.paneId === raw.paneId) ?? raw : raw;
   }
-  private selected(scope: string): AgentAdapter {
+  private selected(scope: string, pane: TmuxPaneTarget | undefined): AgentAdapter {
     if (!this.targets.has(scope)) return this.structured;
-    return this.current(scope)?.structured?.endpoint ? this.structured : this.live;
+    return this.targets.get(scope)?.structured?.endpoint || pane?.structured?.endpoint ? this.structured : this.live;
+  }
+  private verifiedBackend(scope: string): AgentAdapter {
+    const pane = this.current(scope);
+    if (this.targets.has(scope) && !pane) throw this.unverifiedPane(scope);
+    return this.selected(scope, pane);
+  }
+  private unverifiedPane(scope: string): Error {
+    const target = this.targets.get(scope)!;
+    return new Error(`无法确认 ${target.sessionName}:${target.paneId} 中的原会话${target.structured?.threadId ? ` ${target.structured.threadId}` : ''}。绑定已保留；未向其他会话发送操作。`);
   }
   forScope(scope: string): AgentAdapter {
-    const selected = this.selected(scope);
-    const identity = this.current(scope)?.structured;
+    const current = this.current(scope);
+    const selected = this.selected(scope, current);
+    const identity = current?.structured;
     return {
       id: this.id, displayName: this.displayName, tmux: this.tmux,
       isAvailable: () => selected.isAvailable(),
@@ -138,7 +145,7 @@ export class PreferredStructuredAdapter implements AgentAdapter {
     };
   }
   isAvailable() { return this.structured.isAvailable(); }
-  prepareRun(options: AgentRunOptions) { return this.selected(options.scopeId ?? options.cwd ?? '').prepareRun?.(options) ?? Promise.resolve(); }
+  prepareRun(options: AgentRunOptions) { return this.verifiedBackend(options.scopeId ?? options.cwd ?? '').prepareRun?.(options) ?? Promise.resolve(); }
   run(options: AgentRunOptions) { return this.submit(options, false); }
   runSide(options: AgentRunOptions) { return this.submit(options, true); }
   private submit(options: AgentRunOptions, side: boolean): AgentRun {
@@ -150,12 +157,19 @@ export class PreferredStructuredAdapter implements AgentAdapter {
       try {
         const scope = options.scopeId ?? options.cwd ?? '';
         const pane = this.current(scope);
-        if (this.targets.has(scope) && !pane) throw new Error('绑定 pane 当前没有 agent。请在原 shell 中启动或 resume；正文尚未发送。');
-        const selected = !this.targets.has(scope) || pane?.structured?.endpoint ? this.structured : this.live;
+        if (this.targets.has(scope) && !pane) throw this.unverifiedPane(scope);
+        const selected = this.selected(scope, pane);
         if (pane?.structured?.endpoint) {
           const status = await this.structured.tmux!.status(scope, options.cwd);
-          if (status.target?.structured?.endpoint !== pane.structured.endpoint || status.target?.structured?.threadId !== pane.structured.threadId) {
-            await this.structured.tmux!.bind(scope, `${pane.socketPath}::${pane.paneId}`);
+          if (this.targets.get(scope)?.structured?.endpoint) {
+            if (status.state !== 'external' || status.target?.structured?.threadId !== pane.structured.threadId ||
+                status.target.structured.endpoint !== pane.structured.endpoint || status.target.paneId !== pane.paneId ||
+                !sameTmuxPath(status.target.socketPath, pane.socketPath)) throw this.unverifiedPane(scope);
+          } else {
+            const bound = await this.structured.tmux!.bind(scope, `${pane.socketPath}::${pane.paneId}`);
+            if (bound.structured?.endpoint !== pane.structured.endpoint || bound.structured.threadId !== pane.structured.threadId) throw this.unverifiedPane(scope);
+            this.targets.set(scope, bound);
+            await this.save();
           }
         } else if (pane) {
           const status = await this.live.tmux!.status(scope, options.cwd);

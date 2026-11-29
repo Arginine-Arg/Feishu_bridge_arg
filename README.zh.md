@@ -8,6 +8,8 @@
 
 [断线后何时会自动续跑](./docs/structured-backend.md#provider-recovery) · [Bridge 稳定性检查与改进清单](./docs/stability-review.zh.md)
 
+**改了设置或 Magpie 模型列表？** tmux 不用退出，直接运行 `arg-bridge restart --profile codex`。只要 Codex 终端还连着，即使停在输入框，Bridge 也不会关掉它。看到「已核对」后，在原终端重新打开 `/model` 就能看到新列表。在原 pane 退出再打开同一条原生会话，也不用回飞书重新 `/tmux bind`；消息仍回到原来的聊天或话题。
+
 `1.23.3` 修复了飞书在 Codex 长时间无进展时提前结束转发的问题。等待提示显示在当前卡片上，Codex 恢复输出后，同一张卡片会继续接收完整正文。结构化 Codex 会话中的 `/recover continue` 会先检查当前任务及待处理审批，确认中断后在原线程发送 `continue`。DeepSeek Harness 会话请先用 `/stop`，确认任务结束后再在同一聊天中发送后续消息。
 
 `1.22.0` 修复 native 退出后切换 provider 无法恢复、以及恢复时沿用旧模型的问题。活动重连不再追加 continue；自动恢复按同一故障阶段一小时计时。subagent 设置支持多个 provider、自动读取模型列表，并按所选优先级为新任务选择可用线路。
@@ -594,12 +596,12 @@ bridge 现在按 profile 在 `<profile>/structured/app-server-registry.json` 里
 | 事件 | 行为 |
 |---|---|
 | 下一次运行，provider 与凭据未变 | 复用正在运行的 server，不做任何重启 |
-| 下一次运行，`cc-switch` 已改写 `config.toml` 或 token 变化 | 在该轮开始前终止并替换旧 server |
-| `arg-bridge restart --profile <名称>` | 回收该 profile 记录的 App Server，下一轮用当前环境重新拉起；命令会打印回收数量 |
+| 下次连接时，`cc-switch` 已改写 `config.toml` 或令牌变化 | 只有确认没有客户端连接、也没有任务运行时，才替换旧后台 |
+| `arg-bridge restart --profile <名称>` | 重启飞书 bot，而不是 tmux 终端。只回收已确认空闲且无人连接的后台，并报告保留数量 |
 | `arg-bridge native` 退出 | 只关闭前端和 RPC 订阅；已加载后台与正在运行的任务保留，供后续重连 |
 | 仍有其它 bridge 或暂停的 native TUI 持有该 profile | server 保持可用，等待重连 |
 
-这就是 `cc-switch` 的完整验收路径：切换 provider 后直接发消息（或先跑一次 `arg-bridge restart`），下一轮就会用新的 provider、凭据和代理策略执行。注册表只保存凭据的**摘要**（不保存 token 明文）且权限为 `0600`；需要重置记录时删除 `<profile>/structured/app-server-registry.json` 即可。
+使用 Magpie 和 Codex 0.170.0 时，`restart` 可以让空闲终端在**不断开连接**的情况下读取新目录，还会核对后台实际列出的模型。后台有任务、旧版 Codex 不支持、或核对失败时，命令会说明情况，不会声称已经刷新。**刷新列表不等于切换正在用的模型或账号**；权限也不会变化。需要切换原线程的供应商时，请使用 native 的 `--follow-current-provider` 交接，而不是强制关闭正在工作的终端。注册表只保存凭据摘要，不保存令牌明文。
 
 Codex CLI 0.154.0 起，`codex --remote ... resume <id>` 不再接受 `--sandbox`、`--ask-for-approval`、`--dangerously-bypass-approvals-and-sandbox` 等权限覆盖；远程任务必须继承创建时固化的权限。Bridge 现在会在第一次 `thread/resume` 前剥离权限字段，避免后续重试路径再次泄漏。App Server 启动连续失败时使用 3s / 6s / 12s …（上限 60s）退避并暂停，systemd/launchd 也配置了最小重启间隔和失败上限，避免短时间内重复建立会话触发供应商风控。
 

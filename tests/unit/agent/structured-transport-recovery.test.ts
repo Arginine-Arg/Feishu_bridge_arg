@@ -15,7 +15,9 @@ afterEach(async () => {
 describe('structured transport recovery', () => {
   it('classifies rejected requests as retryable and timeouts as fatal', () => {
     expect(isTransportUnavailable(new Error('Server is draining; retry after reconnecting'))).toBe(true);
-    expect(isTransportUnavailable(new Error('Codex App Server connection closed; input will not be replayed'))).toBe(true);
+    expect(isTransportUnavailable(new Error('Codex App Server connection closed; input will not be replayed'))).toBe(false);
+    expect(isTransportUnavailable(new Error('read ECONNRESET'))).toBe(false);
+    expect(isTransportUnavailable(new Error('write EPIPE'))).toBe(false);
     expect(isTransportUnavailable(new Error('RPC connection is not open'))).toBe(true);
     expect(isTransportUnavailable(new Error('RPC turn/start timed out; outcome unknown, not retried'))).toBe(false);
     expect(isTransportUnavailable(new Error('some other failure'))).toBe(false);
@@ -65,7 +67,7 @@ describe('structured transport recovery', () => {
     expect(events.some((event) => event.type === 'done')).toBe(true);
   });
 
-  it('does not retry when a turn may already be running', async () => {
+  it.each([true, false])('does not replay a possibly delivered request (turn acknowledged: %s)', async acknowledged => {
     const profileDir = await mkdtemp(join(tmpdir(), 'transport-no-retry-'));
     cleanups.push(() => rm(profileDir, { recursive: true, force: true }));
     const adapter = new StructuredAdapter({ kind: 'codex', binary: '/nonexistent', profileDir });
@@ -76,11 +78,11 @@ describe('structured transport recovery', () => {
 
     const session = new CodexStructuredSession('thread-1', 'unix:///old.sock', aliveRpc());
     // A recorded turn means the request was accepted before the channel died.
-    (session as unknown as { turnId: string }).turnId = 'turn-1';
+    if (acknowledged) (session as unknown as { turnId: string }).turnId = 'turn-1';
     let submissions = 0;
     session.submit = async () => {
       submissions += 1;
-      throw new Error('Server is draining; retry after reconnecting');
+      throw new Error(acknowledged ? 'Server is draining; retry after reconnecting' : 'Codex App Server connection closed; input will not be replayed');
     };
     internals.sessions.set('scope-2', { main: session, view: fakeView(), cwd: '/workspace' });
     let rebuilt = 0;

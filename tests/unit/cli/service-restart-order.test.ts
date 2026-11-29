@@ -41,7 +41,11 @@ vi.mock('../../../src/runtime/registry', () => ({
   },
 }));
 vi.mock('../../../src/config/app-paths', () => ({
-  resolveAppPaths: () => ({ profile: 'codex', profileDir: '/tmp/profile' }),
+  resolveAppPaths: () => ({ profile: 'codex', profileDir: '/tmp/profile', configFile: '/tmp/profile/config.json' }),
+}));
+vi.mock('../../../src/config/profile-store', () => ({ loadRootConfig: vi.fn(async () => ({ profiles: { codex: { agentKind: 'codex', codex: { codexHome: '/test/codex-home' } } } })) }));
+vi.mock('../../../src/agent/structured/magpie-catalog-refresh', () => ({
+  refreshProfileMagpieCatalogs: vi.fn(async () => { order.push('catalog'); return { refreshed: 1, busy: 0, unconfirmed: 0 }; }),
 }));
 vi.mock('../../../src/cli/preflight', () => ({ preFlightChecks: vi.fn() }));
 vi.mock('../../../src/cli/commands/migrate', () => ({
@@ -51,13 +55,15 @@ vi.mock('../../../src/cli/commands/ps', () => ({ stopProcessEntry: vi.fn() }));
 vi.mock('../../../src/runtime/locks', () => ({ checkRuntimeLock: vi.fn() }));
 
 import { runServiceRestart } from '../../../src/cli/commands/service';
+import { terminateProfileHosts } from '../../../src/agent/structured/host-registry';
 
 describe('service restart order', () => {
   it('stops the bot before reclaiming App Servers so its own socket is not "in use"', async () => {
     order.length = 0;
     registry.reads = 0;
     await runServiceRestart({ profile: 'codex' });
-    expect(order).toEqual(['stop', 'stopped', 'terminate', 'start']);
+    expect(order).toEqual(['stop', 'stopped', 'terminate', 'start', 'catalog']);
+    expect(terminateProfileHosts).toHaveBeenLastCalledWith('/tmp/profile');
   });
 
   it('does not reclaim hosts or start a second bot if stop was rejected', async () => {

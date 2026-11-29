@@ -23,6 +23,7 @@ export interface TmuxPaneTarget {
   paneId: string;
   panePid: number;
   paneCurrentCommand: string;
+  paneTty?: string;
   paneStartCommand?: string;
   paneCurrentPath: string;
   agentKind: TmuxAgentKind;
@@ -150,6 +151,7 @@ const TMUX_FORMAT = [
   '#{pane_current_command}',
   '#{pane_current_path}',
   '#{@argbridge_managed}',
+  '#{pane_tty}',
   '#{pane_start_command}',
 ].join('\t');
 
@@ -705,15 +707,15 @@ function listPanesOnSocket(socketPath: string): TmuxPaneTarget[] {
     maxBuffer: 1024 * 1024,
   });
   if (result.status !== 0 || typeof result.stdout !== 'string') return [];
-  const processAgents = linuxProcessAgents();
+  let processAgents: ReturnType<typeof linuxProcessAgents> | undefined;
   const out: TmuxPaneTarget[] = [];
   for (const line of result.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const [sessionName, windowIndex, paneIndex, paneId, rawPid, command, cwd, managed, startCommand] = line.split('\t');
+    const [sessionName, windowIndex, paneIndex, paneId, rawPid, command, cwd, managed, paneTty, startCommand] = line.split('\t');
     if (!sessionName || !windowIndex || !paneIndex || !paneId || !rawPid || !command || !cwd) continue;
     const panePid = Number.parseInt(rawPid, 10);
     if (!Number.isSafeInteger(panePid) || panePid <= 0) continue;
-    const agentKind = detectTmuxAgent(command, panePid, processAgents);
+    const agentKind = agentFromCommand(command) ?? detectTmuxAgent(panePid, processAgents ??= linuxProcessAgents());
     if (!agentKind) continue;
     const target: TmuxPaneTarget = {
       socketPath,
@@ -723,6 +725,7 @@ function listPanesOnSocket(socketPath: string): TmuxPaneTarget[] {
       paneId,
       panePid,
       paneCurrentCommand: command,
+      ...(paneTty ? { paneTty } : {}),
       ...(startCommand ? { paneStartCommand: startCommand } : {}),
       paneCurrentPath: cwd,
       agentKind,
@@ -736,12 +739,9 @@ function listPanesOnSocket(socketPath: string): TmuxPaneTarget[] {
 }
 
 function detectTmuxAgent(
-  paneCommand: string,
   panePid: number,
   processAgents: Map<number, { ppid: number; agent?: TmuxAgentKind }>,
 ): TmuxAgentKind | undefined {
-  const direct = agentFromCommand(paneCommand);
-  if (direct) return direct;
   if (process.platform !== 'linux') return undefined;
   const descendants = new Set<number>([panePid]);
   let changed = true;
@@ -783,7 +783,7 @@ function linuxProcessAgents(): Map<number, { ppid: number; agent?: TmuxAgentKind
 
 function agentFromCommand(command: string): TmuxAgentKind | undefined {
   const base = command.toLowerCase().split('/').at(-1)?.replace(/\.(?:exe|cmd)$/u, '');
-  if (base === 'codex') return 'codex';
+  if (base === 'codex' || base === 'codex.real' || base === 'codex.js') return 'codex';
   if (base === 'claude') return 'claude';
   return undefined;
 }

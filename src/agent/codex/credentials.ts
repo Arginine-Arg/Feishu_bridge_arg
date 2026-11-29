@@ -36,6 +36,7 @@ export interface CodexProviderEntry {
 export interface CodexConfigSummary {
   model?: string;
   modelProvider?: string;
+  modelCatalogJson?: string;
   preferredAuthMethod?: string;
   modelReasoningEffort?: string;
   modelContextWindow?: number;
@@ -329,6 +330,7 @@ export function parseCodexConfigSummary(raw: string): CodexConfigSummary {
   return {
     model: profile?.get('model') ?? topLevel.get('model'),
     modelProvider: profile?.get('model_provider') ?? topLevel.get('model_provider'),
+    modelCatalogJson: profile?.get('model_catalog_json') ?? topLevel.get('model_catalog_json'),
     preferredAuthMethod:
       topLevel.get('preferred_auth_method') ?? profile?.get('preferred_auth_method'),
     ...(positiveInteger(topLevel.get('model_context_window'))

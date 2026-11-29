@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { withConfigFileLock } from '../../config/profile-store';
 import { writeFileAtomic } from '../../platform/atomic-write';
 
 /**
@@ -153,19 +154,25 @@ export function processAlive(pid: number): boolean {
   }
 }
 
-export async function readHostRegistry(profileDir: string): Promise<CodexHostRegistration[]> {
+async function loadRegistry(profileDir: string): Promise<CodexHostRegistration[]> {
   try {
     const parsed: unknown = JSON.parse(await readFile(registryFile(profileDir), 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return [];
-    const file = parsed as Partial<CodexHostRegistryFile>;
-    if (file.version !== 1 || !Array.isArray(file.hosts)) return [];
-    return file.hosts.filter(isRegistration);
-  } catch {
-    return [];
+    const file = parsed as Partial<CodexHostRegistryFile> | null;
+    if (file?.version !== 1 || !Array.isArray(file.hosts) || !file.hosts.every(isRegistration)) {
+      throw new Error('Invalid Codex App Server registry');
+    }
+    return file.hosts;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
   }
 }
 
-export async function writeHostRegistry(
+export async function readHostRegistry(profileDir: string): Promise<CodexHostRegistration[]> {
+  return loadRegistry(profileDir).catch(() => []);
+}
+
+async function writeHostRegistry(
   profileDir: string,
   hosts: CodexHostRegistration[],
 ): Promise<void> {
@@ -181,16 +188,24 @@ export async function recordHost(
   profileDir: string,
   registration: CodexHostRegistration,
 ): Promise<void> {
-  const hosts = (await readHostRegistry(profileDir)).filter(
-    (host) => host.directory !== registration.directory,
-  );
-  hosts.push(registration);
-  await writeHostRegistry(profileDir, hosts);
+  await withConfigFileLock(registryFile(profileDir), async () => {
+    const hosts = (await loadRegistry(profileDir)).filter(host => host.directory !== registration.directory);
+    await writeHostRegistry(profileDir, [...hosts, registration]);
+  });
 }
 
-export async function forgetHost(profileDir: string, directory: string): Promise<void> {
-  const hosts = (await readHostRegistry(profileDir)).filter((host) => host.directory !== directory);
-  await writeHostRegistry(profileDir, hosts);
+type HostIdentity = Pick<CodexHostRegistration, 'directory' | 'pid' | 'startedAt'>;
+
+function sameHost(record: HostIdentity, expected: HostIdentity): boolean {
+  return record.directory === expected.directory && record.pid === expected.pid && record.startedAt === expected.startedAt;
+}
+
+export async function forgetHost(profileDir: string, expected: HostIdentity): Promise<void> {
+  await withConfigFileLock(registryFile(profileDir), async () => {
+    const hosts = await loadRegistry(profileDir);
+    const remaining = hosts.filter(host => !sameHost(host, expected));
+    if (remaining.length !== hosts.length) await writeHostRegistry(profileDir, remaining);
+  });
 }
 
 /**
@@ -377,11 +392,6 @@ export async function waitForExit(pid: number, timeoutMs = 2_000): Promise<boole
   return !processAlive(pid);
 }
 
-/**
- * Kill every App Server recorded for this profile. Used by `arg-bridge
- * restart` so a provider switch cannot be served by a process that still holds
- * the previous provider and credentials.
- */
 export interface HostReclaimResult {
   /** App Servers that were stopped. */
   terminated: number;
@@ -391,46 +401,66 @@ export interface HostReclaimResult {
 
 export async function terminateProfileHosts(
   profileDir: string,
-  options: { force?: boolean; reclaimIdleClients?: boolean } = {},
 ): Promise<HostReclaimResult> {
   const hosts = await readHostRegistry(profileDir);
   let terminated = 0;
   let inUse = 0;
   for (const host of hosts) {
-    if (!processAlive(host.pid)) continue;
-    // A native TUI (`--remote`) keeps an established connection. Killing the
-    // server under it breaks that pane ("Connection lost ... could not be
-    // restored"), so require an explicit idle check before reclaiming it.
-    if (!options.force && !(await waitForIdleSocket(host.directory, 750))) {
-      // An attached TUI can still be idle. Reclaiming it is what refreshes a
-      // cached model catalog; a running turn must keep the server.
-      if (!options.reclaimIdleClients || !(await hostIsIdle(host))) {
-        inUse += 1;
-        continue;
-      }
+    if (!processAlive(host.pid)) {
+      await forgetHost(profileDir, host);
+    } else {
+      if (await reclaimRegisteredHost(profileDir, host)) terminated += 1;
+      else inUse += 1;
     }
-    terminateHost(host.pid);
-    if (await waitForExit(host.pid)) terminated += 1;
-    else inUse += 1;
   }
-  await writeHostRegistry(profileDir, hosts.filter((host) => processAlive(host.pid)));
   return { terminated, inUse };
+}
+
+export async function reclaimRegisteredHost(profileDir: string, expected: HostIdentity): Promise<boolean> {
+  const { directory, pid } = expected;
+  const path = join(directory, 'server.sock');
+  if (!await hostCanBeReclaimed(directory)) return false;
+  const { withHostConnectionLock } = await import('./thread-handoff');
+  try {
+    return await withHostConnectionLock(path, async () => {
+      const socket = statSync(path);
+      const signalled = await withConfigFileLock(registryFile(profileDir), async () => {
+        if (!(await loadRegistry(profileDir)).some(host => sameHost(host, expected)) ||
+            hostHasActiveClients(directory) || !processAlive(pid)) return false;
+        terminateHost(pid);
+        return true;
+      });
+      if (!signalled || !await waitForExit(pid)) return false;
+      try {
+        const current = statSync(path);
+        if (current.isSocket() && current.ino === socket.ino && current.dev === socket.dev &&
+            !findSocketHolders(directory).length) await rm(path, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      await forgetHost(profileDir, expected);
+      return true;
+    });
+  } catch (error) {
+    if (['ENOENT', 'ELOCKED'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
 }
 
 /**
  * True when every thread loaded by this App Server is idle. A failed probe is
  * treated as busy so a restart never kills a server it cannot inspect.
  */
-export async function hostIsIdle(host: Pick<CodexHostRegistration, 'directory'>): Promise<boolean> {
+export async function hostIsIdle(host: Pick<CodexHostRegistration, 'directory'>, allowEmpty = false): Promise<boolean> {
   const endpoint = join(host.directory, 'server.sock');
   let rpc: import('./rpc').RpcClient | undefined;
   try {
     const { RpcClient } = await import('./rpc');
     rpc = await RpcClient.connect(`ws+unix://${endpoint}:/`);
-    await rpc.initialize();
     const deadline = Date.now() + 5_000;
+    await rpc.initialize(deadline - Date.now());
     const loaded = await rpc.request('thread/loaded/list', { limit: 50 }, deadline - Date.now());
-    if (!Array.isArray(loaded.data) || !loaded.data.length || loaded.nextCursor ||
+    if (!Array.isArray(loaded.data) || (!allowEmpty && !loaded.data.length) || loaded.nextCursor ||
         loaded.data.some((id: unknown) => typeof id !== 'string' || !id)) return false;
     for (const threadId of new Set<string>(loaded.data)) {
       const remaining = deadline - Date.now();
@@ -444,6 +474,12 @@ export async function hostIsIdle(host: Pick<CodexHostRegistration, 'directory'>)
   } finally {
     rpc?.close();
   }
+}
+
+async function hostCanBeReclaimed(directory: string): Promise<boolean> {
+  return await waitForIdleSocket(directory, 750) &&
+    await hostIsIdle({ directory }, true) &&
+    await waitForIdleSocket(directory, 750);
 }
 
 function isRegistration(value: unknown): value is CodexHostRegistration {

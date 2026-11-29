@@ -19,6 +19,8 @@ import { promptAndStopActiveBridgeMigrationConflict } from './migrate';
 import { stopProcessEntry, type StopProcessEntryResult } from './ps';
 import { resolveAppPaths } from '../../config/app-paths';
 import { terminateProfileHosts } from '../../agent/structured/host-registry';
+import { defaultCodexHome } from '../../agent/codex/credentials';
+import { refreshProfileMagpieCatalogs } from '../../agent/structured/magpie-catalog-refresh';
 
 export interface ServiceStartOptions {
   profile?: string;
@@ -384,21 +386,30 @@ export async function runServiceRestart(opts: ServiceProfileOptions = {}): Promi
     if (!stopped.ok) throw new Error(`无法停止旧 bot，未回收任何 App Server：${formatServiceStderr(stopped.stderr)}`);
     if (!await adapter.waitUntilStopped()) throw new Error('旧 bot 尚未完全停止，未回收 App Server；请稍后重试。');
   }
-  // A restarted bridge must not inherit Codex App Servers that still hold the
-  // provider, credentials, or proxy resolved by the previous run. This is the
-  // `cc-switch` acceptance path: switch provider, restart, keep working.
-  const profileDir = resolveAppPaths({ profile }).profileDir;
-  const released = await terminateProfileHosts(profileDir, {
-    reclaimIdleClients: true,
-  })
-    .catch(() => ({ terminated: 0, inUse: 0 }));
+  const { profileDir, configFile } = resolveAppPaths({ profile });
+  const released = await terminateProfileHosts(profileDir).catch(() => {
+    console.warn('⚠ 无法确认旧 App Server 的回收结果；继续启动 bot，不再尝试终止进程。');
+    return { terminated: 0, inUse: 0 };
+  });
   if (released.terminated > 0) {
     console.log(`✓ 已回收 ${released.terminated} 个旧 Codex App Server（下次运行会按当前配置重新拉起）`);
   }
   if (released.inUse > 0) {
-    console.log(`ℹ️ 有 ${released.inUse} 个 App Server 未确认可回收，可能仍有任务或客户端。保留现有连接。`);
+    console.log(`ℹ️ 已保留 ${released.inUse} 个 Codex App Server（终端仍连接、有任务或状态未确认）。`);
   }
   await reportConnectAfter(wasRunning ? 'restarted' : 'started', profile, adapter.start);
+  try {
+    const config = (await loadRootConfig(configFile))?.profiles[profile];
+    if (config?.agentKind !== 'codex') return;
+    const home = config.codex?.codexHome ?? (config.codex?.inheritCodexHome === false ? `${profileDir}/codex-home` : defaultCodexHome());
+    if (!home) return;
+    const { refreshed, busy, unconfirmed } = await refreshProfileMagpieCatalogs(profileDir, home);
+    if (refreshed) console.log(`✓ 已核对 ${refreshed} 个后台的 Magpie 模型目录。在原终端重新打开 /model 即可，无需退出或重新绑定。`);
+    if (busy) console.log(`ℹ️ 有 ${busy} 个后台尚未空闲，模型目录暂不刷新；当前任务继续运行。`);
+    if (unconfirmed) console.warn(`⚠ 有 ${unconfirmed} 个后台不支持在线刷新或未能核对新目录；保留原终端和绑定。`);
+  } catch {
+    console.warn('⚠ 未能核对 Magpie 模型目录；没有断开终端或更改绑定。');
+  }
 }
 
 /** `bridge status` — report whether the daemon is running, with pid + log paths. */

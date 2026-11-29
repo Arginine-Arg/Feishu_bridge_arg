@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ProfileConfig, SubagentConfig } from '../../config/profile-schema';
 import { normalizeProviderRecovery } from '../../config/provider-recovery';
@@ -45,6 +45,7 @@ import {
   waitForIdleSocket,
 } from './host-registry';
 import { RpcClient, type Wire } from './rpc';
+import { refreshNativeMagpieCatalog } from './magpie-catalog-refresh';
 import { codexRecoveryOptions } from './recovery-controls';
 import { resolveAppServerSocketPath } from './socket-security';
 import { discoverCodexThreadWriterOwners } from './thread-owner';
@@ -352,20 +353,21 @@ async function createNativeBridgeSessionInternal(
   let loadedThreadHost = existingThread
     ? await findLoadedThreadHost(input.profileDir, existingThread, env)
     : undefined;
-  // Codex reads `model_catalog_json` once at App Server start. A TUI that is
-  // re-opened after Magpie rewrote the catalog would otherwise keep the old
-  // list forever. Reclaim an idle host whose catalog predates the file.
   const staleHost = loadedThreadHost;
   if (
     staleHost &&
     existingThread &&
-    await hostCatalogIsStale(input.profileDir, staleHost, env)
+    await hostCatalogIsStale(input.profileDir, staleHost, env) &&
+    !await refreshNativeMagpieCatalog(staleHost.rpc, env.CODEX_HOME ?? defaultCodexHome(env), {
+      threadId: existingThread, cwd: input.cwd,
+    }).catch(() => false)
   ) {
     try {
       await reclaimIdleThreadHost(input.profileDir, staleHost, existingThread);
       if (sourceHost?.directory === staleHost.directory) sourceHost = undefined;
       loadedThreadHost = undefined;
-    } catch {
+    } catch (error) {
+      log.warn('agent', 'native-model-catalog-refresh-deferred', { threadId: existingThread, reason: redactSecrets(String(error)) });
       // reclaimIdleThreadHost closes its probe connection. Reconnect so the
       // stale host stays usable instead of handing a closed RPC to resume.
       try {
@@ -1427,19 +1429,13 @@ export async function hostCatalogIsStale(
 ): Promise<boolean> {
   const codexHome = env.CODEX_HOME ?? defaultCodexHome(env);
   if (!codexHome) return false;
-  let catalogPath: string | undefined;
-  try {
-    const text = await readFile(join(codexHome, 'config.toml'), 'utf8');
-    catalogPath = /^model_catalog_json\s*=\s*"([^"]+)"/mu.exec(text)?.[1];
-  } catch {
-    return false;
-  }
+  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join(codexHome, 'config.toml'));
   if (!catalogPath) return false;
   const startedAt = (await readHostRegistry(profileDir))
     .find(item => item.directory === host.directory)?.startedAt;
   if (!startedAt) return false;
   try {
-    return (await stat(catalogPath)).mtimeMs > startedAt;
+    return (await stat(resolve(codexHome, catalogPath))).mtimeMs > startedAt;
   } catch {
     return false;
   }
@@ -1511,7 +1507,7 @@ export async function reclaimIdleThreadHost(
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       if (!unlocked() || pids.some(processAlive)) throw new Error(`旧空闲 Server 尚未确认退出（PID ${pids.filter(processAlive).join(', ')}）；交接未完成，可安全重试`);
-      if (registered && !processAlive(registered.pid)) await forgetHost(profileDir, host.directory);
+      if (registered && !processAlive(registered.pid)) await forgetHost(profileDir, registered);
       log.info('agent', 'provider-host-idle-handoff', { threadId, pids, directory: host.directory });
     });
     if (!unlocked()) throw new Error('writer 锁尚未释放，未启动新 writer');

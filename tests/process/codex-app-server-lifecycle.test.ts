@@ -213,7 +213,8 @@ wss.on('connection', (socket) => {
     try { message = JSON.parse(data.toString()); } catch { return; }
     if (message.method === 'initialized') return;
     if (message.id === undefined) return;
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
+    const result = message.method === 'thread/loaded/list' ? { data: [] } : {};
+    socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
   });
 });
 httpServer.on('error', (error) => {

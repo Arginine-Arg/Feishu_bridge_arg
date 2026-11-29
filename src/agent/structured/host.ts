@@ -2,13 +2,14 @@ import { mkdir, lstat, chmod, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawnProcess } from '../../platform/spawn';
 import { RpcClient } from './rpc';
+import { withHostConnectionLock } from './thread-handoff';
 import { log } from '../../core/logger';
 import {
   codexHostRuntimeDirectory,
   dropOwner,
-  fingerprintCredentialEnv,
   findSocketHolders,
   forgetHost,
+  reclaimRegisteredHost,
   hostHasActiveClients,
   liveOwners,
   processAlive,
@@ -19,7 +20,7 @@ import {
   terminateHost,
   waitForExit,
   waitForIdleSocket,
-  writeHostRegistry,
+  terminateProfileHosts,
   type CodexHostEnvironmentFingerprint,
   type CodexHostRuntimeIdentity,
 } from './host-registry';
@@ -122,27 +123,25 @@ async function connectCodexHostInternal(
   const path = join(directory, 'server.sock');
   const endpoint = `unix://${path}`;
   const url = `ws+unix://${path}:/`;
-  let stale: { directory: string; pid: number; reason: string } | undefined;
   if (options.fingerprint) {
-    stale = await findStaleHost(
+    const stale = await findStaleHost(
       options.profileDir,
       directory,
       options.binary,
       options.fingerprint,
     );
     if (stale) {
-      // Claim the replacement by removing the registration first: concurrent
-      // owners then see no record and reuse whichever server lands first
-      // instead of racing over the same socket.
-      await forgetHost(options.profileDir, stale.directory);
-      terminateHost(stale.pid);
-      await waitForExit(stale.pid);
-      await rm(stale.directory, { recursive: true, force: true }).catch(() => {});
-      log.info('agent', 'app-server-replaced', { directory, reason: stale.reason });
+      if (stale.reason === 'process-gone') {
+        await forgetHost(options.profileDir, stale);
+      } else if (await reclaimRegisteredHost(options.profileDir, stale)) {
+        log.info('agent', 'app-server-replaced', { directory, reason: stale.reason });
+      }
     }
   }
   let rpc: RpcClient;
+  let socketIdentity: { dev: number; ino: number } | undefined;
   try {
+    socketIdentity = await lstat(path);
     rpc = await RpcClient.connect(url, { codexHome: options.env.CODEX_HOME });
     clearHostFailure(directory);
   }
@@ -154,13 +153,6 @@ async function connectCodexHostInternal(
         `Codex App Server 连续启动失败 ${paused!.failures} 次；已暂停 ${Math.ceil(pausedForMs / 1000)}s，` +
         '避免继续建立新会话触发供应商风控。请检查 profile 的网络/代理配置，或修复后运行 `arg-bridge restart`。',
       );
-    }
-    // A replaced App Server leaves its socket file behind, and its old process
-    // may still be draining. Clear both before spawning the successor so it
-    // cannot bind to a dead socket or race the shutdown.
-    if (stale) {
-      await rm(path, { force: true }).catch(() => {});
-      await mkdir(directory, { recursive: true, mode: 0o700 });
     }
     const logFile = await open(join(directory, 'server.log'), 'a', 0o600);
     const child = spawnProcess(options.binary, [
@@ -216,17 +208,28 @@ async function connectCodexHostInternal(
     // orphan whose wrapper process already died. Reclaim the socket holders
     // and spawn a successor instead of failing every later turn with
     // "Server is draining; retry after reconnecting".
-    if (attempt === 0 && isUnusableServerError(error)) {
+    if (attempt === 0 && socketIdentity && isUnusableServerError(error) && await waitForIdleSocket(directory)) {
+      const original = socketIdentity;
+      const recovered = await withHostConnectionLock(path, async () => {
+        const current = await lstat(path);
+        if (current.dev !== original.dev || current.ino !== original.ino || hostHasActiveClients(directory)) return false;
+        const holders = findSocketHolders(directory);
+        if (!holders.length) return false;
+        const registered = (await readHostRegistry(options.profileDir)).find(host => host.directory === directory);
+        for (const holder of holders) {
+          terminateHost(holder);
+          if (!await waitForExit(holder)) return false;
+        }
+        if (registered && !processAlive(registered.pid)) await forgetHost(options.profileDir, registered);
+        const leftover = await lstat(path).catch(() => undefined);
+        if (leftover && leftover.dev === original.dev && leftover.ino === original.ino && !findSocketHolders(directory).length) await rm(path, { force: true });
+        return true;
+      }).catch(() => false);
+      if (!recovered) throw error;
       log.warn('agent', 'app-server-unusable-reclaimed', {
         directory,
         reason: error instanceof Error ? error.message : String(error),
       });
-      for (const holder of findSocketHolders(directory)) {
-        terminateHost(holder);
-        await waitForExit(holder);
-      }
-      await forgetHost(options.profileDir, directory).catch(() => {});
-      await rm(directory, { recursive: true, force: true }).catch(() => {});
       return connectCodexHostInternal(options, attempt + 1);
     }
     throw error;
@@ -249,21 +252,7 @@ export async function shutdownProfileHosts(profileDir: string): Promise<void> {
   // owns the profile, the detached servers stay available for reconnection.
   const lastOwner = await dropOwner(profileDir);
   if (!lastOwner) return;
-  for (const host of await readHostRegistry(profileDir)) {
-    // A native TUI can still be attached even though no owner marker is left
-    // (it is a client, not an owner). Killing the server under it would break
-    // that pane, so leave in-use servers for the next start to reclaim.
-    if (!(await waitForIdleSocket(host.directory))) {
-      log.info('agent', 'app-server-kept-in-use', { directory: host.directory });
-      continue;
-    }
-    if (processAlive(host.pid)) {
-      terminateHost(host.pid);
-      await waitForExit(host.pid);
-    }
-    await rm(host.directory, { recursive: true, force: true }).catch(() => {});
-  }
-  await writeHostRegistry(profileDir, (await readHostRegistry(profileDir)).filter((host) => processAlive(host.pid)));
+  await terminateProfileHosts(profileDir);
 }
 
 /**
@@ -276,19 +265,15 @@ export async function findStaleHost(
   directory: string,
   binary: string,
   fingerprint: CodexHostEnvironmentFingerprint,
-): Promise<{ directory: string; pid: number; reason: string } | undefined> {
+): Promise<{ directory: string; pid: number; startedAt: number; reason: string } | undefined> {
   const host = (await readHostRegistry(profileDir)).find((item) => item.directory === directory);
   if (!host) return undefined;
-  const result = { directory: host.directory, pid: host.pid };
-  if (host.pid <= 0 || !processAlive(host.pid)) return { ...result, reason: 'process-gone' };
+  const result = { directory: host.directory, pid: host.pid, startedAt: host.startedAt };
+  if (hostHasActiveClients(host.directory)) return undefined;
+  if (host.pid <= 0 || !processAlive(host.pid)) {
+    return findSocketHolders(directory).length ? undefined : { ...result, reason: 'process-gone' };
+  }
   if (!sameFingerprint(host.fingerprint, fingerprint)) {
-    if (await hostHasActiveClients(host.directory)) {
-      log.warn('agent', 'app-server-provider-switch-deferred', {
-        directory: host.directory,
-        reason: 'active-client',
-      });
-      return undefined;
-    }
     return { ...result, reason: 'environment-changed' };
   }
   const owners = await liveOwners(profileDir);

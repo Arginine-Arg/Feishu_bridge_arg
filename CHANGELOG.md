@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.24.5
+
+- Keep a connected Codex terminal alive on bot restart. A thread waiting for input is not a disconnected terminal; a disconnected server can still have a running turn.
+- Refresh and verify an idle Magpie model picker on supported Codex App Servers without killing the process, changing account settings, or sending a model prompt. Report skipped or unverifiable refreshes.
+- Reattach Feishu to the same native thread after its endpoint changes. Preserve the chat/topic, reply cursor and workspace; stale launch commands, matching directories and unrelated panes cannot authorize delivery.
+
 ## 1.24.4
 
 - Backfill completed Codex terminal replies into the original Feishu chat or topic after reconnection. Save the send position for each chunk and never resume the agent or rerun a task to recover a reply.

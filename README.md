@@ -8,6 +8,8 @@ A lightweight bot that bridges Feishu / Lark messenger with local Claude Code, C
 
 [When Bridge continues after a disconnect](./docs/structured-backend.md#provider-recovery)
 
+**Restarting with a bound Codex terminal:** leave tmux open and run `arg-bridge restart --profile codex`. Bridge keeps connected terminals alive, even at an empty prompt. If you changed Magpie's catalog, open `/model` again after the command confirms the refresh. Reopening the same native thread in its original pane also keeps the original Feishu chat or topic; no second `/tmux bind` is needed.
+
 Version 1.23.3 keeps the Feishu reply open when a structured Codex turn stalls. The live card shows the waiting notice and then receives the full reply when Codex resumes. In a structured Codex chat, `/recover continue` checks the current turn and its pending approvals before interrupting it and sending `continue` on the same thread. In a DeepSeek Harness chat, use `/stop`, wait for the run to end, then send a follow-up in that chat.
 
 Version 1.22.1 makes the subagent settings use one provider/model priority list for read-only side sessions, writable workers, Broker tools, and RSI reviewers. The advanced section no longer asks for a separate model or write route; old manual model pins are cleared when settings is saved.
@@ -600,12 +602,12 @@ The bridge now tracks them per profile in `<profile>/structured/app-server-regis
 | Event | Behavior |
 |---|---|
 | Next turn, same provider and credentials | The running server is reused; nothing is restarted |
-| Next turn after `cc-switch` rewrote `config.toml` or the token changed | The stale server is terminated and replaced before the turn starts |
-| `arg-bridge restart --profile <name>` | Recorded App Servers for that profile are reclaimed, so the next turn spawns a server with the current environment; the command prints how many were released |
+| Next connection after `cc-switch` rewrote `config.toml` or a token changed | Replace the old server only when no clients are connected and no work is running |
+| `arg-bridge restart --profile <name>` | Restart the bot, not the terminal. Reclaim only verified idle, disconnected servers and report which servers were kept |
 | `arg-bridge native` exits | Its frontend and RPC subscription close, but the loaded backend and running task are left intact for reconnect |
 | Another bridge or a paused native TUI still owns the profile | The server stays available for reconnection |
 
-This is the `cc-switch` acceptance path end to end: switch provider, send a message (or run `arg-bridge restart` first), and the next turn runs with the new provider, credentials, and proxy policy. The registry stores credential **digests**, never token values, and is written `0600`; delete `<profile>/structured/app-server-registry.json` to reset the bookkeeping.
+For Magpie on Codex 0.170.0, restart refreshes an idle server's picker **in place** and checks the models it actually returns. A busy server, an older Codex without this feature, or an unverifiable result is reported rather than disconnected. Refreshing a list does not change a thread's selected model, permissions or credentials. For an intentional provider change, use the native provider handoff rather than expecting bot restart to switch a running thread. The owner-only registry stores credential digests, not tokens.
 
 Codex CLI 0.154.0 and later reject permission overrides on `codex --remote ... resume <id>`; a remote task keeps the permissions frozen when it was created. Bridge now strips permission fields before the first `thread/resume` request, so the deterministic retry path cannot leak them. App Server start failures back off at 3s / 6s / 12s / ... up to 60s and pause instead of retrying immediately, and the systemd/launchd service definitions set a minimum restart interval and failure limit so a crash loop cannot create a burst of new provider sessions.
 

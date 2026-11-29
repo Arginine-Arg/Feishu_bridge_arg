@@ -66,8 +66,8 @@ export class RpcClient extends EventEmitter {
 
   /** Last failure, for diagnostics. */
   get failureReason(): Error | undefined { return this.failure; }
-  async initialize(): Promise<void> {
-    const result = await this.request('initialize', { clientInfo: { name: 'arg_bridge', version: 'structured-preview' }, capabilities: { experimentalApi: true } });
+  async initialize(timeoutMs?: number): Promise<void> {
+    const result = await this.request('initialize', { clientInfo: { name: 'arg_bridge', version: 'structured-preview' }, capabilities: { experimentalApi: true } }, timeoutMs);
     if (typeof result.codexHome === 'string' && result.codexHome) this.codexHome = result.codexHome;
     this.notify('initialized', {});
   }

@@ -90,7 +90,7 @@ import { isNativePickerControl, sendNativePickerControl } from './native-picker'
 import { codexRecoveryOptions } from './recovery-controls';
 import { RpcClient, type Wire } from './rpc';
 import type { TmuxBindingStatus } from '../tmux-control';
-import { activeStructuredTmuxPane, listStructuredTmuxPanes, processEnvironmentForPidTree } from './tmux-discovery';
+import { activeStructuredTmuxPane, findResumedStructuredPane, listStructuredTmuxPanes, processEnvironmentForPidTree, sameTmuxPath } from './tmux-discovery';
 import { spawnProcessSync } from '../../platform/spawn';
 import type { CodexSandboxMode } from '../../config/permissions';
 import type { NetworkConfig } from '../../config/profile-schema';
@@ -118,8 +118,6 @@ const SIDE_RESULT_POLL_MS = 30_000;
 
 /**
  * A saved/bound endpoint whose socket no longer exists or cannot be reached.
- * Recovery is to spawn a fresh App Server and resume the thread from disk
- * instead of surfacing `realpath ENOENT` to the user.
  */
 export class StaleStructuredEndpointError extends Error {
   constructor(readonly endpoint: string, cause?: unknown) {
@@ -285,14 +283,11 @@ function artifactEnvFrom(options: AgentRunOptions): NodeJS.ProcessEnv | undefine
 }
 
 /**
- * True when the App Server channel rejected a request without executing it
- * (draining server, closed socket, EPIPE). Rejections are safe to retry on a
- * freshly connected server; timeouts are not, because their outcome is unknown.
+ * Only an explicit rejection or a channel known closed before send is safe to retry.
  */
 export function isTransportUnavailable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /Server is draining|connection closed|RPC connection is not open|ECONNRESET|EPIPE|ENOENT.*server\.sock/i
-    .test(message);
+  return /^Server is draining\b|^RPC connection is not open$/i.test(message);
 }
 
 export { isMainScopedNativeCommand } from '../native-commands';
@@ -601,7 +596,7 @@ export class StructuredAdapter implements AgentAdapter {
       },
       interrupt: async (scope, cwd, options) => {
         const current = this.sessions.get(scope);
-        if (current && (!(current.main instanceof CodexStructuredSession) || current.main.isAlive() || options?.sideOnly)) {
+        if (current && this.currentControlTarget(scope, current) && (!(current.main instanceof CodexStructuredSession) || current.main.isAlive() || options?.sideOnly)) {
           const sideOnly = options?.sideOnly === true;
           if (sideOnly) {
             const mixagents = this.mixagentsSideForScope(scope);
@@ -627,9 +622,9 @@ export class StructuredAdapter implements AgentAdapter {
         }
         if (options?.sideOnly) return false;
         const observer = this.recoveryObservers.get(scope);
-        if (observer?.isAlive()) return observer.interrupt();
-        if (observer) { await observer.close(); observer.disconnect(); this.recoveryObservers.delete(scope); }
         const binding = this.bindings.get(scope);
+        if (observer?.isAlive() && (!binding || (observer.id === binding.threadId && observer.endpoint === this.refreshBindingTarget(binding)?.structured?.endpoint))) return observer.interrupt();
+        if (observer) { await observer.close(); observer.disconnect(); this.recoveryObservers.delete(scope); }
         if (binding) return this.interruptBinding(binding);
         if (this.id !== 'codex' || !cwd) return false;
         const saved = await this.saved(scope, cwd);
@@ -739,11 +734,8 @@ export class StructuredAdapter implements AgentAdapter {
     const binding = this.bindings.get(scope);
     if (binding) {
       threads.set(binding.threadId, binding.cwd);
-      recoverable.set(binding.threadId, { cwd: binding.cwd, endpoint: binding.endpoint });
-      const pane = listStructuredTmuxPanes(binding.target.socketPath).find(candidate =>
-        candidate.paneId === binding.target.paneId && candidate.sessionName === binding.target.sessionName,
-      );
-      if (pane?.structured?.threadId && pane.structured.endpoint) threads.set(pane.structured.threadId, pane.paneCurrentPath);
+      const pane = this.refreshBindingTarget(binding);
+      recoverable.set(binding.threadId, { cwd: binding.cwd, endpoint: pane?.structured?.endpoint ?? binding.endpoint });
     }
     const current = this.sessions.get(scope);
     if (current?.main instanceof CodexStructuredSession) threads.set(current.main.id, current.cwd);
@@ -752,9 +744,9 @@ export class StructuredAdapter implements AgentAdapter {
       if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
       try {
         const saved = JSON.parse(await readFile(join(directory, name), 'utf8')) as SavedStructuredState;
-        if (saved.scope === scope && saved.kind === 'codex' && saved.id && saved.cwd) {
+        if (saved.scope === scope && saved.kind === 'codex' && saved.id && saved.cwd && (!binding || (saved.id === binding.threadId && sameTmuxPath(saved.cwd, binding.cwd)))) {
           threads.set(saved.id, saved.cwd);
-          if (saved.endpoint) recoverable.set(saved.id, { cwd: saved.cwd, endpoint: saved.endpoint });
+          if (!binding && saved.endpoint) recoverable.set(saved.id, { cwd: saved.cwd, endpoint: saved.endpoint });
         }
       } catch { /* Ignore unrelated/stale state. */ }
     }
@@ -788,7 +780,7 @@ export class StructuredAdapter implements AgentAdapter {
     const recoveryTargets = binding ? [...recoverable].filter(([id]) => id === binding.threadId) : [...recoverable];
     if (!current && !this.recoveryObservers.has(scope) && recoveryTargets.length === 1) {
       const [id, target] = recoveryTargets[0]!;
-      await this.restoreRecoveryObserver(scope, id, target.cwd, target.endpoint, artifact).catch(error => {
+      await this.restoreRecoveryObserver(scope, id, target.cwd, target.endpoint, artifact, binding).catch(error => {
         log.warn('agent', 'provider-recovery-attach-unavailable', { scope, thread: id, reason: redactDiagnosticText(String(error)) });
       });
     }
@@ -2034,12 +2026,12 @@ export class StructuredAdapter implements AgentAdapter {
     if (!target.structured.endpoint && target.structured.legacy) return this.adoptLegacyPane(scope, target);
     if (!target.structured.endpoint) throw new Error('该 pane 尚未连接 App Server，无法结构化接管');
     const previous = this.bindings.get(scope);
-    const sameThread = previous?.threadId === target.structured.threadId && previous.cwd === target.paneCurrentPath;
+    const sameThread = previous?.threadId === target.structured.threadId && sameTmuxPath(previous.cwd, target.paneCurrentPath);
     const anchor = replyAnchor ?? (sameThread ? previous.replyAnchor : undefined);
     const sameDelivery = sameThread && previous.replyAnchor === anchor && (!replyAnchor || previous.replyAccount === this.terminalDelivery?.account);
     const binding: StructuredBinding = {
-      target, endpoint: target.structured.endpoint, threadId: target.structured.threadId, cwd: target.paneCurrentPath, updatedAt: Date.now(), replyAnchor: anchor,
-      ...(sameDelivery ? { replyStartAfter: previous.replyStartAfter, replyAccount: previous.replyAccount, replyCodexHome: previous.replyCodexHome } : {}),
+      target, endpoint: target.structured.endpoint, threadId: target.structured.threadId, cwd: sameThread ? previous.cwd : target.paneCurrentPath, updatedAt: Date.now(), replyAnchor: anchor,
+      ...(sameDelivery ? { replyStartAfter: previous.replyStartAfter, replyAccount: previous.replyAccount, replyCodexHome: previous.replyCodexHome ?? previous.target.structured?.codexHome } : {}),
     };
     await this.verifyBinding(binding, !!anchor && !sameDelivery);
     if (anchor && !sameDelivery) binding.replyAccount = this.terminalDelivery?.account;
@@ -2191,20 +2183,24 @@ export class StructuredAdapter implements AgentAdapter {
     }
   }
   private refreshBindingTarget(binding: StructuredBinding): TmuxPaneTarget | undefined {
-    return listStructuredTmuxPanes(binding.target.socketPath).find(item =>
-      item.structured?.threadId === binding.threadId && (binding.replyAnchor
-        ? item.paneCurrentPath === binding.cwd
-        : item.paneId === binding.target.paneId && item.structured.endpoint === binding.endpoint));
+    return findResumedStructuredPane(binding.target, listStructuredTmuxPanes(binding.target.socketPath));
+  }
+  private async verifyBoundThread(rpc: RpcClient, binding: StructuredBinding): Promise<void> {
+    const home = binding.replyCodexHome ?? binding.target.structured?.codexHome;
+    if (home && (!rpc.codexHome || !sameTmuxPath(rpc.codexHome, home))) {
+      throw new Error('终端连接的 Codex 存储与原绑定不同；未发送操作。');
+    }
+    const loaded = await rpc.request('thread/loaded/list', {}, 8_000);
+    if (!Array.isArray(loaded.data) || !loaded.data.includes(binding.threadId)) throw new Error('App Server 未加载原绑定的 thread；未发送操作。');
+    await this.verifyTerminalReplyWorkspace(rpc, binding);
   }
   private async verifyBinding(binding: StructuredBinding, captureStart: boolean): Promise<void> {
     const rpc = await this.connectExisting(binding.endpoint);
     try {
       await rpc.initialize();
-      const loaded = await rpc.request('thread/loaded/list', {}, 8_000);
-      if (!Array.isArray(loaded.data) || !loaded.data.includes(binding.threadId)) throw new Error('App Server 未加载该 thread，未创建绑定');
+      await this.verifyBoundThread(rpc, binding);
+      if (rpc.codexHome) binding.replyCodexHome = await realpath(rpc.codexHome);
       if (captureStart) {
-        await this.verifyTerminalReplyWorkspace(rpc, binding);
-        if (rpc.codexHome) binding.replyCodexHome = await realpath(rpc.codexHome);
         binding.replyStartAfter = await latestTerminalReplyTurn(rpc, binding.threadId);
       }
     } finally { rpc.close(); }
@@ -2286,8 +2282,7 @@ export class StructuredAdapter implements AgentAdapter {
     const rpc = await this.connectExisting(endpoint);
     try {
       await rpc.initialize();
-      const loaded = await rpc.request('thread/loaded/list', {});
-      if (!Array.isArray(loaded.data) || !loaded.data.includes(binding.threadId)) return false;
+      await this.verifyBoundThread(rpc, binding);
       const session = await this.createMainSession(binding.threadId, endpoint, rpc);
       try { return await session.interrupt(); } finally { await session.close(); }
     } finally { rpc.close(); }
@@ -2304,12 +2299,10 @@ export class StructuredAdapter implements AgentAdapter {
       throw error;
     }
     try {
-      return await RpcClient.connect(`ws+unix://${path}:/`, {
-        codexHome: this.options.codexHome ?? process.env.CODEX_HOME,
-      });
+      return await RpcClient.connect(`ws+unix://${path}:/`);
     } catch (error) {
       // The socket can disappear between validation and connect.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) {
         throw new StaleStructuredEndpointError(endpoint, error);
       }
       throw error;
@@ -2317,6 +2310,7 @@ export class StructuredAdapter implements AgentAdapter {
   }
   structuredControl = async (scope: string, input: string): Promise<AgentEvent[]> => {
     const current = this.sessions.get(scope) ?? await this.starting.get(scope);
+    if (current && !this.currentControlTarget(scope, current)) throw new Error('终端连接已变化；旧操作未发送，请使用当前会话的新菜单。');
     if (isNativePickerControl(input)) {
       const pending = [current?.main, current?.side].filter((session): session is StructuredSession =>
         Boolean(session && (session.pendingRequestCount?.() ?? (session.diagnostics().phase === 'picker' ? 1 : 0)) > 0),
@@ -2390,7 +2384,16 @@ export class StructuredAdapter implements AgentAdapter {
       return [...unique.values()][0];
     };
   }
-  structuredReady = (scope: string): boolean => this.sessions.has(scope);
+  private currentControlTarget(scope: string, current: ScopeSession): boolean {
+    const binding = this.bindings.get(scope);
+    if (!binding || !(current.main instanceof CodexStructuredSession)) return true;
+    const pane = this.refreshBindingTarget(binding);
+    return current.main.isAlive() && pane?.structured?.endpoint === current.main.endpoint && pane.structured.threadId === current.main.id;
+  }
+  structuredReady = (scope: string): boolean => {
+    const current = this.sessions.get(scope);
+    return !!current && this.currentControlTarget(scope, current);
+  };
   structuredQuestion = (scope: string): string | undefined => {
     const current = this.sessions.get(scope);
     // Ask both sessions: a `/model` picker lives on main even while a side is
@@ -2657,7 +2660,7 @@ export class StructuredAdapter implements AgentAdapter {
           // said "draining"/"closed" instead of accepting `turn/start`, and no
           // turn is recorded for this session. Timeouts stay fatal so input is
           // never replayed.
-          if (side || !isTransportUnavailable(error) || !(target instanceof CodexStructuredSession)) throw error;
+          if (side || options.liveInputMode || !isTransportUnavailable(error) || !(target instanceof CodexStructuredSession)) throw error;
           if (target.diagnostics().inputState !== 'empty') throw error;
           const scope = options.scopeId ?? options.cwd!;
           log.warn('agent', 'structured-turn-reconnect', {
@@ -2669,7 +2672,7 @@ export class StructuredAdapter implements AgentAdapter {
           await target.close().catch(() => {});
           this.sessions.delete(scope);
           const rebuilt = await this.session(options);
-          if (!(rebuilt.main instanceof CodexStructuredSession)) throw error;
+          if (!(rebuilt.main instanceof CodexStructuredSession) || rebuilt.main.id !== target.id) throw error;
           const rebuiltMain = rebuilt.main;
           target = rebuiltMain;
           if (writeAuthorization) {
@@ -2695,16 +2698,7 @@ export class StructuredAdapter implements AgentAdapter {
           });
         }
         if (!side && target === current.main && this.id === 'codex' && this.options.nativeView !== false) {
-          const artifactEnv = options.artifactDelivery
-            ? {
-                ...(options.artifactDelivery.scope
-                  ? { ARG_BRIDGE_ARTIFACT_SCOPE: options.artifactDelivery.scope }
-                  : {}),
-                ...(options.artifactDelivery.statePath ? { ARG_BRIDGE_ARTIFACT_STATE: options.artifactDelivery.statePath } : {}),
-                ARG_BRIDGE_ARTIFACT_SOCKET: options.artifactDelivery.socketPath,
-                ARG_BRIDGE_ARTIFACT_TOKEN: options.artifactDelivery.token,
-              }
-            : undefined;
+          const artifactEnv = artifactEnvFrom(options);
           const materialized = !options.liveInputMode ||
             /^\/goal\s+(?!status\b|pause\b|clear\b|edit\b)/iu.test(options.prompt.trim());
           if (current.pendingNative && materialized) {
@@ -2833,11 +2827,13 @@ export class StructuredAdapter implements AgentAdapter {
     if (selection) await selection;
     let found = this.sessions.get(scope);
     let binding = this.bindings.get(scope);
+    const originalBinding = binding;
     if (binding && this.id === 'codex') {
-      const pane = binding.replyAnchor ? this.refreshBindingTarget(binding) : listStructuredTmuxPanes(binding.target.socketPath).find(item =>
+      const pinned = !!binding.replyAnchor || binding.target.ownership === 'external';
+      const pane = pinned ? this.refreshBindingTarget(binding) : listStructuredTmuxPanes(binding.target.socketPath).find(item =>
         item.paneId === binding!.target.paneId && item.sessionName === binding!.target.sessionName);
       if (!pane?.structured?.endpoint) {
-        if (binding.replyAnchor) throw new Error('绑定的终端已退出。恢复原 Codex 线程后即可继续。');
+        if (pinned) throw new Error(`尚未在原 tmux 会话中确认绑定线程 ${binding.threadId}。绑定已保留，未发送操作。`);
         // The bound pane lost its shared App Server (exit, restart cleanup, or
         // it was replaced). Drop the binding and continue with a managed
         // session so the conversation keeps working instead of failing.
@@ -2849,13 +2845,8 @@ export class StructuredAdapter implements AgentAdapter {
         this.bindings.delete(scope);
         await this.saveBindings();
         binding = undefined;
-      } else {
-        if (binding.replyAnchor && (pane.structured.threadId !== binding.threadId || pane.paneCurrentPath !== binding.cwd)) {
-          throw new Error('绑定的终端已切换线程或工作目录。请重新绑定要共享的会话。');
-        }
-        binding = { ...binding, target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
-        this.bindings.set(scope, binding);
-        await this.saveBindings();
+      } else if (binding.endpoint !== pane.structured.endpoint || binding.target.paneId !== pane.paneId || binding.threadId !== pane.structured.threadId) {
+        binding = { ...binding, target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pinned ? binding.cwd : pane.paneCurrentPath, replyCodexHome: binding.replyCodexHome ?? (pinned ? binding.target.structured?.codexHome : undefined), updatedAt: Date.now() };
       }
     }
     if (!binding && found && !this.autoDiscoveryDisabled.has(scope) && this.id === 'codex' && found.main.diagnostics().inputState === 'empty' && !found.side) {
@@ -2873,7 +2864,7 @@ export class StructuredAdapter implements AgentAdapter {
         await this.saveBindings();
       }
     }
-    if (binding && resolve(binding.cwd) !== resolve(options.cwd)) throw new Error(`tmux pane workspace (${binding.cwd}) 与当前 workspace (${options.cwd}) 不一致`);
+    if (binding && !sameTmuxPath(binding.cwd, options.cwd)) throw new Error(`tmux pane workspace (${binding.cwd}) 与当前 workspace (${options.cwd}) 不一致`);
     // The App Server can exit or be replaced between turns (daemon lifecycle,
     // bridge restart cleanup, provider switch). A cached session whose RPC is
     // closed rejects every later request, so drop it and let `createSession`
@@ -2900,7 +2891,7 @@ export class StructuredAdapter implements AgentAdapter {
     if (found) {
       const currentThreadId = found.main instanceof CodexStructuredSession ? found.main.id : undefined;
       const currentEndpoint = found.main instanceof CodexStructuredSession ? found.main.endpoint : undefined;
-      if (found.cwd === options.cwd && (!binding || (currentThreadId === binding.threadId && currentEndpoint === binding.endpoint))) return found;
+      if (sameTmuxPath(found.cwd, options.cwd) && (!binding || (currentThreadId === binding.threadId && currentEndpoint === binding.endpoint))) return found;
       if (found.main.diagnostics().inputState === 'submitted' || found.side) throw new Error('当前会话仍有任务或 side，请结束后再切换工作目录');
       await found.main.close();
       if (found.main instanceof CodexStructuredSession) found.main.disconnect();
@@ -2909,12 +2900,14 @@ export class StructuredAdapter implements AgentAdapter {
     }
     const starting = this.starting.get(scope);
     if (starting) return starting;
+    if (originalBinding && binding && this.bindings.get(scope) !== originalBinding) throw new Error('飞书绑定已变化，未发送操作。');
     const operation = this.createSession(scope, options, binding);
     this.starting.set(scope, operation);
     try { const result = await operation; this.sessions.set(scope, result); return result; }
     finally { this.starting.delete(scope); }
   }
   private async createSession(scope: string, options: AgentRunOptions, bound?: StructuredBinding): Promise<ScopeSession> {
+    let previous = this.bindings.get(scope);
     const observer = this.recoveryObservers.get(scope);
     if (observer) {
       // Stop its timers before another subscriber can own recovery decisions.
@@ -2947,6 +2940,7 @@ export class StructuredAdapter implements AgentAdapter {
           bound = { target: pane, endpoint: pane.structured.endpoint!, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
           this.bindings.set(scope, bound);
           await this.saveBindings();
+          previous = bound;
         }
       }
       if (bound) {
@@ -2959,54 +2953,19 @@ export class StructuredAdapter implements AgentAdapter {
               '请先从 Bridge 启动新 thread；旧 thread 不能伪装成 Broker orchestration。',
           );
         }
+        const endpoint = bound.endpoint;
         let rpc: RpcClient;
-        let endpoint = bound.endpoint;
-        let spawnedFresh = false;
-        let rpcInitialized = false;
         try {
           rpc = await this.connectExisting(endpoint);
         } catch (error) {
           if (!(error instanceof StaleStructuredEndpointError)) throw error;
-          // The shared App Server behind this pane is gone (daemon exit,
-          // restart cleanup, or a replaced runtime directory). Spawn a fresh
-          // one for this scope and resume the same thread from disk.
-          log.warn('agent', 'structured-endpoint-stale', {
-            scope,
-            endpoint,
-            thread: bound.threadId,
-          });
-          const discovered = await findLoadedThreadHost(
-            this.options.profileDir,
-            bound.threadId,
-            env,
-          );
-          if (discovered) {
-            rpc = discovered.rpc;
-            endpoint = discovered.endpoint;
-            rpcInitialized = true;
-          } else {
-            const spawned = await connectCodexHost({
-              binary: this.options.binary,
-              profileDir: this.options.profileDir,
-              scope,
-              cwd,
-              env,
-              fingerprint: this.codexHostFingerprint(env),
-              ...(this.runtimeIdentity ? { runtimeIdentity: this.runtimeIdentity } : {}),
-            });
-            rpc = spawned.rpc;
-            endpoint = spawned.endpoint;
-            spawnedFresh = true;
-            rpcInitialized = true;
-            this.bindings.delete(scope);
-            await this.saveBindings();
-          }
+          throw new Error(`原 tmux 终端中的 Codex 尚未连上后台（thread ${bound.threadId}）。飞书绑定保留；未启动新任务，也未发送输入。`);
         }
+        let attached: CodexStructuredSession | undefined;
         try {
-          // `connectCodexHost` already initialized the fresh channel.
-          if (!rpcInitialized) await rpc.initialize();
-          const loaded = await rpc.request('thread/loaded/list', {});
-          if (!Array.isArray(loaded.data) || !loaded.data.includes(bound.threadId)) throw new Error('tmux 当前 resume 的 thread 不在对应 App Server 中');
+          await rpc.initialize();
+          await this.verifyBoundThread(rpc, bound);
+          if (this.bindings.get(scope) !== previous) throw new Error('飞书绑定已变化，未发送操作。');
           const resumed = await resumeCodexThread(
             rpc,
             {
@@ -3030,7 +2989,7 @@ export class StructuredAdapter implements AgentAdapter {
                 brokerState.config.toolNamespace,
               )
             : undefined;
-          const attached = await this.createMainSession(bound.threadId, endpoint, rpc, brokerTools);
+          attached = await this.createMainSession(bound.threadId, endpoint, rpc, brokerTools);
           attached.inheritThreadPermissions(resumed);
           await attached.syncState();
           await writeFileAtomic(stateFile, JSON.stringify({
@@ -3047,22 +3006,19 @@ export class StructuredAdapter implements AgentAdapter {
                 }
               : {}),
           }, null, 2));
-          if (spawnedFresh) {
-            // Point the pane's native TUI at the replacement server; the old
-            // `--remote` connection is dead and cannot restore itself.
-            await view.ensureNative(artifactEnvFrom(options), {
-              force: true,
-              native: {
-                binary: this.options.binary,
-                endpoint,
-                threadId: bound.threadId,
-                env,
-                sandbox: options.sandbox ?? this.options.sandbox,
-              },
-            }).catch(() => {});
+          if (this.bindings.get(scope) !== previous) throw new Error('飞书绑定已变化，未发送操作。');
+          if (bound !== previous) {
+            this.bindings.set(scope, bound);
+            this.changingReplyBindings.add(scope);
+            try { await this.saveBindings(); }
+            catch (error) {
+              if (previous) this.bindings.set(scope, previous);
+              else this.bindings.delete(scope);
+              throw error;
+            } finally { this.changingReplyBindings.delete(scope); }
           }
-          return { main: attached, view, bound: { ...bound, endpoint }, cwd };
-        } catch (error) { rpc.close(); throw error; }
+          return { main: attached, view, bound, cwd };
+        } catch (error) { rpc.close(); await attached?.close(); throw error; }
       }
       const readOnlyReconnect = saved && options.liveInputMode && !/^\/goal\s+(?!pause\b|clear\b|edit\b|status\b)/.test(options.prompt);
       let rpc: RpcClient | undefined;
@@ -3318,14 +3274,17 @@ export class StructuredAdapter implements AgentAdapter {
     }
     return { main, view, cwd, ...(pendingNative ? { pendingNative } : {}) };
   }
-  private async restoreRecoveryObserver(scope: string, id: string, cwd: string, endpoint: string, artifact: ArtifactDeliveryEnv): Promise<void> {
+  private async restoreRecoveryObserver(scope: string, id: string, cwd: string, endpoint: string, artifact: ArtifactDeliveryEnv, binding?: StructuredBinding): Promise<void> {
     if (process.platform === 'win32') return;
     const rpc = await this.connectExisting(endpoint);
     let observer: CodexStructuredSession | undefined;
     try {
       await rpc.initialize();
-      const loaded = await rpc.request('thread/loaded/list', {}, 5_000);
-      if (!loaded.data?.includes(id)) { rpc.close(); return; }
+      if (binding) await this.verifyBoundThread(rpc, binding);
+      else {
+        const loaded = await rpc.request('thread/loaded/list', {}, 5_000);
+        if (!loaded.data?.includes(id)) { rpc.close(); return; }
+      }
       const marker = this.brokerThreads.get(id);
       const brokerTools = marker ? this.brokerController(id, scope, cwd, marker.namespace) : undefined;
       observer = await this.createMainSession(id, endpoint, rpc, brokerTools);

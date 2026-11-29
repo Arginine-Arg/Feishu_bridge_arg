@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   fileStamp,
   fingerprintCredentialEnv,
+  forgetHost,
   hostHasActiveClients,
   liveOwners,
   ownerDirectory,
@@ -16,7 +17,6 @@ import {
   sameCredentials,
   sameFingerprint,
   terminateProfileHosts,
-  writeHostRegistry,
   type CodexHostEnvironmentFingerprint,
 } from '../../../src/agent/structured/host-registry.js';
 import { findStaleHost } from '../../../src/agent/structured/host.js';
@@ -114,8 +114,20 @@ describe('app server registry bookkeeping', () => {
     expect(hosts).toHaveLength(2);
     expect(hosts.find((host) => host.directory === '/run/host-a')?.startedAt).toBe(2);
 
-    await writeHostRegistry(profileDir, []);
+    await Promise.all(hosts.map(host => forgetHost(profileDir, host)));
     expect(await readHostRegistry(profileDir)).toEqual([]);
+  });
+
+  it('merges concurrent registrations and never removes a replacement based on an old snapshot', async () => {
+    const profileDir = await profileFixture();
+    const registrations = [1, 2, 3, 4].map(index => ({ directory: `/run/test-${index}`, pid: process.pid, startedAt: index, binary: 'codex', fingerprint: fingerprint() }));
+    await Promise.all(registrations.map(host => recordHost(profileDir, host)));
+    expect(await readHostRegistry(profileDir)).toHaveLength(4);
+    const original = registrations[0]!;
+    const replacement = { ...original, startedAt: 100 };
+    await Promise.all([recordHost(profileDir, replacement), forgetHost(profileDir, original)]);
+    await forgetHost(profileDir, original);
+    expect(await readHostRegistry(profileDir)).toEqual(expect.arrayContaining([replacement, ...registrations.slice(1)]));
   });
 
   it('prunes dead owners and reports the last one leaving', async () => {
