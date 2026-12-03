@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactBroker } from '../../../src/bot/artifact-broker.js';
-import { artifactGrantEpoch, inspectArtifactBrokerSocket, repairArtifactBrokerSocket } from '../../../src/bot/artifact-socket.js';
+import { artifactBrokerSocketPath, artifactGrantEpoch, inspectArtifactBrokerSocket, repairArtifactBrokerSocket } from '../../../src/bot/artifact-socket.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -280,31 +280,36 @@ describe('ArtifactBroker', () => {
   (process.platform === 'win32' ? it.skip : it)('serializes concurrent ownership and refuses regular files, aliases, and forged repair metadata', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ab-artifact-ownership-'));
     const path = join(root, 'broker.sock');
+    const address = artifactBrokerSocketPath(path);
     const send = vi.fn(async () => ({}));
     const first = new ArtifactBroker(path, { send } as never, async () => true);
     const second = new ArtifactBroker(path, { send } as never, async () => true);
-    cleanups.push(async () => { await Promise.all([first.close(), second.close()]); await rm(root, { recursive: true, force: true }); });
+    cleanups.push(async () => {
+      await Promise.all([first.close(), second.close()]);
+      if (address !== path) for (const name of [address, `${address}.owner`]) await rm(name, { force: true });
+      await rm(root, { recursive: true, force: true });
+    });
     const starts = await Promise.allSettled([first.start(), second.start()]);
     expect(starts.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     const winner = starts[0]!.status === 'fulfilled' ? first : second;
     const loser = winner === first ? second : first;
     await loser.close();
     expect(await inspectArtifactBrokerSocket(path)).toMatchObject({ state: 'ready' });
-    const metadataPath = `${path}.owner.json`;
+    const metadataPath = `${address}.owner.json`;
     const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
-    await unlink(path);
+    await unlink(address);
     await writeFile(metadataPath, JSON.stringify({ ...metadata, stage: '../unrelated.sock' }), { mode: 0o600 });
     expect(await repairArtifactBrokerSocket(path)).not.toMatchObject({ state: 'ready' });
     await writeFile(metadataPath, JSON.stringify(metadata), { mode: 0o600 });
     expect(await repairArtifactBrokerSocket(path)).toMatchObject({ state: 'ready' });
     await Promise.all([winner.close(), winner.close()]);
-    await writeFile(path, 'do not remove');
+    await writeFile(address, 'do not remove');
     await expect(loser.start()).rejects.toThrow();
-    expect(await readFile(path, 'utf8')).toBe('do not remove');
-    await unlink(path);
-    await symlink(join(root, 'nonexistent'), path);
+    expect(await readFile(address, 'utf8')).toBe('do not remove');
+    await unlink(address);
+    await symlink(join(root, 'nonexistent'), address);
     await expect(loser.start()).rejects.toThrow();
-    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    expect((await lstat(address)).isSymbolicLink()).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
 
