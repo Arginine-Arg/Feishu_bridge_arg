@@ -1,508 +1,94 @@
-# arg-bridge
+# ArgBridge：在飞书和终端之间接着做同一件事
 
-把飞书 / Lark 消息和本地 Claude Code 或 Codex CLI 打通的轻量 bot。用一条命令启动，扫码绑定 PersonalAgent 应用，然后在飞书里和本机编程助手对话，让它读图、处理文件、改代码。
+[English](./README.md) · [最新版下载](https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/latest) · [v1.25.1 完整命令手册](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/README.zh.md#命令速查)
 
-[English README](./README.md)
+ArgBridge 把飞书或 Lark 聊天接到你自己电脑或服务器上的编程助手。任务仍在你的机器上运行：你可以在群里看进度、回复问题、收发文件，也可以 SSH 回到终端继续做。支持 Codex CLI、Claude Code 和 DeepSeek Harness（DSH）；**不需要三个都装**。下面以 Codex 为例。
 
-关于能实现的效果，详情可以阅读[飞书文档](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
+## 第一次用：先收到第一条回复
 
-## 主要功能
-
-- 在飞书私聊直接发消息，或在群里 `@bot`，把任务转给本机 Claude Code / Codex CLI。
-- **流式卡片**：文本回复和工具调用实时更新在同一张卡片上。
-- **COT 过程消息**：可选先发一条过程消息展示 agent 的阶段性文本和工具调用，再单独发送最终答案。
-- **会话延续**：每个聊天、话题或文档评论有自己的会话，不会互相串。
-- **常驻 tmux 执行**：每个 chat/topic 在 tmux 中运行一个原生 Claude/Codex CLI；普通消息和原生斜杠命令共享同一终端上下文。
-- **干净传输边界**：普通消息按用户原文转发，不携带 bridge XML、路由 ID 或运行指令；仅在真实存在时附加引用、卡片、话题上下文或已下载附件。
-- **幂等投递**：飞书重复事件会按 message ID 在进入 agent 前持久化去重；tmux 重绘和内嵌历史回放会归并为真正新增的文本，卡片更新按顺序提交。
-- **排队与消息合并**：短时间连续发送的消息会合并处理；任务运行中收到的普通消息会排队到下一轮，`/new`、`/cd`、`/ws use`、`/stop` 这类命令可以中断当前任务。
-- **多工作空间**：用 `/cd` 切换当前项目，用 `/ws` 保存和复用常用项目目录。
-- **图片 / 文件**：直接发给 bot，bridge 下载到本地后交给本机 agent 处理。
-- **卡片按钮**：`/help`、`/ws list`、`/status` 返回可点击的交互卡片。
-- **交互提问桥接**：agent 的 `AskUserQuestion` / `ExitPlanMode` 会自动渲染成带按钮的飞书卡片，点击即可回答并续上会话。
-- **长对话稳定性**：长流会在飞书自动关闭前续接到新卡片；卡片被撤回/失效时自动补发最终消息，忙时回执按时间限频而不是整轮静默。
-
-## 前置条件
-
-- Node.js **>= 20.12.0 且 < 25**。部署推荐 Node 22 LTS；生产机器不建议使用 Node 25 这类过新的非 LTS 版本。
-- 本机至少安装并登录一个 agent：
-  - Claude Code：`claude`，安装说明：https://docs.anthropic.com/en/docs/claude-code/quickstart
-  - Codex CLI：`codex`，安装说明：https://developers.openai.com/codex/cli
-- 一个飞书 / Lark PersonalAgent 应用。首次启动的扫码向导可以帮你创建并绑定。
-
-## 安装
-
-GitHub Release 是正式安装源。安装器会下载最新版本 tarball、校验 SHA256、清理失败安装留下的 npm 失效软链和可识别的旧版启动文件，并在禁用 npm lifecycle 脚本后完成全局安装：
+**1. 在运行代理的机器上安装。** 以下是 Linux / macOS 终端命令，不是飞书消息。先确认 `codex` 已安装，且用你的账号能在终端正常对话；需要终端接力时也要安装 `tmux`。只想打通第一条消息，不需要先装 Magpie 或 cc-switch。
 
 ```bash
-curl -fsSL https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/latest/download/install-global.sh | sh
+installer=$(mktemp) &&
+  curl -fsSL https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/download/v1.25.1/install-global.sh -o "$installer" &&
+  sh "$installer" --version 1.25.1
 arg-bridge --version
 ```
 
-需要锁定版本或 npm 默认全局目录不可写时，可以这样安装：
+应显示 `1.25.1`。安装器会校验安装包的 SHA-256，并寻找兼容的 Node.js（ArgBridge 要求 `>=20.12` 且 `<27`）。如果提示全局目录不可写，给上面的 `sh` 命令加 `--prefix "$HOME/.local"`，并把 `$HOME/.local/bin` 加入 `PATH`。
+
+**2. 选工作目录，扫码绑定机器人。** `--profile codex` 是给这套机器人配置起的名字；`--agent codex` 才是选用 Codex。首次运行请使用能看见二维码、能输入的终端。从一个专用测试目录开始，不要选整个主目录：
 
 ```bash
-curl -fsSL https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/latest/download/install-global.sh -o /tmp/install-arg-bridge.sh
-sh /tmp/install-arg-bridge.sh --version 0.6.73
-# 无权写入 npm 默认全局目录时：
-sh /tmp/install-arg-bridge.sh --prefix "$HOME/.local"
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-主命令是 `arg-bridge`，迁移期仍保留 `lark-channel-bridge` 兼容别名。Release 已包含预构建的 `dist/`，不再需要 clone、`git pull`、本地构建或手工猜 tarball 文件名。要求 Node.js >= 20.12 且 < 25，部署推荐 Node 22 LTS。
-
-也可以手工下载稳定资产并校验后安装：
-
-```bash
-curl -fLO https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/latest/download/arg-bridge.tgz
-curl -fLO https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/latest/download/arg-bridge.tgz.sha256
-sha256sum -c arg-bridge.tgz.sha256
-npm install -g --ignore-scripts --install-links=true ./arg-bridge.tgz
-```
-
-> 从源码开发：`pnpm install && pnpm build`。`npm pack` 会根据当前 checkout 的 `package.json` 版本生成文件名，必须使用它实际打印的文件名，不能假设本地已经是更新版本。
->
-> **从原版迁移**:先用旧命令停止并注销旧服务：`lark-channel-bridge stop && lark-channel-bridge unregister`(每个 profile 都要),再按上面装本 fork,然后用 `arg-bridge start` 注册新后台服务。所有状态在 `~/.lark-channel/`,原样保留——同一个飞书 app、同一个 bot 自动重连,无需重新扫码。
-
-## 安装排障
-
-### 1. `npm pack` 生成了旧版本
-
-`npm pack` 打包的是当前 checkout，不会读取下一条安装命令里写的版本。例如输出是 `arg-bridge@0.5.5` 和 `arg-bridge-0.5.5.tgz` 时，本地就没有 `arg-bridge-0.5.6.tgz`，随后安装这个不存在的文件必然得到 `ENOENT`。`git pull` 失败后源码不会自动更新。使用上面的 Release 安装器即可解除安装过程对 clone 状态和 `git pull` 网络的依赖。
-
-### 2. 旧安装留下坏链或触发 `EEXIST`
-
-npm 11 可能把 Git 全局安装链接到 `.npm/_cacache/tmp/git-clone*` 临时目录，并在安装结束后删掉该目录，表现为安装成功但命令随后失效。更早的 bridge 安装器也可能在全局 `bin` 目录留下普通启动文件，导致 npm 以 `EEXIST` 停止。Release 安装器会自动清理失效软链以及可识别为 arg-bridge 的旧启动文件。如果仍有另一个有效包占用命令名，再明确卸载旧包：
-
-```bash
-npm uninstall -g arg-bridge lark-channel-bridge
-hash -r
-```
-
-npm 卸载不会删除 `~/.lark-channel/` 下的配置和会话。
-
-### 3. 必须从 Git 安装时
-
-优先使用 Release tarball。确实需要 Git 安装时，必须同时保留两个兼容参数并锁定 tag：
-
-```bash
-npm install -g --ignore-scripts --install-links=true \
-  "git+https://github.com/Arginine-Arg/Feishu_bridge_arg.git#v0.6.73"
-```
-
-`--install-links=true` 防止 npm 11 把全局包保留为临时 Git clone 的软链；`--ignore-scripts` 避免依赖 lifecycle 出现 `spawn /bin/sh ENOENT`，arg-bridge 运行时不依赖这些依赖包的 postinstall。只能走 SSH 时，保留相同参数并使用 `git+ssh://git@github.com/Arginine-Arg/Feishu_bridge_arg.git#v0.6.73`。
-
-### 4. Node 或 npm 全局目录错误
-
-先确认当前 shell 调用的是预期 Node/npm：
-
-```bash
-node --version
-npm --version
-npm prefix -g
-```
-
-安装器会在修改全局安装前拒绝不支持的 Node 版本。npm 默认全局目录不可写时，使用 `--prefix "$HOME/.local"`。
-
-### 5. PATH 和 shell 缓存
-
-安装成功但 shell 找不到命令时，把安装器打印的 bin 目录加入 `PATH`：
-
-```bash
-export PATH="$(npm prefix -g)/bin:$PATH"
-hash -r
-```
-
-### 6. 验证安装
-
-```bash
-command -v arg-bridge
-arg-bridge --help
-arg-bridge --version
-command -v lark-channel-bridge
-```
-
-## 来源说明
-
-`arg-bridge` 保持与原 lark-channel bridge 的飞书/Lark 到本地 agent 桥接契约兼容，并将终端执行与消息路由拆分：Claude/Codex 在 tmux 中原生运行，bridge 只负责输入路由、输出观察和飞书卡片渲染。
-
-## 首次启动
-
-```bash
-arg-bridge run
-```
-
-第一次运行会进入扫码向导：
-
-1. 终端渲染二维码。
-2. 用飞书 App 扫码。
-3. 选择或创建 PersonalAgent 应用。
-4. 如果终端提示，选择本次要初始化的 agent。
-5. 成功后配置写入 `~/.lark-channel/config.json`。
-
-没有指定项目目录也可以启动。bridge 会创建一个 profile 托管的默认工作目录；启动后在飞书里发送 `/cd <path>` 切到实际项目。
-
-如果已经有 PersonalAgent app，可以在初始化时传 `--app-id` 跳过创建应用流程；命令会提示输入 App Secret。
-
-```bash
-arg-bridge run --app-id cli_xxx
-# 或直接初始化并启动后台服务
-arg-bridge start --app-id cli_xxx
-```
-
-Lark 国际版应用可加 `--tenant lark`。
-
-## 后台运行
-
-`run` 适合首次配置和前台调试。确认 bot 能正常收发消息后，先用 `Ctrl-C` 停掉前台进程，再用系统服务常驻后台：
-
-```bash
-arg-bridge start
-arg-bridge status
-arg-bridge stop
-```
-
-服务层命令必须先全局安装，不能直接用 `npx`。daemon 的 launchd plist / systemd unit / Windows 任务会记录 bridge CLI 的路径；如果这个路径来自 npm 临时缓存，缓存清掉后 daemon 就起不来。`run` 用 `npx` 单次启动没问题。
-
-服务层命令按 profile 注册，每个 profile 有独立服务：
-
-```bash
-arg-bridge start [--profile <name>]
-arg-bridge stop [--profile <name>]
-arg-bridge restart [--profile <name>]
-arg-bridge status [--profile <name>]
-arg-bridge unregister [--profile <name>]
-```
-
-平台映射：
-- **macOS**：launchd 用户代理 `ai.arg-bridge.bot.<profile>`
-- **Linux**：systemd 用户单元 `arg-bridge.bot.<profile>.service`
-- **Windows**：Task Scheduler 任务 `ArgBridge.Bot.<profile>`，launcher 是 `.cmd`
-
-daemon 日志在 `~/.lark-channel/profiles/<profile>/logs/daemon/`。
-
-`restart` 只重启 bridge 转发进程。Linux 上它会先刷新 systemd unit，再重连；bridge 托管的 tmux/Codex/Claude 不会被 systemd 连带结束。任务正在运行时会继续在 tmux 内执行，重启前已断开的过程输出不会重放；下一条飞书消息会附着回同一 profile、chat/topic scope 的原生会话。
-
-### 多 profile：分别运行 Claude 和 Codex
-
-默认情况下，bridge 使用当前激活的 profile；可以通过 `profile use <name>` 切换。每个 profile 会维护独立的应用凭据、会话、工作目录和日志。只有在需要同时连接多个 PersonalAgent 应用，或分别运行 Claude 和 Codex 时，才需要创建多个 profile：
-
-```bash
-arg-bridge start --profile claude --agent claude
-arg-bridge start --profile codex --agent codex
-```
-
-例如只重启 Codex bot：
-
-```bash
-arg-bridge restart --profile codex
+mkdir -p "$HOME/argbridge-demo" && cd "$HOME/argbridge-demo" &&
+  arg-bridge start --profile codex --agent codex --workspace "$PWD"
 arg-bridge status --profile codex
 ```
 
-## 命令速查
+按向导用飞书扫码，选择或创建 PersonalAgent 应用。已有应用可以在首次 `start` 时加 `--app-id cli_xxx`，按提示输入 App Secret，不要把密钥发进聊天。Lark 国际版再加 `--tenant lark`。如果 SSH 环境没有可用的后台服务，将 `start` 换成 `run` 可在前台试用；此时保持终端打开。要改用后台，先退出前台进程，不要让同一个应用同时连两个 bot。
 
-### 宿主 CLI
+**3. 去飞书验证。** 用绑定机器人的账号私聊它，先发 `/help`；看到帮助卡说明**聊天已接通**。再发「只回复：已连通，不用读写文件」。收到助手的文字，才说明**模型也接通了**。群里请 `@机器人` 再提问；要让其他成员也能使用，由机器人所有者或管理员在目标群发 `@机器人 /invite group`。先确认成员可信：新版配置默认允许代理广泛访问本机，工作区不是系统沙箱。见[权限与访问控制](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/README.zh.md#权限模式)。
 
-```text
-arg-bridge run [--profile <name>] [--agent claude|codex] [--workspace <path>] [-c <config>]
-arg-bridge migrate [--profile <name>] [--agent claude|codex]
-arg-bridge ps
-arg-bridge kill <id|#>
-arg-bridge --help
+<details>
+<summary>Windows：用 PowerShell 安装</summary>
+
+先装兼容的 Node.js 和所选代理。下载同一版本的安装包及校验文件，核对后再安装：
+
+```powershell
+$release = 'https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/download/v1.25.1'
+$archive = 'arg-bridge-1.25.1.tgz'
+Invoke-WebRequest "$release/$archive" -OutFile $archive -ErrorAction Stop
+Invoke-WebRequest "$release/$archive.sha256" -OutFile "$archive.sha256" -ErrorAction Stop
+$expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA256 不匹配，请勿安装' }
+npm.cmd install -g --ignore-scripts --install-links=true ".\$archive"
+arg-bridge.cmd --version
 ```
 
-`profile use <name>` 会切换后续默认启动使用的 profile。需要同时跑 Claude / Codex 两个 bot、连接多套 PersonalAgent 应用，或做脚本化部署时，再使用这些 profile 管理命令：
+在项目目录运行 `arg-bridge.cmd start --profile codex --agent codex --workspace "$($PWD.Path)"`。Windows 后台使用任务计划程序；本文的共享 Codex 终端示例使用 Unix socket 和 tmux，不是 Windows 原生操作步骤。
+</details>
+
+## v1.25.1：双向收发文件
+
+| 你要做什么 | 在哪里、怎么做 |
+| --- | --- |
+| 让助手读一份文件 | **飞书私聊**直接发图片、PDF、Markdown、Word、Excel、CSV、JSON 或 ZIP 等文件。**群里**若发送文件时无法同时 @，先发原件，再**回复那条文件消息**并 `@机器人 请概括这个文件`；两条消息要在同一话题。 |
+| 拿回助手生成的报告 | **飞书**说「请把 `report.pdf` 作为附件发到这里，不要只给路径」。代理在已绑定的任务中执行 `arg-bridge sendfile report.pdf --caption "报告"`。这是相对工作目录的路径，**不是**让你在任意 SSH shell 里上传。 |
+| 管理员直接发已有文件 | **飞书**里发 `/sendfile /实际项目目录/report.pdf`（用本机真实绝对路径）。这是独立入口，不调用模型，不经过代理附件通道；仍检查发送权限、目录和大小。 |
+
+普通文件保存在**当前会话工作区**的 `.arg-bridge-inbox/`，原名和本地路径会交给助手。清理 Bridge 下载缓存不会删除工作区副本；可按项目需要自行清理。默认最多 10 个附件、单个 25 MiB、一批合计 100 MiB。Bridge 不自动运行、解压或转换文件，也不保证模型能读懂每种格式。**合并转发**里的子文件无法下载，请直接发送原件；只收到路径、不代表文件已上传。
+
+**文字正常、代理发附件却报 `connect ENOENT`？** 先在服务器终端查附件入口，而不是重启机器：
 
 ```bash
-arg-bridge profile create claude --agent claude
-arg-bridge profile create codex --agent codex
-arg-bridge profile list
-arg-bridge profile use <name>
-arg-bridge profile remove <name>
-arg-bridge profile remove <name> --purge --yes
-arg-bridge profile export <name> [--output ./profile.json] [--force]
-arg-bridge profile export <name> --include-secrets --yes
+arg-bridge attachments status --profile codex
+arg-bridge attachments repair --profile codex
 ```
 
-`profile remove` 默认归档本地状态，也可以删除当前激活的 profile。若还剩其他 profile，会自动切到下一个；若这是最后一个 profile，会清空 root config，之后可以用同名重新创建。只有加 `--purge --yes` 才会永久删除。`profile export` 默认脱敏 app secret；只有加 `--include-secrets --yes` 才会导出敏感配置。
+`status` 里的「可连接」只表示**本地附件通道**正常，不是一次飞书试上传。新版在机器人重连时保留这个入口；入口意外消失时会自动恢复，`repair` 也能单独修复，不打断终端任务。**从 1.24.3 等旧版升级**后，先在合适时机执行一次 `arg-bridge restart --profile codex`，让后台载入新代码。若提示「已提交，结果未知」，先看原话题再决定是否补发；说明文字失败不等于附件失败。
 
-如果某个 profile 被建成了错误的 agent 类型，先 `stop` 或 `unregister --profile <name>` 清理对应后台服务，再 `profile remove <name>`，然后用正确的 `--agent` 重新创建。
+## 用 tmux 和飞书接力
 
-### 飞书内斜杠命令
+适用于 Linux / macOS 上的 Codex 或 Claude 终端。在项目的 tmux 窗格里启动助手，再去**要接收回复的那个聊天或话题**操作，不是在 shell 输入 `/tmux`：
 
-| 命令 | 作用 |
-|---|---|
-| `/new`, `/reset` | 清空当前会话 |
-| `/cd <path>` | 切换工作目录并重置会话 |
-| `/ws list` | 列出命名工作空间 |
-| `/ws save <name>` | 把当前工作目录保存为命名工作空间 |
-| `/ws use <name>` | 切换到命名工作空间 |
-| `/ws remove <name>` | 删除命名工作空间 |
-| `/resume` | 恢复同 agent、工作目录、权限模式兼容的历史会话 |
-| `/status` | 查看 profile、agent、工作目录、会话、lark-cli 身份和运行状态 |
-| `/sendfile <绝对路径>` | 仅管理员：直接回复发送当前工作目录、bridge 媒体缓存或显式允许目录内的普通文件，不调用 agent |
-| `/config` | 调整展示偏好、访问控制和 lark-cli 身份策略 |
-| `/model` | 选择模型；Codex 直接使用 CLI 原生模型/reasoning 选项，并把结果同步到当前 profile。`/codex model` 等价于 `/codex /model`。 |
-| `/session [status\|live\|turn]` | 查看终端执行状态。tmux/live 为默认模式；`turn` 仅作为兼容回退 |
-| `/tmux tail [N]` | 仅管理员：显示当前 scope tmux pane 的末尾 `N` 行（默认 27，最大 200） |
-| `/output [live\|final\|off\|status]` | 设置当前 scope 的投递策略：流式过程、仅最终答复，或静默 agent 输出但不中断任务 |
-| `/invite user @某人` | 允许用户私聊使用 bot |
-| `/invite admin @某人` | 添加访问控制管理员 |
-| `/invite group` | 允许当前群使用 bot |
-| `/invite all group` | 允许 bot 所在的所有群使用 |
-| `/remove user @某人`, `/remove admin @某人`, `/remove group` | 移除访问控制条目 |
-| `/stop` | 以原生 Ctrl-C 中断当前 run，同时保留 tmux 会话；也可点卡片停止按钮 |
-| `/timeout [N\|off\|default]` | 设置或清除当前会话的 idle watchdog |
-| `/ps` | 列出本机 bridge 进程 |
-| `/exit <id\|#>` | 停止指定 bridge 进程 |
-| `/reconnect` | 重连 WebSocket；默认保留 tmux 中正在运行的任务，`--wait` 会等待其结束 |
-| `/doctor [描述]` | 执行低敏诊断 |
-| `/help` | 帮助卡片 |
+1. **终端：** 进入项目的 tmux 窗格。Codex 可以用 `arg-bridge native --profile codex` 开新对话（普通终端转发），或者用 `arg-bridge native <线程ID> --profile codex` 打开已有线程（共享后台）。Claude 用户在 tmux 启动 `claude` 即可走普通终端转发。已经由 Bridge 管理的 Codex 线程也可用 `arg-bridge native --bridge <线程ID> --profile codex` 重开。`--adopt` 是迁移到新线程，**不是**普通重连。
+2. **飞书（管理员）：** 发 `/tmux list`，核对窗格的工作目录和线程，然后发 `/tmux bind 1`（把 `1` 换成本次列表的编号）。在群里记得 @。发 `/tmux status` 检查绑定和回复投递状态。
+3. 现在可以在飞书接着提问，或回终端继续。**共享 Codex 后台**还支持把绑定后从终端发起、在飞书离线时完成的回复补回原话题，不重跑任务。普通终端转发不保证补发，DSH 也不是这种实时共享窗格。[共享终端的设置和边界](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/docs/structured-backend.md#transport)
 
-私聊不需要 @。群和话题群默认必须 `@bot`；`@all` 会被忽略。支持的云文档评论里 @bot 就会触发回复。
+## 选助手和模型
 
-**直接使用 agent 自有命令**：终端执行已是默认行为。`/new`、`/cd`、`/status` 等 bridge 自己的命令仍由 bridge 处理，**未被 bridge 识别的斜杠命令会原样转发给当前 agent CLI**，包括 `/compact`、`/fast`、`/skills`、`/status`；选择器输出会变成带签名的飞书选择卡片。也可以显式写 `/claude /命令` 或 `/codex /命令`。`turn` 模式只保留给兼容回退。
+- **Codex 或 Claude Code：** 用原有登录即可。读写权限取决于该会话和机器上的配置。要改用 Claude，新建独立配置时用 `--profile claude --agent claude`；每个飞书应用同时只连一个运行中的 bot。
+- **模型在哪选？** 飞书或 Codex 终端输入 `/model`，看**当前会话实际提供**的模型；服务器终端上的 `arg-bridge settings --profile codex` 用来配置主对话的默认模型和子代理（替主任务做独立工作的助手）。查看列表不代表某账号有权限使用其中每个模型。切换面向下一轮，不会把正在执行的工具调用换到另一家。
+- **跨供应商是可选的。** cc-switch 管账号和当前供应商；Magpie 是可选的本地网关，可以把多家模型放进同一个目录。先让 Codex 接入 Magpie，用 `magpie models codex` 核对已经开放的模型，再选择具体的 `供应商/模型` 或 `group/组名`（一组按 Magpie 规则择一使用的模型）。Bridge 不会靠输入一个模型名字就改变协议或账号，也不会替你安装这两个工具。[模型与路由示例](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/README.zh.md#在同一个-codex-会话里更换供应商)
+- **DeepSeek Harness（DSH）：** 安装 `dsh`，先在 cc-switch 的 Codex 账号目录或 Magpie 配好可用的 API 账号。在项目里运行 `arg-bridge start --profile dsh --agent dsh --workspace "$PWD"`，再用 `arg-bridge settings --profile dsh` 选账号。也可用 `arg-bridge profile create-dsh dsh --from codex` 沿用已有 Codex 的飞书配置（不复制 Codex 历史）。Bridge 的 DSH 文字终端 `arg-bridge native <会话ID> --profile dsh` 不等同于 `dsh web`；DSH 没有 Codex 的实时共享终端和全部控制命令。[DSH 安装、账号配置与迁移](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/docs/deepseek-harness.md)
 
-## 执行与路由
+## 常用操作放在哪里？
 
-普通消息按用户原文进入 agent。聊天 ID、账户身份、运行限制和 tmux 状态等 bridge 自身元数据留在 bridge 进程内，不再注入 Claude/Codex 对话。这样不会浪费 token，也不会把提示词回显写入终端历史；普通任务完全不依赖 bridge 的内部描述。
+| 场景 | 命令 |
+| --- | --- |
+| **服务器终端**：看后台和本地附件通道 | `arg-bridge status --profile codex`；完整诊断：`arg-bridge doctor --profile codex --json` |
+| **飞书**：看当前会话、选择项目、停止任务 | `/status`、`/cd /实际项目目录`、`/stop` |
+| **飞书**：只看最终答复；有空时另请助手核对 | `/output final`；配置了子代理后，可用 `/btw --read-only 请只检查明确的问题，不改文件` 开独立任务 |
+| **飞书**：结构化 Codex 长时间重连 | 先发 `/recover status`。只有确定要中断再续跑时才发 `/recover continue`，不要反复发 `continue`。[自动恢复的条件](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/docs/structured-backend.md#provider-recovery) |
 
-仅当用户实际提供时，才附加必要上下文：引用内容、卡片内容、此前话题、文档评论或已验证的本地附件路径。原生 CLI 斜杠命令和选择器按键仍原样送入终端，因为它们控制的是 Codex/Claude TUI，而不是一次对话输入。路由由本地确定性逻辑完成，普通消息不会等待额外模型分类请求。
-
-若此前的原生选择器仍停在屏幕上，新的普通任务或新的原生斜杠命令会先退出这个遗留选择器，再提交当前输入。只有明确的选择器控制输入（如 `1`、`down`、`enter`、`esc`、`ctrl+c`）会继续一个活动选择器。
-
-**交互式提问自动变卡片**：agent 调用 `AskUserQuestion`（多选一）或 `ExitPlanMode`（计划确认）时，bridge 会把它渲染成带按钮的飞书卡片；点按钮即可回答，你的选择会作为下一轮跟进消息续上会话。无需 agent 自己拼卡片。
-
-## 长任务与稳定性
-
-长对话 / 长任务不会因为"跑太久"被固定时限掐断,但有两种表现要知道(本 fork 已针对性优化):
-
-- **消息排队(看起来没反应)**:同一个 chat / 话题已经有任务在跑时,你新发的普通消息**不会打断它,会排队**到当前任务结束后处理。忙时提示按 30 秒限频,所以稍后再次询问仍会收到存活回执,短时间连发又不会刷屏。只读的 `/status` 和 `/session status` 不会再清空已排队消息。**要立刻打断,发 `/stop`。**
-- **流式卡片续接与失效降级**:飞书/Lark 会在约 10 分钟后自动关闭流式卡片。任务仍在运行时,bridge 每 8 分钟新建一张续接卡片；每一段从文本游标继续，只包含之后新产生的输出，不会重放已发送的完整历史。如果卡片被撤回或失效(飞书 `230011 withdrawn`),bridge 仍会继续消费 agent 输出,并**把完整答案作为一条全新消息补发**。
-- **终端历史隔离**：live tmux 只捕获当前提示词对应的输出，并在每次更新前与本轮投递账本归并。终端重绘、早先任务内容、旧版 bridge 信封和足够长的内嵌历史回放都会被移除；回放前后真正新增的文本及长任务最后答复行仍会发送。
-- **低强调终端活动**：Codex 的 `Ran`/`Explored` 帧、Claude 工具表面和非交互命令回显会保留在一块默认折叠的“执行活动”面板中（纯文本模式为引用块）。正常进度说明与最终答复保持醒目；`/model` 等原生选择器绝不进入压缩路径，因此签名控制卡仍保留完整选项。
-- **幂等事件投递**：每条飞书 message ID 会在排队前持久化认领，因此 websocket 重放或 bridge 重启都不会再启动第二个 turn。tmux 屏幕输出携带单调序号并归并为新后缀；心跳和 agent 更新共用一个有序投递队列。
-- **投递策略（不中断控制）**：`/output live` 持续显示过程和最终答复，`/output final` 只发送最终答复，`/output off` 静默 agent 发出的消息但让任务继续运行；它和 `/timeout` 完全独立。
-- **持久 tmux 身份**：每个 scope 会保存 bridge 托管 tmux session 及已接管的 agent pane。关闭本地终端、detach tmux、`arg-bridge restart`、服务自动重启或 `/reconnect` 都只会断开 bridge 转发，不会向 tmux agent 写入 Ctrl-C，也不会创建新的原生对话。重连时会严格校验 profile、agent kind、Feishu chat/topic scope 和 workspace，不能接管其他会话的 pane；下一个飞书 turn 会重新附着到原 session。若重启发生在任务运行中，任务会继续在 tmux 执行，但已断开的 bridge 不会回放或补发这轮中间输出。若你在同一托管 session 的新选中 pane 中手动运行 `codex resume` 或 `claude --resume`，bridge 会接管并持久记录该 pane；后续飞书输入和 `/tmux tail` 都会指向已恢复的对话。tmux 所在主机真的重启时，进程必然结束；需要跨客户端关机持续执行时，应把 bridge 和 tmux 部署在稳定的服务器主机上。
-
-**长任务最佳实践**:
-
-- 让 agent 把完整日志 / 报告写进项目文件(如 `report.md`、`task.log`),飞书里只发短进度和最终摘要——飞书卡片有长度上限,大量 stdout 塞进卡片会拖累稳定性。
-- 想确认存活状态可发送 `/status`,它不会破坏排队中的普通消息。
-- 打断当前任务用 `/stop`;其余新消息大概率只是排队。
-
-## 回复展示与 COT
-
-`/config` 可以调整三类展示选项：
-
-- **消息回复方式**：`消息卡片` 流式更新最终回复；`纯文本` 在 run 完成后一次性发送。
-- **工具调用显示**：控制最终回复卡片 / markdown 中是否展示工具块。
-- **COT 过程消息**：`关闭` 只发送最终回复；`简略` 先用 COT 消息展示 agent 的过程文本和工具摘要；`详细` 还会展示工具参数和截断后的输出。
-
-开启 COT 后，bridge 会把过程消息和最终答案拆成两条消息。过程消息用于追踪 agent 做了什么；最终答案仍由 agent 原始文本生成，bridge 不做启发式过滤。若 agent 把最终答案也作为普通流式文本输出，COT 过程消息中可能会出现对应片段。
-
-## lark-cli 身份策略
-
-每个 profile 都使用当前 profile 的 lark-cli 目录：`~/.lark-channel/profiles/<profile>/lark-cli`。agent 子进程会收到指向这个目录的 `LARKSUITE_CLI_CONFIG_DIR`，所以一个 profile 里的个人授权不会共享给另一个 profile。
-
-默认策略是 `bot-only`：lark-cli 使用应用 / bot 身份，不访问个人资源。当用户为了日历、邮箱、云盘等个人资源完成授权后，当前 profile 可以切到 `user-default`，保留应用身份，同时允许已授权的用户身份。owner/admin 可以在 `/config` 查看或切换这个策略；`/status` 会用 `lark-cli: app` 或 `lark-cli: user-ready` 展示当前摘要。
-
-## 工作目录
-
-每个 profile 都可以有一个默认工作目录：`workspaces.default`。新建 profile 时可以传 `--workspace <path>` 作为初始目录；没传时 bridge 会创建一个 profile 托管的默认工作目录。
-
-下面只是 profile 里的字段片段，不要整段覆盖 `config.json`；请改对应 profile 下的 `workspaces` 字段。
-
-```json
-{
-  "workspaces": {
-    "default": "/Users/me/.lark-channel-workspaces/claude/default"
-  }
-}
-```
-
-bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、系统目录或临时目录根这类范围过大的位置。工作目录只是 agent run 的当前目录，不是文件系统 sandbox；agent 实际能访问哪些文件仍取决于本机 agent 进程及其权限模式。
-
-### 本地文件发送
-
-`/sendfile` 会自动允许当前、默认和命名工作目录，以及当前 profile 的媒体缓存目录。还可以在对应 profile 中增加范围明确的目录；显式目录会与自动目录合并：
-
-```json
-{
-  "outbound": {
-    "allowedFileDirs": ["/Users/me/reports/exports"]
-  }
-}
-```
-
-每个目录都会经过与工作目录相同的宽泛根目录检查。bridge 和 channel SDK 仍会执行普通文件、符号链接、realpath 目录归属及 `attachments.maxFileBytes` 双重校验。不要加入 `/`、Home 根或整个共享磁盘。
-
-agent 在任务中产出文件时，应调用 bridge 能力而不是直接上传：`arg-bridge sendfile <相对当前 cwd 的路径> [--caption "..."]`。bridge 会把请求固定到当前 scope、回复目标、工作目录根和文件大小策略。live 终端可跨轮次和 bridge 重启保留 profile 本地的不透明能力令牌，而 bridge 会在每个获准运行开始时刷新允许目录和回复目标。对于 bridge 托管的 tmux session，后续在同一 session 新建的 pane 也会继承这个受限能力；因此关闭原 pane 后在分屏 pane 中运行 `codex --resume` 不会丢失文件发送能力。外部绑定的 tmux session 和无关 shell 不会获得该能力。
-
-### 内置 Codex skill
-
-安装包包含 `arg-bridge-sendfile` Codex skill，但 npm 安装阶段不会依赖 lifecycle hook 向用户的 Codex 目录写文件。arg-bridge 首次为 Codex 准备运行时，会自动把 `SKILL.md` 同步到 `CODEX_HOME/skills/arg-bridge-sendfile/`；未设置 `CODEX_HOME` 时则使用 Codex 的默认 home。之后每次运行都会检查内置版本，发生变化时自动刷新，因此用户升级 bridge 后不需要手动安装或复制该 skill。
-
-该 skill 只是在用户确实需要在飞书/Lark 收到实际产物时，引导 Codex 调用上面的 scoped 命令。文件授权始终由 bridge 校验；若选定 Codex home 不可写导致同步失败，当前任务仍可继续，活动 bridge 任务内的 `arg-bridge sendfile` 命令仍然可用。
-
-## 权限模式
-
-推荐给用户配置的是 `permissions.defaultAccess` 和 `permissions.maxAccess`。新 profile 默认两项都是 `full`，以保持 bridge 的本地工具、授权流程、文件写入等能力完整可用。如需收紧权限，可以改成 `workspace` 或 `read-only`；收紧后本地工具执行、登录 / 授权流程、文件写入等能力可能受限。
-
-下面只是 profile 里的字段片段，不要整段覆盖 `config.json`；请改对应 profile 下的 `permissions` 字段。
-
-```json
-{
-  "permissions": {
-    "defaultAccess": "full",
-    "maxAccess": "full"
-  }
-}
-```
-
-模式映射：
-
-| Bridge access | Claude permission mode | Codex mode |
-|---|---|---|
-| `full` | `bypassPermissions` | `danger-full-access` |
-| `workspace` | `acceptEdits` | `workspace-write` |
-| `read-only` | `plan` | `read-only` |
-
-旧版 `sandbox` 字段仍可读取。bridge 保存 profile 后，会把该设置迁移为 canonical `permissions`。
-
-## 数据目录
-
-| 路径 | 内容 |
-|---|---|
-| `~/.lark-channel/config.json` | root config，包含 profiles 和 active profile |
-| `~/.lark-channel/active-profile` | 最近选择的 profile |
-| `~/.lark-channel/profiles/<profile>/sessions.json` | 会话状态 |
-| `~/.lark-channel/profiles/<profile>/sessions.json.catalog.json` | agent-aware 会话索引 |
-| `~/.lark-channel/profiles/<profile>/workspaces.json` | 当前和命名工作空间绑定 |
-| `~/.lark-channel/profiles/<profile>/secrets.enc` | profile 本地加密 secret |
-| `~/.lark-channel/profiles/<profile>/lark-cli/` | 当前 profile 的 lark-cli 目录 |
-| `~/.lark-channel/profiles/<profile>/media/` | 附件缓存 |
-| `~/.lark-channel/profiles/<profile>/logs/` | 结构化运行日志 |
-| `~/.lark-channel/registry/processes.json` | 本机进程注册表 |
-| `~/.lark-channel/registry/locks/` | profile lock 和 app lock |
-
-设置 `LARK_CHANNEL_HOME=/path/to/state` 可以迁移整棵本地状态目录。`LARK_CHANNEL_LOG_DAYS` 可以调整日志保留天数。
-
-## 访问控制
-
-**聊天访问默认是私有的：开箱即用时，只有"你"能在私聊和群聊里用这个 bot。** 这里的"你" = 创建 / 拥有这个飞书应用的人（也就是扫码把 bot 建起来的那位）。bot 会自动从飞书查出谁是应用 owner，所以**一个人用聊天入口完全不用配置**——你私聊它、在任意群里 @它都正常工作，其他人的聊天消息会被静默忽略（bot 不会回"你没权限"，免得暴露自己的存在）。云文档评论按文档权限生效，见下文。
-
-想让别的同事或某些群也能用，就把他们加进下面三类名单：
-
-| 名单 | 控制谁 | 加入 | 移除 |
-|------|--------|------|------|
-| **允许私聊的用户** | 谁可以私聊 bot | `/invite user @某人` | `/remove user @某人` |
-| **响应的群** | bot 在哪些群里对**群内所有人**响应 | `/invite group`（当前群）/ `/invite all group`（bot 所在的全部群） | `/remove group`（当前群） |
-| **管理员** | 谁能改设置、并能在任意群用 bot | `/invite admin @某人` | `/remove admin @某人` |
-
-> `/invite`、`/remove` 这些命令只有**你（创建者）和管理员**能发。命令里 @ 的是**对方**（不是 @ bot），bot 会自动把 @ 解析成对应的人，你不用手动去找 ID。
-
-### 两种"畅通无阻"的身份
-
-- **你（创建者）**：不受任何名单限制——私聊、任意群、所有命令都能用，而且**永远锁不死自己**：哪怕名单配乱了，回到 bot 私聊发 `/config` 总能进来。在飞书后台把应用 owner 转给别人后，bot 也会自动跟着切换。
-- **管理员**：能私聊、能用 `/config` 等管理命令，而且**不受"响应的群"名单限制**——无论群在不在名单里，bot 都会回他们。适合给一起维护 bot 的同事。
-
-### 几种常见配置
-
-- **只给自己用** → 什么都不用做，默认就是。
-- **让某个同事能私聊 bot** → `/invite user @他`
-- **让某个工作群里所有人都能用** → 在那个群里发 `/invite group`
-- **第一次配，想把 bot 已经在的群一次性全开放** → 发 `/invite all group` 一键拉取 bot 所在的全部群加入名单，之后再用 `/remove group` 删掉不想要的
-- **再拉个人一起当管理员** → `/invite admin @他`
-
-### 还需要知道的
-
-- 改完**下一条消息**就生效，不用重启。
-- **群里默认要先 @bot 才会回**（私聊不用 @）。这是另一个独立开关（`/config` →"群里需要 @ bot"），和上面的名单是两回事。
-- 陌生人发消息一律静默丢弃，不会有任何回复。唯一的例外：有人在一个还没开放的群里 @bot，bot 会回一句友好提示，告诉他可以让管理员发 `/invite group` 开放这个群。
-- 云文档评论按文档权限生效：能在支持的文档里评论并 @bot 的人可以触发回复。
-
-### 高级：直接改配置文件
-
-不想在飞书里点的话，`/invite`、`/config` 背后写的是 `~/.lark-channel/config.json` 中对应 profile 的 `access` 字段。空白名单表示这个名单没人，不表示所有人都能用。下面只是 profile 里的字段片段，不要整段覆盖 `config.json`：
-
-```json
-{
-  "schemaVersion": 2,
-  "profiles": {
-    "claude": {
-      "agentKind": "claude",
-      "access": {
-        "allowedUsers": ["ou_xxxxxxxxxxxxx"],
-        "allowedChats": ["oc_xxxxxxxxxxxxx"],
-        "admins": ["ou_xxxxxxxxxxxxx"],
-        "requireMentionInGroup": true
-      }
-    }
-  }
-}
-```
-
-`allowedUsers` / `admins` 填用户 `open_id`，`allowedChats` 填群 `chat_id`。手动找 ID 最简单的办法：让对方给 bot 发条消息（群里就 @ 它一下），然后看当前 profile 的日志：
-
-```bash
-grep '"event":"enter"' ~/.lark-channel/profiles/<profile>/logs/bridge-$(date +%Y%m%d).jsonl | tail -5
-```
-
-每行都带 `chatId`（群 / 私聊 ID）和 `senderId`（用户 `open_id`）。手改完后**重启 bridge**，或在允许的 admin 上下文里发 `/reconnect` 让它生效。日常调整还是 `/invite` / `/config` 更省事，直接改文件主要用于部署脚本预填。
-
-## 云文档评论
-
-云文档评论不再需要单独绑定工作目录或维护文档白名单。支持的文档评论里 @bot 后，bridge 会在同一个评论线程里回复。评论运行复用文档级 session key；没有记录过文档 cwd 时回退到用户 home 目录。
-
-## 常见问题
-
-**bot 没反应 / agent 不回复**：通常是本机 `claude` 或 `codex` CLI 没登录，或者当前会话指向了不存在的工作目录。发 `/status` 看当前状态；`/new` 重开会话往往就好。
-
-**agent 子进程假死（卡片停在最后一帧不动）**：支持 idle 探活。agent 一段时间没输出就会被 SIGTERM kill，卡片末尾会标出自动终止原因。默认关闭。开启方式：`/config` 设全局值（分钟），或 `/timeout 10` 只对当前会话生效；`/timeout off` 关掉当前会话的探活；`/timeout default` 清掉会话覆盖，回退到全局设置。
-
-**图片发过去 agent 说看不到**：升级到最新版，0.1.0 之前的版本有文件名去重 bug。
-
-## 测试与 CI
-
-本地检查：
-
-```bash
-pnpm test
-pnpm typecheck
-pnpm build
-```
-
-`pnpm test` 包含 unit、integration 和 process-level adapter 测试。CI 会在 macOS、Ubuntu、Windows 上运行源码测试，并在 Node 20、22、24 下通过 `pnpm test:package` 把 release tarball 安装到隔离全局目录，验证真实安装结果。
-
-## 可选：遥测（Telemetry）
-
-默认情况下 bridge **不上报任何数据**：没有指标、没有日志离开你的机器，也不引入任何遥测依赖。下面这个钩子在你主动开启前完全是空操作。
-
-想接自己的监控时，用环境变量指向一个 default export（或导出 `createAdapter`）`AdapterFactory` 的模块：
-
-```bash
-LARK_CHANNEL_TELEMETRY_MODULE=your-telemetry-package arg-bridge start
-```
-
-该模块会收到每一条 `log.*` 事件，以及错误 / 指标钩子，转发到任何你想要的地方。接口从包根导出：
-
-```ts
-import type { AdapterFactory, TelemetryAdapter, TelemetryEvent } from 'arg-bridge';
-
-const createAdapter: AdapterFactory = (meta) => ({
-  emit(event) {/* 上报事件 */},
-  recordError(err, ctx) {/* 上报异常 */},
-  recordMetric(name, value, tags) {/* 上报指标 */},
-  flush(timeoutMs) {/* 冲刷缓冲事件 */},
-});
-export default createAdapter;
-```
-
-模块不存在、工厂函数不合法、或者 adapter 抛错，都会降级为空操作——遥测永远不会阻止 bridge 启动，也不会打断日志。
-
-## 许可
-
-[MIT](./LICENSE)
-
-<img src="./assets/feedback-group-qr.png" alt="飞书反馈群二维码" width="360">
+需要更多细节：[完整中文参考](https://github.com/Arginine-Arg/Feishu_bridge_arg/blob/v1.25.1/README.zh.md) · [版本说明](https://github.com/Arginine-Arg/Feishu_bridge_arg/releases/tag/v1.25.1) · [v1.25.1 对应源码](https://github.com/Arginine-Arg/Feishu_bridge_arg/tree/v1.25.1) · [许可证](./LICENSE)
