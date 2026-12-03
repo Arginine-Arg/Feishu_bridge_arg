@@ -107,7 +107,7 @@ export class ArtifactBroker {
     account?: string,
   ) {
     this.socketPath = artifactBrokerSocketPath(socketPath);
-    this.socket = new ArtifactSocket(this.socketPath, socket => this.handle(socket));
+    this.socket = new ArtifactSocket(socketPath, socket => this.handle(socket));
     this.target = { channel, allowLocalFileRoot, relaySources, account };
   }
 

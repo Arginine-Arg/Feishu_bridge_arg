@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.1
+
+- Use a stable, owner-private short socket address when a Linux or macOS profile path would exceed the operating system's limit. `attachments status` and `attachments repair` resolve the same address; the agent's grants remain in the profile.
+- Exercise Windows delivery through the named pipe used by the installed bridge.
+
 ## 1.25.0
 
 - Keep one local attachment listener per bot profile across Feishu reconnects. Restore a removed socket entry without restarting Feishu or ending terminal tasks.

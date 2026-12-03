@@ -2292,7 +2292,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.25.0",
+  version: "1.25.1",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -7165,11 +7165,15 @@ async function entry(path) {
     if (error.code !== "ENOENT") throw error;
   }
 }
-async function trustedParent(path) {
-  let directory = dirname14(resolve4(path));
-  if (process.platform === "darwin" && ["/tmp", "/var"].some((prefix) => directory === prefix || directory.startsWith(`${prefix}/`))) {
-    directory = `/private${directory}`;
+function canonicalUnixPath(path) {
+  const absolute = resolve4(path);
+  if (process.platform === "darwin" && ["/tmp", "/var"].some((prefix) => absolute === prefix || absolute.startsWith(`${prefix}/`))) {
+    return `/private${absolute}`;
   }
+  return absolute;
+}
+async function trustedParent(path) {
+  let directory = canonicalUnixPath(dirname14(resolve4(path)));
   const original = directory;
   for (; ; ) {
     const item = await lstat2(directory);
@@ -7181,10 +7185,34 @@ async function trustedParent(path) {
   }
 }
 function artifactBrokerSocketPath(socketPath) {
-  if (process.platform !== "win32") return resolve4(socketPath);
+  if (process.platform !== "win32") {
+    const nominal = resolve4(socketPath);
+    const address = canonicalUnixPath(nominal);
+    const { directory, prefix } = privateStage(address);
+    if (fitsUnixPath(address) && fitsUnixPath(join21(directory, `${prefix}00000000`))) return nominal;
+    const digest3 = createHash3("sha256").update(address).digest("hex").slice(0, 32);
+    return join21(shortSocketRoot(), `${digest3}.sock`);
+  }
   if (socketPath.startsWith("\\\\.\\pipe\\arg-bridge-artifact-")) return socketPath;
   const digest2 = createHash3("sha256").update(resolve4(socketPath)).digest("hex").slice(0, 32);
   return `\\\\.\\pipe\\arg-bridge-artifact-${digest2}`;
+}
+function shortSocketRoot() {
+  return canonicalUnixPath(join21("/tmp", `argbridge-artifact-${process.getuid?.() ?? "user"}`));
+}
+async function trustedAddress(nominal, address, startup = false) {
+  const nominalParent = await trustedParent(nominal);
+  const canonical = canonicalUnixPath(address);
+  const directory = dirname14(canonical);
+  if (directory === shortSocketRoot()) {
+    if (startup && nominalParent !== directory) await mkdir15(directory, { mode: 448 }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    const item = await lstat2(directory);
+    if (!item.isDirectory() || !owned(item) || (item.mode & 63) !== 0) throw new Error("\u77ED\u8DEF\u5F84\u9644\u4EF6 socket \u76EE\u5F55\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u76EE\u5F55");
+  }
+  if (nominalParent === directory) return canonical;
+  return join21(await trustedParent(address), basename4(address));
 }
 function probe(path, repair) {
   return new Promise((resolve14) => {
@@ -7233,9 +7261,12 @@ function privateStage(socketPath) {
   const digest2 = createHash3("sha256").update(socketPath).digest("hex").slice(0, 8);
   return { directory: dirname14(socketPath), prefix: `.a${digest2}-` };
 }
-function assertUnixPathLength(path) {
+function fitsUnixPath(path) {
   const limit = process.platform === "linux" ? 107 : 103;
-  if (Buffer.byteLength(path) > limit) throw new Error("\u9644\u4EF6 socket \u8DEF\u5F84\u8FC7\u957F\uFF1B\u8BF7\u4F7F\u7528\u66F4\u77ED\u7684 LARK_CHANNEL_HOME\u3002");
+  return Buffer.byteLength(path) <= limit;
+}
+function assertUnixPathLength(path) {
+  if (!fitsUnixPath(path)) throw new Error("\u9644\u4EF6 socket \u8DEF\u5F84\u8FC7\u957F\uFF0C\u672A\u542F\u52A8\u76D1\u542C\u3002");
 }
 async function linkedStage(path, current) {
   if (!current.isSymbolicLink() || !owned(current)) return void 0;
@@ -7294,8 +7325,7 @@ async function inspectArtifactBrokerSocket(socketPath) {
   const path = artifactBrokerSocketPath(socketPath);
   if (process.platform === "win32") return probe(path);
   try {
-    const parent = await trustedParent(path);
-    const address = join21(parent, basename4(path));
+    const address = await trustedAddress(socketPath, path);
     assertUnixPathLength(address);
     const current = await entry(address);
     if (current && (!owned(current) || !current.isSocket() && !await linkedStage(address, current))) return { state: "unsafe", reason: "socket-not-owned" };
@@ -7308,11 +7338,10 @@ async function inspectArtifactBrokerSocket(socketPath) {
 }
 async function repairArtifactBrokerSocket(socketPath) {
   const path = artifactBrokerSocketPath(socketPath);
-  const status = await inspectArtifactBrokerSocket(path);
+  const status = await inspectArtifactBrokerSocket(socketPath);
   if (process.platform === "win32" || ["ready", "legacy", "unsafe"].includes(status.state)) return status;
   try {
-    const parent = await trustedParent(path);
-    const address = join21(parent, basename4(path));
+    const address = await trustedAddress(socketPath, path);
     const metadata = await ownerMetadata(address);
     if (!metadata) return status;
     const stage = join21(dirname14(address), metadata.stage);
@@ -7321,7 +7350,7 @@ async function repairArtifactBrokerSocket(socketPath) {
     if (!staged.isSocket() || !owned(staged) || (Number(staged.mode) & 63) !== 0) return { state: "unsafe", reason: "staging-listener-not-owned" };
     const result = await probe(stage, metadata);
     if (result.state !== "ready") return { ...status, reason: result.reason ?? "repair-not-confirmed" };
-    const verified = await inspectArtifactBrokerSocket(path);
+    const verified = await inspectArtifactBrokerSocket(socketPath);
     return verified.state === "ready" && verified.pid === result.pid ? verified : { state: "unreachable", reason: "repair-not-confirmed" };
   } catch (error) {
     return { ...status, reason: error instanceof Error ? error.message : String(error) };
@@ -7340,12 +7369,12 @@ async function closeServer(server) {
   if (server.listening) await new Promise((resolve14) => server.close(() => resolve14()));
 }
 var ArtifactSocket = class {
-  constructor(path, receive) {
-    this.path = path;
+  constructor(nominalPath, receive) {
+    this.nominalPath = nominalPath;
     this.receive = receive;
-    this.address = path;
+    this.address = artifactBrokerSocketPath(nominalPath);
   }
-  path;
+  nominalPath;
   receive;
   server;
   staged;
@@ -7361,7 +7390,7 @@ var ArtifactSocket = class {
         if (this.server) this.receive(socket);
         else socket.destroy();
       });
-      await listen(gated, this.path);
+      await listen(gated, this.address);
       try {
         await beforeListen();
       } catch (error) {
@@ -7375,11 +7404,10 @@ var ArtifactSocket = class {
       if (this.published) this.receive(socket);
       else socket.destroy();
     });
-    assertUnixPathLength(this.path);
-    const originalParent = dirname14(this.path);
+    const originalParent = dirname14(resolve4(this.nominalPath));
     await mkdir15(originalParent, { recursive: true, mode: 448 });
-    const parent = await trustedParent(this.path);
-    this.address = join21(parent, basename4(this.path));
+    this.address = await trustedAddress(this.nominalPath, artifactBrokerSocketPath(this.nominalPath), true);
+    const parent = dirname14(this.address);
     assertUnixPathLength(this.address);
     const lockTarget = `${this.address}.owner`;
     const guard = await open4(lockTarget, constants2.O_CREAT | constants2.O_NOFOLLOW | constants2.O_RDWR, 384);
@@ -36337,7 +36365,7 @@ var ArtifactBroker = class {
   constructor(socketPath, channel, allowLocalFileRoot, persistentStatePath, relaySources, account) {
     this.persistentStatePath = persistentStatePath;
     this.socketPath = artifactBrokerSocketPath(socketPath);
-    this.socket = new ArtifactSocket(this.socketPath, (socket) => this.handle(socket));
+    this.socket = new ArtifactSocket(socketPath, (socket) => this.handle(socket));
     this.target = { channel, allowLocalFileRoot, relaySources, account };
   }
   persistentStatePath;

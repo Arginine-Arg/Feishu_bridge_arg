@@ -203,7 +203,7 @@ describe('ArtifactBroker', () => {
     await expect(competitor.start()).rejects.toThrow();
     expect(await repairArtifactBrokerSocket(path)).toEqual({ state: 'ready', pid: process.pid });
     expect((await lstat(path)).ino).toBe(original.ino);
-    await expect(request(path, { token: grant.token, path: 'payload.txt' })).resolves.toMatchObject({ ok: true });
+    await expect(request(grant.socketPath, { token: grant.token, path: 'payload.txt' })).resolves.toMatchObject({ ok: true });
     expect(send).toHaveBeenCalledOnce();
 
     await unlink(path);
@@ -325,10 +325,10 @@ describe('ArtifactBroker', () => {
     await upgraded.start();
     const migrated = JSON.parse(await readFile(state, 'utf8'));
     expect(migrated).toMatchObject({ account: 'feishu:first', epoch: expect.stringMatching(/^[a-f0-9]{32}$/u), grants: [{ token: grant.token }] });
-    await expect(request(path, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: true });
+    await expect(request(grant.socketPath, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: true });
     await upgraded.close();
     await changed.start();
-    await expect(request(path, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: false, code: 'expired-grant' });
+    await expect(request(grant.socketPath, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: false, code: 'expired-grant' });
     expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject({ account: 'feishu:second', grants: [] });
     expect(send).toHaveBeenCalledOnce();
   });
