@@ -1,5 +1,6 @@
 import { isComplete } from '../../config/schema';
 import { createInterface } from 'node:readline';
+import { join } from 'node:path';
 import { paths } from '../../config/paths';
 import { loadRootConfig, readActiveProfile } from '../../config/profile-store';
 import { daemonStderrPath, daemonStdoutPath } from '../../daemon/paths';
@@ -21,6 +22,8 @@ import { resolveAppPaths } from '../../config/app-paths';
 import { terminateProfileHosts } from '../../agent/structured/host-registry';
 import { defaultCodexHome } from '../../agent/codex/credentials';
 import { refreshProfileMagpieCatalogs } from '../../agent/structured/magpie-catalog-refresh';
+import { inspectArtifactBrokerSocket } from '../../bot/artifact-socket';
+import { formatArtifactStatus } from './attachments';
 
 export interface ServiceStartOptions {
   profile?: string;
@@ -446,6 +449,10 @@ export async function runServiceStatus(opts: ServiceProfileOptions = {}): Promis
   console.log(`    ${daemonStderrPath(profile)}`);
   // -1 is launchd's "no meaningful exit recorded" marker; hide it.
   if (lastExit && lastExit !== '-1') console.log(`  上次退出码: ${lastExit}`);
+  const { profileDir } = resolveAppPaths({ profile });
+  const artifact = await inspectArtifactBrokerSocket(join(profileDir, 'artifact-broker.sock'));
+  console.log(`  ${formatArtifactStatus(artifact)}`);
+  if (!['ready', 'legacy'].includes(artifact.state)) console.log(`  仅修复附件：arg-bridge attachments repair --profile ${profile}`);
 }
 
 /**

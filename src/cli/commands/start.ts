@@ -300,6 +300,8 @@ export async function runStart(opts: StartOptions): Promise<void> {
                   workspaces,
                   controls: nextControls,
                   appPaths: nextRuntime.appPaths,
+                  artifacts: bridge.artifacts,
+                  inboundMessages: bridge.inboundMessages,
                 });
                 console.log('[restart] disconnecting old bridge...');
                 try {

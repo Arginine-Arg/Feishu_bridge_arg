@@ -18,3 +18,4 @@ scripts/local/
 CHANGELOG.md
 tests-smoke/
 *.tgz
+.arg-bridge-media/

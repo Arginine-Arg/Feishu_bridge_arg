@@ -4,6 +4,8 @@ import { DEFAULT_SUBAGENT_CONFIG } from '../../config/profile-schema';
 import { resolveAppPaths } from '../../config/app-paths';
 import { loadRootConfig } from '../../config/profile-store';
 import { resolveSubagents } from '../../agent/subagents/registry';
+import { inspectArtifactBrokerSocket, type ArtifactSocketStatus } from '../../bot/artifact-socket';
+import { formatArtifactStatus } from './attachments';
 import {
   formatSettings,
   loadSettingsSnapshot,
@@ -24,6 +26,7 @@ export interface DoctorReport {
   ccSwitchProviderDetails:
     NonNullable<SettingsSnapshot['subagents']['diagnostics']['ccSwitch']['provider']> | null;
   mainProvider: SettingsSnapshot['mainProvider'];
+  artifactBroker: ArtifactSocketStatus;
   mixagents: {
     configuredMode: string;
     mcpStatus: string;
@@ -128,6 +131,9 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
     status: 'pass',
     message: `profile=${snapshot.profile} agentKind=${snapshot.agentKind}`,
   });
+  const appPaths = resolveAppPaths({ rootDir: (options.env ?? process.env).LARK_CHANNEL_HOME, profile: snapshot.profile });
+  const artifactBroker = await inspectArtifactBrokerSocket(join(appPaths.profileDir, 'artifact-broker.sock'));
+  checks.push({ id: 'artifact-broker', status: artifactBroker.state === 'ready' ? 'pass' : 'warn', message: formatArtifactStatus(artifactBroker) });
   checks.push({
     id: 'broker-model-tools',
     status: brokerToolsDisabled
@@ -429,6 +435,7 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
     ccSwitchProvider: snapshot.ccSwitch.currentProviderCodex,
     ccSwitchProviderDetails: diagnostics.ccSwitch.provider ?? null,
     mainProvider: snapshot.mainProvider,
+    artifactBroker,
     mixagents: {
       configuredMode: snapshot.subagents.config.mode,
       mcpStatus: diagnostics.mcp.status,

@@ -63,6 +63,7 @@ export interface BridgePromptComment {
 export interface BridgePromptAttachment {
   path: string;
   kind: string;
+  originalName?: string;
   hash?: string;
   size?: number;
   mime?: string;
@@ -145,10 +146,11 @@ export function buildAgentPrompt(input: BuildAgentPromptInput): string {
 }
 
 function formatAttachment(attachment: BridgePromptAttachment): string {
+  const label = attachment.originalName ? `${attachment.kind} ${safeJsonStringify(attachment.originalName)}` : attachment.kind;
   if (attachment.decision && attachment.decision !== 'accepted') {
-    return `- ${attachment.kind}: 无法读取（${attachment.rejectionReason ?? attachment.decision}）`;
+    return `- ${label}: 无法读取（${attachment.rejectionReason ?? attachment.decision}）`;
   }
-  return `- ${attachment.kind}: ${attachment.path}${attachment.mime ? ` (${attachment.mime})` : ''}`;
+  return `- ${label}: ${attachment.path}${attachment.mime ? ` (${attachment.mime})` : ''}`;
 }
 
 export function promptSection(tag: string, value: unknown): string {

@@ -1,9 +1,10 @@
-import { connect } from 'node:net';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { connect, createServer } from 'node:net';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactBroker } from '../../../src/bot/artifact-broker.js';
+import { artifactGrantEpoch, inspectArtifactBrokerSocket, repairArtifactBrokerSocket } from '../../../src/bot/artifact-socket.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -178,6 +179,169 @@ describe('ArtifactBroker', () => {
       { file: { source: reportPath, fileName: 'report.txt' } },
       { replyTo: 'om-1' },
     );
+  });
+
+  (process.platform === 'linux' ? it : it.skip)('republishes an orphaned listener without losing a grant or claiming a competing address', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-sock-'));
+    const path = join(root, 'broker.sock');
+    const state = join(root, 'grants.json');
+    const send = vi.fn(async () => ({}));
+    const broker = new ArtifactBroker(path, { send } as never, async () => true, state, undefined, 'feishu:first');
+    const competitor = new ArtifactBroker(path, { send } as never, async () => true);
+    cleanups.push(async () => { await competitor.close(); await broker.close(); await rm(root, { recursive: true, force: true }); });
+    await broker.start();
+    const grant = broker.issue({ scope: 'chat', account: 'feishu:first', chatId: 'oc-1', replyTo: 'om-1', allowedRoots: [root], maxFileBytes: 2048, persistent: true });
+    await broker.flush();
+    await writeFile(join(root, 'payload.txt'), 'original report');
+    const original = await lstat(path);
+    expect(original.mode & 0o077).toBe(0);
+    expect(await inspectArtifactBrokerSocket(path)).toEqual({ state: 'ready', pid: process.pid });
+    await expect(competitor.start()).rejects.toThrow();
+    await competitor.close();
+    await unlink(path);
+    expect(await inspectArtifactBrokerSocket(path)).toMatchObject({ state: 'orphaned' });
+    await expect(competitor.start()).rejects.toThrow();
+    expect(await repairArtifactBrokerSocket(path)).toEqual({ state: 'ready', pid: process.pid });
+    expect((await lstat(path)).ino).toBe(original.ino);
+    await expect(request(path, { token: grant.token, path: 'payload.txt' })).resolves.toMatchObject({ ok: true });
+    expect(send).toHaveBeenCalledOnce();
+
+    await unlink(path);
+    await unlink(state);
+    await expect.poll(() => inspectArtifactBrokerSocket(path), { timeout: 3000 }).toEqual({ state: 'ready', pid: process.pid });
+    await broker.flush();
+    expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject({ grants: [{ token: grant.token }] });
+    expect(send).toHaveBeenCalledOnce();
+
+    await unlink(path);
+    const other = createServer(socket => socket.end('other server\n'));
+    await new Promise<void>(resolve => other.listen(path, resolve));
+    try {
+      const replacement = await lstat(path);
+      await expect(broker.ensureListening()).rejects.toThrow('所有权已变化');
+      await broker.close();
+      expect((await lstat(path)).ino).toBe(replacement.ino);
+    } finally { await new Promise<void>(resolve => other.close(() => resolve())); }
+  });
+
+  it('keeps the old upload and caption on one account, and rotates grants before new deliveries', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-account-'));
+    const state = join(root, 'grants.json');
+    const path = join(root, 'broker.sock');
+    let releaseUpload!: () => void;
+    const paused = new Promise<void>(resolve => { releaseUpload = resolve; });
+    const previous = vi.fn(async (_chat: string, content: object) => { if ('file' in content) await paused; return {}; });
+    const next = vi.fn(async (_chat: string, content: object) => { if ('markdown' in content) throw new Error('caption send failed'); return {}; });
+    const broker = new ArtifactBroker(path, { send: previous } as never, async () => true, state, undefined, 'feishu:first');
+    cleanups.push(async () => { releaseUpload(); await broker.close(); await rm(root, { recursive: true, force: true }); });
+    await broker.start();
+    await writeFile(join(root, 'report.txt'), 'report');
+    const original = { scope: 'chat', account: 'feishu:first', chatId: 'oc-1', replyTo: 'om-1', allowedRoots: [root], maxFileBytes: 2048, persistent: true };
+    const first = broker.issue(original);
+    await broker.adoptChannel({ send: previous } as never, async () => true, undefined, 'feishu:first');
+    expect(broker.issue(original).token).toBe(first.token);
+    const upload = request(first.socketPath, { token: first.token, path: 'report.txt', caption: 'old caption' });
+    await expect.poll(() => previous.mock.calls.length).toBe(1);
+    await broker.adoptChannel({ send: next } as never, async () => true, undefined, 'feishu:second');
+    await broker.flush();
+    expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject({ account: 'feishu:second', grants: [] });
+    expect(() => broker.issue(original)).toThrow('不属于当前飞书机器人');
+    await expect(request(first.socketPath, { token: first.token, path: 'report.txt' })).resolves.toMatchObject({ ok: false, code: 'expired-grant' });
+    const fresh = broker.issue({ ...original, account: 'feishu:second', chatId: 'oc-2', replyTo: 'om-2' });
+    expect(artifactGrantEpoch(fresh.token)).toBeDefined();
+    expect(artifactGrantEpoch(fresh.token)).not.toBe(artifactGrantEpoch(first.token));
+    releaseUpload();
+    await expect(upload).resolves.toMatchObject({ ok: true });
+    expect(previous).toHaveBeenLastCalledWith('oc-1', { markdown: 'old caption' }, { replyTo: 'om-1' });
+    await expect(request(fresh.socketPath, { token: fresh.token, path: 'report.txt', caption: 'next caption' })).resolves.toMatchObject({ ok: true, message: expect.stringContaining('请勿重复上传') });
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(next.mock.calls.every(call => call[0] === 'oc-2')).toBe(true);
+  });
+
+  it('keeps the original grant live when persisting a different account fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-save-'));
+    const state = join(root, 'grants.json');
+    const send = vi.fn(async () => ({}));
+    const otherSend = vi.fn(async () => ({}));
+    const broker = new ArtifactBroker(join(root, 'broker.sock'), { send } as never, async () => true, state, undefined, 'feishu:first');
+    cleanups.push(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
+    await broker.start();
+    await writeFile(join(root, 'report.txt'), 'report');
+    const grant = broker.issue({ scope: 'chat', account: 'feishu:first', chatId: 'oc-1', replyTo: 'om-1', allowedRoots: [root], maxFileBytes: 2048, persistent: true });
+    await broker.flush();
+    await unlink(state);
+    await mkdir(state);
+    await expect(broker.adoptChannel({ send: otherSend } as never, async () => true, undefined, 'feishu:second')).rejects.toThrow('附件授权文件');
+    await expect(request(grant.socketPath, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: true });
+    expect(send).toHaveBeenCalledOnce();
+    expect(otherSend).not.toHaveBeenCalled();
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('serializes concurrent ownership and refuses regular files, aliases, and forged repair metadata', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-ownership-'));
+    const path = join(root, 'broker.sock');
+    const send = vi.fn(async () => ({}));
+    const first = new ArtifactBroker(path, { send } as never, async () => true);
+    const second = new ArtifactBroker(path, { send } as never, async () => true);
+    cleanups.push(async () => { await Promise.all([first.close(), second.close()]); await rm(root, { recursive: true, force: true }); });
+    const starts = await Promise.allSettled([first.start(), second.start()]);
+    expect(starts.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const winner = starts[0]!.status === 'fulfilled' ? first : second;
+    const loser = winner === first ? second : first;
+    await loser.close();
+    expect(await inspectArtifactBrokerSocket(path)).toMatchObject({ state: 'ready' });
+    const metadataPath = `${path}.owner.json`;
+    const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
+    await unlink(path);
+    await writeFile(metadataPath, JSON.stringify({ ...metadata, stage: '../unrelated.sock' }), { mode: 0o600 });
+    expect(await repairArtifactBrokerSocket(path)).not.toMatchObject({ state: 'ready' });
+    await writeFile(metadataPath, JSON.stringify(metadata), { mode: 0o600 });
+    expect(await repairArtifactBrokerSocket(path)).toMatchObject({ state: 'ready' });
+    await Promise.all([winner.close(), winner.close()]);
+    await writeFile(path, 'do not remove');
+    await expect(loser.start()).rejects.toThrow();
+    expect(await readFile(path, 'utf8')).toBe('do not remove');
+    await unlink(path);
+    await symlink(join(root, 'nonexistent'), path);
+    await expect(loser.start()).rejects.toThrow();
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('upgrades private legacy grants once, and never resurrects them after an account change', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-upgrade-'));
+    const state = join(root, 'grants.json');
+    const path = join(root, 'broker.sock');
+    const legacy = new ArtifactBroker(path, { send: vi.fn(async () => ({})) } as never, async () => true, state);
+    const send = vi.fn(async () => ({}));
+    const upgraded = new ArtifactBroker(path, { send } as never, async () => true, state, undefined, 'feishu:first');
+    const changed = new ArtifactBroker(path, { send } as never, async () => true, state, undefined, 'feishu:second');
+    cleanups.push(async () => { await legacy.close(); await upgraded.close(); await changed.close(); await rm(root, { recursive: true, force: true }); });
+    await legacy.start();
+    await writeFile(join(root, 'report.txt'), 'legacy report');
+    const grant = legacy.issue({ scope: 'legacy', chatId: 'oc-1', replyTo: 'om-1', allowedRoots: [root], maxFileBytes: 2048, persistent: true });
+    expect(artifactGrantEpoch(grant.token)).toBeUndefined();
+    await legacy.close();
+    await upgraded.start();
+    const migrated = JSON.parse(await readFile(state, 'utf8'));
+    expect(migrated).toMatchObject({ account: 'feishu:first', epoch: expect.stringMatching(/^[a-f0-9]{32}$/u), grants: [{ token: grant.token }] });
+    await expect(request(path, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: true });
+    await upgraded.close();
+    await changed.start();
+    await expect(request(path, { token: grant.token, path: 'report.txt' })).resolves.toMatchObject({ ok: false, code: 'expired-grant' });
+    expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject({ account: 'feishu:second', grants: [] });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ version: 2, grants: [] }, { version: 1, account: 'prior', epoch: 'corrupt', grants: [] }, { version: 1, grants: [{}] }])('never replaces an unrecognized grant snapshot on startup: %j', async snapshot => {
+    const root = await mkdtemp(join(tmpdir(), 'ab-artifact-format-'));
+    const path = join(root, 'grants.json');
+    const content = JSON.stringify(snapshot);
+    const broker = new ArtifactBroker(join(root, 'broker.sock'), { send: vi.fn() } as never, async () => false, path, undefined, 'feishu:test');
+    cleanups.push(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
+    await writeFile(path, content, { mode: 0o600 });
+    await expect(broker.start()).rejects.toThrow('已保留原文件');
+    expect(await readFile(path, 'utf8')).toBe(content);
   });
 });
 

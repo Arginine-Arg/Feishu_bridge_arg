@@ -31,6 +31,7 @@ export interface StartRunFlowInput {
   stopGenerationTarget?: RunInterruptTarget;
   scope: ScopeContext;
   prompt: string;
+  expectedWorkspace?: string;
   sessionMode?: 'turn' | 'live';
   liveInputMode?: 'command' | 'control' | 'side' | 'side-exit';
   sideConversationConfirmed?: boolean;
@@ -97,6 +98,9 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
       },
       workspace,
     };
+  }
+  if (input.expectedWorkspace && input.expectedWorkspace !== workspace.cwdRealpath) {
+    return { ok: false, rejectReason: { code: 'path-inaccessible', userVisible: '附件准备期间工作目录已变更，未向新目录的会话发送附件。请重新发送。' } };
   }
 
   const policy = evaluateRunPolicy({

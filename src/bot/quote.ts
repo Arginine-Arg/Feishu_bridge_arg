@@ -2,9 +2,11 @@ import type {
   ApiMessageItem,
   LarkChannel,
   RawMessageEvent,
+  ResourceDescriptor,
 } from '@larksuite/channel';
 import { normalize } from '@larksuite/channel';
 import { log } from '../core/logger';
+import { stripAttachmentRefs } from '../media/attachment';
 import { expandInteractiveCard } from './interactive-card';
 
 export interface QuotedContext {
@@ -22,6 +24,7 @@ export interface QuotedContext {
    * </forwarded_messages>` (capped at 50 items by the SDK). */
   content: string;
   rawContentType: string;
+  resources?: ResourceDescriptor[];
 }
 
 /**
@@ -65,6 +68,7 @@ function preExpandInteractive(item: ApiMessageItem): ApiMessageItem {
 export async function fetchQuotedContext(
   channel: LarkChannel,
   messageId: string,
+  attachmentScope?: { chatId: string; threadId?: string },
 ): Promise<QuotedContext | undefined> {
   let items: ApiMessageItem[];
   try {
@@ -81,7 +85,7 @@ export async function fetchQuotedContext(
     return undefined;
   }
   const parent = items[0];
-  if (!parent || !parent.message_id) return undefined;
+  if (!parent || parent.message_id !== messageId) return undefined;
 
   // Reuse the already-fetched items when the SDK re-asks for sub-messages of
   // this same id (merge_forward case). For nested merge_forwards inside, fall
@@ -98,7 +102,10 @@ export async function fetchQuotedContext(
     }
   };
 
-  return normalizeItemToQuoted(channel, parent, fetchSubMessages);
+  const source = parent as ApiMessageItem & { chat_id?: string; thread_id?: string };
+  const includeResources = !!attachmentScope && source.chat_id === attachmentScope.chatId &&
+    (source.thread_id || undefined) === attachmentScope.threadId;
+  return normalizeItemToQuoted(channel, parent, fetchSubMessages, includeResources);
 }
 
 function mapSenderType(raw: unknown): 'user' | 'bot' | undefined {
@@ -118,6 +125,7 @@ async function normalizeItemToQuoted(
   channel: LarkChannel,
   parent: ApiMessageItem,
   fetchSubMessages: (mid: string) => Promise<ApiMessageItem[]>,
+  includeResources = false,
 ): Promise<QuotedContext | undefined> {
   if (!parent.message_id) return undefined;
   const senderOpenId = parent.sender?.id;
@@ -157,8 +165,9 @@ async function normalizeItemToQuoted(
         : '',
       // For zero-text interactive cards the SDK gave us "[interactive card]"
       // — substitute the raw JSON so Claude can still see what was quoted.
-      content: expandInteractiveCard(normalized.content, parent.body?.content),
+      content: stripAttachmentRefs(expandInteractiveCard(normalized.content, parent.body?.content), normalized.resources.map(resource => resource.fileKey)),
       rawContentType: parent.msg_type ?? 'text',
+      ...(includeResources && normalized.resources.length ? { resources: normalized.resources } : {}),
     };
   } catch (err) {
     log.warn('quote', 'normalize-failed', {

@@ -509,6 +509,10 @@ Project RSI 与 MixAgents、历史 Task RSI 是三个不同层次。Bridge 只�
 
 bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、系统目录或临时目录根这类范围过大的位置。工作目录只是 agent run 的当前目录，不是文件系统 sandbox；agent 实际能访问哪些文件仍取决于本机 agent 进程及其权限模式。
 
+### 从飞书或 Lark 发文件给代理
+
+私聊直接发送附件即可。在要求 `@` 的群里，先发文件，再**回复这条文件消息**，`@机器人` 并说明你要它做什么；两条消息要在同一个话题。普通文件（如 PDF、Office、Markdown、CSV、JSON、ZIP）在大小限制内会存到当前工作区的 `.arg-bridge-inbox/`，代理会收到文件路径。图片仍走原来的图片输入。Bridge 不会自动运行、解压或转换文件，也不保证模型能读懂每一种格式。飞书不允许机器人下载合并转发里的文件，请直接发原件。下载失败或超限会明确提示。
+
 ### 本地文件发送
 
 `/sendfile` 会自动允许当前、默认和命名工作目录，以及当前 profile 的媒体缓存目录。还可以在对应 profile 中增加范围明确的目录；显式目录会与自动目录合并：
@@ -523,7 +527,9 @@ bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、�
 
 每个目录都会经过与工作目录相同的宽泛根目录检查。bridge 和 channel SDK 仍会执行普通文件、符号链接、realpath 目录归属及 `attachments.maxFileBytes` 双重校验。不要加入 `/`、Home 根或整个共享磁盘。
 
-agent 在任务中产出文件时，应调用 bridge 能力而不是直接上传：`arg-bridge sendfile <相对当前 cwd 的路径> [--caption "..."]`。bridge 会把请求固定到当前 scope、回复目标、允许的工作目录根和文件大小策略。每个 chat scope 现在都跨轮次、bridge 重启、structured 主会话、可复用 `/btw` worker、模型可见 subagent 和托管 tmux pane 保留稳定的 profile 本地不透明能力；主/子会话的当前 workspace 会合并进 broker 授权。若长寿命进程仍持有旧 token，CLI 会从同一 profile 的 0600 授权状态中选择当前 cwd 匹配的最新授权并重试一次。这仍是 broker 内的续期，不是绕过沙箱直接上传。
+agent 在任务中产出文件时，调用 `arg-bridge sendfile <相对当前目录的路径> [--caption "..."]`。Bridge 校验工作区和文件大小，并发回同一聊天或话题。同一个机器人账号重连或重启，已经授权的终端仍可发送；换机器人账号后旧授权失效，不会把旧任务文件发给新账号。如果通道在提交后断开、没有拿到回执，先去原话题确认是否收到，再决定是否补发。说明文字发送失败不等于附件没送达。
+
+`arg-bridge status --profile codex` 和 `arg-bridge doctor --profile codex --json` 会单独显示附件通道状态。如果只坏了本地附件入口，升级后的机器人可用 `arg-bridge attachments repair --profile codex` 就地修复；不重启 bot、不打断终端任务、不上传测试文件，也不调用模型。仍在运行的旧进程需要在方便时重启一次才会载入新版。旧版运行期间，管理员也可在飞书使用独立的 `/sendfile <绝对路径>`，它不经过本地附件入口。
 
 ### 内置 Codex skill
 

@@ -1,10 +1,15 @@
-import { readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
+import { chmod, readFile, readdir, realpath, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Readable } from 'node:stream';
 import { gcMediaCache, MediaCache } from '../../../src/media/cache.js';
+import { stageWorkspaceFiles } from '../../../src/media/workspace.js';
+import { toPromptAttachment } from '../../../src/media/attachment.js';
+import { buildAgentPrompt } from '../../../src/agent/prompt.js';
+import { symlink } from 'node:fs/promises';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -45,11 +50,83 @@ describe('hash media attachment resolver', () => {
     expect(await readFile(attachment!.absPath, 'utf8')).toBe('image-bytes');
   });
 
-  it('hashes downloaded resources without reading the full file into memory', async () => {
-    const source = await readFile(new URL('../../../src/media/cache.ts', import.meta.url), 'utf8');
+  it('enforces a runtime stream byte limit and clears the partial download', async () => {
+    const root = await tempDir();
+    const stream = Readable.from((async function* () {
+      for (let index = 0; index < 10000; index++) yield Buffer.alloc(2048);
+    })());
+    const channel = { rawClient: { im: { v1: { messageResource: { get: async () => ({ headers: {}, getReadableStream: () => stream }) } } } } };
+    const cache = new MediaCache(channel as never, root);
+    expect(await cache.resolve([{ messageId: 'one', resource: { type: 'file', fileKey: 'oversize' } }], { maxFileBytes: 1024 })).toMatchObject([{ decision: 'rejected', rejectionReason: 'file-too-large' }]);
+    expect(stream.destroyed).toBe(true);
+    expect(await readdir(root)).toEqual([]);
+  });
 
-    expect(source).not.toContain('readFile(tmpPath)');
-    expect(source).toContain('createReadStream(path)');
+  it('preserves an 871 KiB file sent as application/octet-stream, and rejects one byte above the limit', async () => {
+    const root = await tempDir();
+    const bytes = Buffer.alloc(871 * 1024, 120);
+    bytes.write('%PDF-1.7\n');
+    const channel = fakeChannel(bytes, 'application/octet-stream');
+    const cache = new MediaCache(channel, root);
+    const resource = { type: 'file' as const, fileKey: 'pdf', fileName: '报告.pdf' };
+    const limit = bytes.length;
+    const [pdf] = await cache.resolve([{ messageId: 'one', resource }], { maxFileBytes: limit });
+    expect(pdf).toMatchObject({ decision: 'accepted', size: limit });
+    expect(pdf?.path).toMatch(/\.pdf$/u);
+    const [staged] = await stageWorkspaceFiles(await realpath(await tempDir()), [pdf!]);
+    expect(await readFile(staged!.path)).toEqual(bytes);
+    const [oversize] = await cache.resolve([{ messageId: 'two', resource }], { maxFileBytes: limit - 1 });
+    expect(oversize).toMatchObject({ decision: 'rejected', rejectionReason: 'file-too-large' });
+    expect(await readdir(root)).toEqual([`${pdf!.hash}.pdf`]);
+  });
+
+  it.skipIf(!process.getuid)('makes an older owner-created cache directory private on Unix', async () => {
+    const root = await tempDir();
+    await chmod(root, 0o755);
+    await new MediaCache(fakeChannel(Buffer.from('data')), root).resolve([{ messageId: 'one', resource: { type: 'file', fileKey: 'key' } }]);
+    expect((await stat(root)).mode & 0o777).toBe(0o700);
+  });
+
+  it('does not send extra download requests after the count limit even if a download failed', async () => {
+    const root = await tempDir();
+    const channel = fakeChannel(Buffer.from('data'), 'application/octet-stream');
+    vi.mocked(channel.rawClient.im.v1.messageResource.get).mockRejectedValueOnce(new Error('forbidden'));
+    const cache = new MediaCache(channel, root);
+    const requests = ['one', 'two', 'three'].map(fileKey => ({ messageId: 'origin', resource: { type: 'file' as const, fileKey } }));
+    expect(await cache.resolve(requests, { maxCount: 2 })).toMatchObject([
+      { decision: 'rejected', rejectionReason: 'download-failed' }, { decision: 'accepted' }, { decision: 'rejected', rejectionReason: 'too-many-attachments' },
+    ]);
+    expect(channel.rawClient.im.v1.messageResource.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps safe document extensions and quoted display names without writing to any user-supplied path', async () => {
+    const root = await tempDir();
+    const workspace = await realpath(await tempDir());
+    const bytes = Buffer.from('example');
+    const channel = fakeChannel(bytes, 'application/octet-stream');
+    const cache = new MediaCache(channel, root);
+    const resource = { type: 'file' as const, fileKey: 'secret', fileName: '../../用户\n表.xlsx' };
+    const entries = await cache.resolve([{ messageId: 'one', resource }, { messageId: 'one', resource }]);
+    const [file] = await stageWorkspaceFiles(workspace, entries);
+    expect(file!.absPath).toMatch(/\.arg-bridge-inbox[/\\]msg-[^/\\]+[/\\]1-[a-f0-9]{64}\.xlsx$/u);
+    if (process.getuid) expect((await stat(file!.path)).mode & 0o111).toBe(0);
+    const prompt = buildAgentPrompt({ userInput: 'inspect', attachments: [toPromptAttachment(file!)] });
+    expect(prompt).toContain('用户 表.xlsx');
+    expect(prompt).not.toContain('secret');
+    expect(prompt).not.toContain('../');
+    await gcMediaCache(-1, root);
+    expect(await readFile(file!.path)).toEqual(bytes);
+    expect(channel.rawClient.im.v1.messageResource.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not write through a workspace inbox symlink', async () => {
+    const workspace = await realpath(await tempDir());
+    const outside = await tempDir();
+    await symlink(outside, join(workspace, '.arg-bridge-inbox'), process.platform === 'win32' ? 'junction' : 'dir');
+    const cache = new MediaCache(fakeChannel(Buffer.from('data')), await tempDir());
+    const entries = await cache.resolve([{ messageId: 'one', resource: { type: 'file', fileKey: 'key' } }]);
+    await expect(stageWorkspaceFiles(workspace, entries)).rejects.toThrow();
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it('garbage-collects old cache files by TTL', async () => {
@@ -114,18 +191,9 @@ describe('hash media attachment resolver', () => {
   });
 });
 
-function fakeChannel(bytes: Buffer) {
-  return {
-    async downloadResourceToFile(
-      _messageId: string,
-      _fileKey: string,
-      _type: string,
-      destPath: string,
-    ) {
-      await writeFile(destPath, bytes);
-      return { contentType: 'image/png', bytesWritten: bytes.length };
-    },
-  } as never;
+function fakeChannel(bytes: Buffer, mime = 'image/png') {
+  const get = vi.fn(async () => ({ headers: { 'content-type': mime }, getReadableStream: () => Readable.from([bytes]) }));
+  return { rawClient: { im: { v1: { messageResource: { get } } } } } as unknown as import('@larksuite/channel').LarkChannel;
 }
 
 async function tempDir(): Promise<string> {

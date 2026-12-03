@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.25.0
+
+- Keep one local attachment listener per bot profile across Feishu reconnects. Restore a removed socket entry without restarting Feishu or ending terminal tasks.
+- Add `arg-bridge attachments status|repair` and separate attachment health in `status` and `doctor`. These checks do not send files or call a model.
+- Keep an in-flight upload on its original chat/topic and bot account. Preserve scoped grants for the same account; invalidate them on an account change. Do not replay requests with unconfirmed outcomes.
+- Save ordinary incoming Feishu/Lark files into the current workspace with bounded downloads and readable errors. Keep image input and support explicitly replying to a file in the same chat/topic.
+
 ## 1.24.6
 
 - Keep a connected Codex terminal alive on bot restart. A thread waiting for input is not a disconnected terminal; a disconnected server can still have a running turn.

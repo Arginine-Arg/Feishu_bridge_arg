@@ -1,4 +1,5 @@
 import type {
+  CommentEvent,
   LarkChannel,
   LarkChannelOptions,
   NormalizedMessage,
@@ -74,7 +75,10 @@ import {
 import { resolveAppSecret } from '../config/secret-resolver';
 import { log, reportMetric, withTrace } from '../core/logger';
 import { MediaCache, type LocalAttachment } from '../media/cache';
+import { stageWorkspaceFiles } from '../media/workspace';
 import {
+  attachmentReason,
+  stripAttachmentRefs,
   toPolicyAttachment,
   toPromptAttachment,
 } from '../media/attachment';
@@ -99,8 +103,10 @@ import { fetchQuotedContext, fetchTopicContext, type QuotedContext } from './quo
 import { lookupMessageThreadId } from './thread-id';
 import { addWorkingReaction, removeReaction } from './reaction';
 import { fetchKnownChats } from './lark-info';
-import { ArtifactBroker } from './artifact-broker';
+import type { ArtifactBroker } from './artifact-broker';
+import { ArtifactLifecycle } from './artifact-lifecycle';
 import { InboundMessageLedger } from './inbound-message-ledger';
+import { ChannelStartupInbox, commentEventKey, inboundEventKey } from './channel-startup-inbox';
 import { RunEventGate, SerializedDelivery } from './run-delivery';
 import { acknowledgedStream } from './acknowledged-stream';
 import { deliverTerminalReply } from './terminal-reply-delivery';
@@ -241,6 +247,8 @@ function expandHomeDirectory(path: string): string {
 
 export interface BridgeChannel {
   channel: LarkChannel;
+  artifacts: ArtifactLifecycle;
+  inboundMessages: InboundMessageLedger;
   disconnect(): Promise<void>;
 }
 
@@ -252,6 +260,8 @@ export interface StartChannelDeps {
   sessionCatalog?: SessionCatalog;
   workspaces: WorkspaceStore;
   controls: Controls;
+  artifacts?: ArtifactLifecycle;
+  inboundMessages?: InboundMessageLedger;
   appPaths?: Pick<AppPaths, 'secretsFile' | 'keystoreSaltFile' | 'mediaDir'>;
 }
 
@@ -276,12 +286,12 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     ? new CallbackNonceStore(join(dirname(deps.appPaths.mediaDir), 'callback-nonces.json'))
     : undefined;
   await callbackNonceStore?.load();
-  const inboundMessages = new InboundMessageLedger(
+  const inboundMessages = deps.inboundMessages ?? new InboundMessageLedger(
     deps.appPaths?.mediaDir
       ? join(dirname(deps.appPaths.mediaDir), 'inbound-message-ledger.json')
       : undefined,
   );
-  await inboundMessages.load();
+  if (!deps.inboundMessages) await inboundMessages.load();
   const callbackAuth = callbackNonceStore
     ? new CallbackAuth({
         keys: [{ version: 1, secret: appSecret }],
@@ -384,28 +394,18 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const artifactStateDir = deps.appPaths?.mediaDir
     ? dirname(deps.appPaths.mediaDir)
     : undefined;
-  const artifactBroker = new ArtifactBroker(
+  const artifacts = deps.artifacts ?? new ArtifactLifecycle(
     join(artifactStateDir ?? join(process.cwd(), '.arg-bridge-media'), 'artifact-broker.sock'),
-    channel,
-    allowLocalFileRoot,
     artifactStateDir ? join(artifactStateDir, 'artifact-grants.json') : undefined,
-    artifactStateDir && controls.profileConfig.agentKind === 'codex'
+  );
+  const artifactSources = artifactStateDir && controls.profileConfig.agentKind === 'codex'
       ? createArtifactRelaySourceResolver(artifactStateDir,
           controls.profileConfig.codex?.codexHome ??
           (controls.profileConfig.codex?.inheritCodexHome === false ? join(artifactStateDir, 'codex-home') : undefined))
-      : undefined,
-  );
-  await artifactBroker.start();
-  if (agent.tmux?.restoreArtifactDelivery) {
-    const restored = await Promise.all(
-      artifactBroker.persistentDeliveries().map(async (grant) => ({
-        scope: grant.scope,
-        restored: await agent.tmux!.restoreArtifactDelivery!(grant.scope, grant).catch(() => false),
-      })),
-    );
-    const count = restored.filter((item) => item.restored).length;
-    if (count > 0) log.info('artifact', 'managed-tmux-capabilities-restored', { count });
-  }
+      : undefined;
+  let artifactBroker: ArtifactBroker;
+  const startupInbox = new ChannelStartupInbox();
+  const artifactAccount = `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`;
 
   // Pending → run handoff: while a run is active on a chat, block its pending
   // queue so messages keep accumulating without flushing. When the run ends,
@@ -490,6 +490,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
             liveInteractionByScope,
             sideConversationByScope,
             artifactBroker,
+            artifactAccount,
             pending,
             scope,
             mode,
@@ -509,35 +510,45 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // Counter for stdout reconnect escalation; reset on `reconnected`.
   let consecutiveReconnects = 0;
 
+  const receiveMessage = async (msg: NormalizedMessage) => {
+    await withTrace({ chatId: msg.chatId, msgId: msg.messageId }, () =>
+      intakeMessage({
+        channel,
+        agent,
+        sessions,
+        sessionCatalog,
+        workspaces,
+        activeRuns,
+        pending,
+        msg,
+        controls,
+        chatModeCache,
+        logThreadModeOverride,
+        executor,
+        pool,
+        liveInteractionByScope,
+        sideConversationByScope,
+        allowLocalFileRoot,
+        inboundMessages,
+        inboundAccount: artifactAccount,
+        callbackAuth,
+      }),
+    ).catch((err) => log.fail('intake', err));
+  };
+  const receiveComment = async (evt: CommentEvent, key: string | undefined) => {
+    await withTrace({ chatId: 'comment' }, async () => {
+      if (key && !(await inboundMessages.claim(key))) return;
+      await handleCommentMention({ channel, evt, agent, sessions, sessionCatalog, workspaces, activeRuns, executor, controls });
+    }).catch((err) => log.fail('comment', err));
+  };
+
   channel.on({
-    message: async (msg) => {
-      await withTrace({ chatId: msg.chatId, msgId: msg.messageId }, () =>
-        intakeMessage({
-          channel,
-          agent,
-          sessions,
-          sessionCatalog,
-          workspaces,
-          activeRuns,
-          pending,
-          msg,
-          controls,
-          chatModeCache,
-          logThreadModeOverride,
-          executor,
-          pool,
-          liveInteractionByScope,
-          sideConversationByScope,
-          allowLocalFileRoot,
-          inboundMessages,
-          callbackAuth,
-        }),
-      ).catch((err) => log.fail('intake', err));
-    },
+    message: msg => startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : undefined, msg, () => receiveMessage(msg)),
     reject: (evt) => {
       log.info('intake', 'reject', { chatId: evt.chatId, reason: evt.reason });
     },
     cardAction: async (evt) => {
+      if (!startupInbox.ready) return { toast: { type: 'info', content: '连接正在切换，请稍后重试。' } };
       return withTrace({ chatId: evt.chatId, msgId: evt.messageId }, async () => {
         return handleCardAction({
           channel,
@@ -582,20 +593,9 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         };
       });
     },
-    comment: async (evt) => {
-      await withTrace({ chatId: 'comment' }, async () => {
-        await handleCommentMention({
-          channel,
-          evt,
-          agent,
-          sessions,
-          sessionCatalog,
-          workspaces,
-          activeRuns,
-          executor,
-          controls,
-        }).catch((err) => log.fail('comment', err));
-      }).catch((err) => log.fail('comment', err));
+    comment: (evt) => {
+      const key = commentEventKey(artifactAccount, evt);
+      return startupInbox.receive(key, evt, () => receiveComment(evt, key));
     },
     reconnecting: () => {
       consecutiveReconnects++;
@@ -632,17 +632,38 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     },
   });
 
-  await channel.connect();
-  const stopTerminalRelay = agent.tmux?.relayTerminalReplies?.(async reply => {
-    if (sessions.getOutputMode(reply.scope) === 'off') return 'muted';
-    await deliverTerminalReply(channel, reply);
-  }, `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`);
+  let artifactLease: Awaited<ReturnType<ArtifactLifecycle['acquire']>> | undefined;
+  let stopTerminalRelay: (() => Promise<void>) | undefined;
   const ownerRefresh = createOwnerRefreshController({
     controls,
     source: channel,
     appId: cfg.accounts.app.id,
   });
-  await ownerRefresh.start();
+  try {
+    await channel.connect();
+    artifactLease = await artifacts.acquire(channel, allowLocalFileRoot, artifactSources, artifactAccount);
+    artifactBroker = artifactLease.broker;
+    await ownerRefresh.start();
+    stopTerminalRelay = agent.tmux?.relayTerminalReplies?.(async reply => {
+      if (sessions.getOutputMode(reply.scope) === 'off') return 'muted';
+      await deliverTerminalReply(channel, reply);
+    }, artifactAccount);
+    await artifactLease.commit();
+    if (agent.tmux?.restoreArtifactDelivery) {
+      const restored = await Promise.all(artifactBroker.persistentDeliveries().map(async grant => ({
+        scope: grant.scope,
+        restored: await agent.tmux!.restoreArtifactDelivery!(grant.scope, grant).catch(() => false),
+      })));
+      const count = restored.filter(item => item.restored).length;
+      if (count) log.info('artifact', 'managed-tmux-capabilities-restored', { count });
+    }
+  } catch (error) {
+    startupInbox.close();
+    ownerRefresh.stop();
+    pending.cancelAll();
+    await Promise.allSettled([channel.disconnect(), stopTerminalRelay?.(), artifactLease?.release(), agent.shutdown?.()]);
+    throw error;
+  }
   const knownChatsRefresh = startKnownChatsRefreshTimer(channel, controls);
 
   const identity = channel.botIdentity;
@@ -676,10 +697,14 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     domain: probeDomain,
     forceReconnect: () => controls.restart(),
   });
+  startupInbox.open();
 
   return {
     channel,
+    artifacts,
+    inboundMessages,
     disconnect: async () => {
+      startupInbox.close();
       activeRuns.pauseNewRuns('bridge-disconnect');
       const terminalRelayStopped = stopTerminalRelay?.();
       ownerRefresh.stop();
@@ -690,7 +715,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         channel.disconnect(),
         activeRuns.detachAll(),
         agent.shutdown?.(),
-        artifactBroker.close(),
+        artifactLease?.release(),
         sessions.flush(),
         sessionCatalog?.flush(),
         callbackNonceStore?.flush(),
@@ -767,6 +792,7 @@ interface IntakeDeps {
   sideConversationByScope: Map<string, SideConversationState>;
   allowLocalFileRoot: (root: string) => Promise<boolean>;
   inboundMessages: InboundMessageLedger;
+  inboundAccount: string;
 }
 
 type LogThreadModeOverride = (input: {
@@ -795,6 +821,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     sideConversationByScope,
     allowLocalFileRoot,
     inboundMessages,
+    inboundAccount,
   } = deps;
   // A leading `@bot` token (unmatched mention or plain-text mention) must not
   // hide a slash command; every downstream classifier sees the cleaned text.
@@ -805,7 +832,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   // persistence flush before handling the command.
   const earlyRoute = rewriteAgentCommandMessage(msg, controls.profileConfig.agentKind);
   const isImmediateStop = /^\/stop(?:\s|$)/iu.test(earlyRoute.msg.content.trim());
-  if (!(await inboundMessages.claim(msg.messageId, { waitForPersist: !isImmediateStop }))) {
+  const receiptKey = msg.messageId ? inboundEventKey(inboundAccount, 'message', msg.messageId) : '';
+  if (!(await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId }))) {
     log.info('intake', 'duplicate-message-suppressed', { msgId: msg.messageId, chatId: msg.chatId });
     return;
   }
@@ -991,7 +1019,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
   const structuredQuestion = agent.structuredQuestion?.(scope);
-  if (structuredQuestion && !route.forceNative && !route.msg.content.trimStart().startsWith('/')) {
+  if (structuredQuestion && !emsg.resources.length && !route.forceNative && !route.msg.content.trimStart().startsWith('/')) {
     route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
     route.forceNative = true;
     route.nativeMode = 'control';
@@ -1093,7 +1121,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
         workspaces,
         controls,
       );
-  const pickerFollowup = pickerActive
+  const pickerFollowup = pickerActive && !emsg.resources.length
     ? normalizeLivePickerFollowup(route.msg.content)
     : undefined;
   const sideCommandRequested = route.nativeMode === 'side';
@@ -1268,7 +1296,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
             ? 'command'
             : (route.nativeMode ?? routedInputMode ?? 'command'),
       )
-    : nativeInputActive &&
+    : nativeInputActive && !emsg.resources.length &&
         isNativeAgentInputText(routedMsg.content, pickerActive)
       ? markNativeAgentCommand(
           routedMsg,
@@ -1283,6 +1311,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   // They must run before ordinary work so a long task cannot strand a model,
   // status, or side-conversation command in the conversational queue.
   const nativeInputMode = liveInputModeForMessage(agentMsg);
+  if (nativeInputMode && nativeInputMode !== 'side' && agentMsg.resources.length) {
+    await channel.send(msg.chatId, { markdown: '⚠️ 此控制指令不接收附件。请将指令和附件分开发送。' }, { replyTo: msg.messageId, ...(threadId ? { replyInThread: true } : {}) });
+    return;
+  }
   if (agent.structuredControl && activeRuns.hasAny(scope) && (nativeInputMode === 'command' || nativeInputMode === 'control')) {
     const sendOpts = { replyTo: msg.messageId, ...(threadId ? { replyInThread: true } : {}) };
     try {
@@ -2117,6 +2149,7 @@ interface RunBatchDeps {
   liveInteractionByScope: Map<string, LiveInteractionState>;
   sideConversationByScope: Map<string, SideConversationState>;
   artifactBroker: ArtifactBroker;
+  artifactAccount: string;
   pending: PendingQueue;
   scope: string;
   mode: ChatMode;
@@ -2143,6 +2176,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     liveInteractionByScope,
     sideConversationByScope,
     artifactBroker,
+    artifactAccount,
     pending,
     scope,
     mode,
@@ -2193,25 +2227,11 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
 
   const chatId = firstMsg.chatId;
   const threadId = firstMsg.threadId;
-
-  const resourceItems = batch.flatMap((m) =>
-    m.resources.map((r) => ({ messageId: m.messageId, resource: r })),
-  );
-  const attachments = await media.resolve(resourceItems, controls.profileConfig.attachments);
-  if (stopRequested('media')) return;
-  if (attachments.length > 0) {
-    log.info('media', 'resolved', { count: attachments.length });
-    for (const attachment of attachments) {
-      log.info('attachment', 'decision', {
-        decision: attachment.decision,
-        kind: attachment.kind,
-        hash: attachment.hash,
-        size: attachment.size,
-        sourceMessageId: attachment.sourceMessageId,
-        reason: attachment.rejectionReason,
-      });
-    }
-  }
+  const sendOpts = { replyTo: lastMsg.messageId, ...(mode === 'topic' && threadId ? { replyInThread: true } : {}) };
+  const checkAccess = (message: NormalizedMessage) => message.chatType === 'p2p'
+    ? canUseDm(controls.profileConfig, controls, message.senderId)
+    : canUseGroup(controls.profileConfig, controls, message.chatId, message.senderId);
+  if (batch.some(message => message.chatId !== chatId || message.threadId !== threadId || !checkAccess(message).ok)) return;
 
   // Collect any reply-quote targets in the batch. Dedup so the same target
   // quoted by multiple messages in one batch only fetches once. Filter out
@@ -2226,7 +2246,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   ];
   const quotes: QuotedContext[] = [];
   for (const targetId of quoteTargets) {
-    const q = await fetchQuotedContext(channel, targetId);
+    const q = await fetchQuotedContext(channel, targetId, { chatId, threadId });
     if (q) {
       quotes.push(q);
       log.info('quote', 'fetched', {
@@ -2236,6 +2256,35 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       });
     }
     if (stopRequested('quote')) return;
+  }
+
+  const resources = [...batch, ...quotes].flatMap(message => (message.resources ?? []).map(resource => ({
+    messageId: message.messageId, resource, forwarded: message.rawContentType === 'merge_forward',
+  })));
+  const nativeCommand = nativeAgentCommandForBatch(batch);
+  const nativeInputMode = nativeCommand ? liveInputModeForBatch(batch, nativeCommand) : undefined;
+  let attachments: LocalAttachment[] = [];
+  let attachmentWorkspace: string | undefined;
+  if (resources.length) {
+    if (nativeInputMode && nativeInputMode !== 'side') {
+      await channel.send(chatId, { markdown: '⚠️ 此控制指令不接收附件。请将指令和附件分开发送。' }, sendOpts);
+      return;
+    }
+    const workspace = await resolveWorkingDirectory(workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default ?? '');
+    if (!workspace.ok) { await channel.send(chatId, { markdown: workspace.userVisible }, sendOpts); return; }
+    attachmentWorkspace = workspace.cwdRealpath;
+    try { attachments = await media.resolve(resources, controls.profileConfig.attachments); }
+    catch { await channel.send(chatId, { markdown: '⚠️ 无法准备附件。请检查 Bridge 的附件缓存目录、磁盘空间和权限。未启动任务。' }, sendOpts); return; }
+    if (stopRequested('media')) return;
+    const failures = attachments.filter(file => file.decision !== 'accepted');
+    if (failures.length) {
+      const reasons = [...new Set(failures.map(file => attachmentReason(file.rejectionReason)))];
+      await channel.send(chatId, { markdown: `⚠️ ${failures.length} 个附件未交给 agent：${reasons.join('；')}。` }, sendOpts);
+      if (failures.length === attachments.length) return;
+    }
+    try { attachments = await stageWorkspaceFiles(attachmentWorkspace, attachments); }
+    catch { await channel.send(chatId, { markdown: '⚠️ 无法把附件保存到当前工作目录。请检查磁盘空间和 `.arg-bridge-inbox` 的写入权限。未启动任务。' }, sendOpts); return; }
+    for (const attachment of attachments) log.info('attachment', 'decision', { decision: attachment.decision, kind: attachment.kind, size: attachment.size, sourceMessageId: attachment.sourceMessageId, reason: attachment.rejectionReason });
   }
 
   // Topic upstream context. When the bot is pulled into a topic for the FIRST
@@ -2266,12 +2315,8 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     controls.profileConfig.preferences.model,
   );
 
-  const nativeCommand = nativeAgentCommandForBatch(batch);
   const forceLiveSession = batch.some(isForceLiveAgentCommandMessage);
   const useLiveSession = forceLiveSession || getAgentSessionMode(controls.cfg) === 'live';
-  const nativeInputMode = nativeCommand
-    ? liveInputModeForBatch(batch, nativeCommand)
-    : undefined;
   const sideInputMode = nativeInputMode === 'side' || nativeInputMode === 'side-exit';
   const sideStateBeforeRun = sideConversationState(sideConversationByScope, scope);
   const sideConversationConfirmed =
@@ -2305,7 +2350,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   );
   const bridgeRoute = useLiveSession
     ? await bridgeAgent.route({
-        userInput: nativeCommand ?? structuredPrompt,
+        userInput: nativeCommand && nativeInputMode === 'side' && attachments.length ? structuredPrompt : nativeCommand ?? structuredPrompt,
         ...(nativeCommand && nativeInputMode ? { inputMode: nativeInputMode } : {}),
       })
     : undefined;
@@ -2326,10 +2371,6 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   // For topic groups: thread the reply so it lands in the same topic as the
   // user's message. Otherwise the SDK posts at top level and the user's
   // topic discussion breaks visually.
-  const sendOpts = {
-    replyTo: lastMsg.messageId,
-    ...(mode === 'topic' && threadId ? { replyInThread: true } : {}),
-  };
   log.info('flush', 'reply-target', {
     scope,
     mode,
@@ -2339,21 +2380,19 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     replyInThread: sendOpts.replyInThread === true,
   });
 
-  const accessDecision =
-    firstMsg.chatType === 'p2p'
-      ? canUseDm(controls.profileConfig, controls, firstMsg.senderId)
-      : canUseGroup(controls.profileConfig, controls, firstMsg.chatId, firstMsg.senderId);
+  const accessDecision = checkAccess(firstMsg);
   const scopeContext: ScopeContext = {
     source: 'im',
     chatId,
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
-    const capability = profileCapability(controls.profileConfig);
+  const capability = profileCapability(controls.profileConfig);
   // Allocate a token before spawning so it can be injected into the agent
   // process. It is activated with the verified workspace root immediately
   // after run-policy resolution succeeds.
   const artifactGrant = artifactBroker.issue({
+    account: artifactAccount,
     scope,
     chatId,
     replyTo: lastMsg.messageId,
@@ -2367,6 +2406,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     stopGeneration,
     scope: scopeContext,
     prompt,
+    expectedWorkspace: attachmentWorkspace,
     sessionMode: useLiveSession ? 'live' : 'turn',
     stopGenerationTarget,
     liveInputMode,
@@ -5009,23 +5049,6 @@ function replyQuoteTargetForMessage(
     return undefined;
   }
   return replyTo;
-}
-
-function stripAttachmentRefs(text: string, fileKeys: string[]): string {
-  if (!text || fileKeys.length === 0) return text;
-  let out = text;
-  for (const key of fileKeys) {
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`!?\\[[^\\]]*\\]\\(${escaped}\\)`, 'g'), '');
-    out = out.replace(
-      new RegExp(
-        `<\\s*(?:file|image|img|audio|video|media|folder)\\b[^>]*\\bkey\\s*=\\s*["']${escaped}["'][^>]*>`,
-        'gi',
-      ),
-      '',
-    );
-  }
-  return out.replace(/\n{3,}/g, '\n\n');
 }
 
 function toPromptQuote(q: QuotedContext): BridgePromptQuotedMessage {

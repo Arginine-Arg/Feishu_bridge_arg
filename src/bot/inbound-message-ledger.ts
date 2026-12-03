@@ -52,11 +52,11 @@ export class InboundMessageLedger {
    * queued in the background so a slow/networked state directory cannot make
    * /stop appear unresponsive.
    */
-  async claim(messageId: string, options: { waitForPersist?: boolean } = {}): Promise<boolean> {
+  async claim(messageId: string, options: { waitForPersist?: boolean; legacyMessageId?: string } = {}): Promise<boolean> {
     if (!messageId) return true;
     const now = this.now();
     this.prune(now);
-    if (this.entries.has(messageId)) return false;
+    if (this.entries.has(messageId) || (options.legacyMessageId && this.entries.has(options.legacyMessageId))) return false;
     this.entries.set(messageId, now);
     this.prune(now);
     this.schedulePersist();

@@ -197,7 +197,9 @@ describe('arg-bridge settings and doctor', () => {
     expect(report.mixagents.modelTools.brokerWired).toBe(false);
     expect(report.checks).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'mixagents-mcp', status: 'fail' }),
+      expect.objectContaining({ id: 'artifact-broker', status: 'warn' }),
     ]));
+    expect(report.artifactBroker.state).toBe('missing');
     expect(JSON.stringify(report)).not.toContain('sk-super-secret-value');
   });
 

@@ -506,12 +506,12 @@ function normalizeProviderPriority(value) {
   if (value === void 0) return [];
   if (!Array.isArray(value) || value.length > 16) throw new Error("subagents.providerPriority must contain at most 16 providers");
   const seen = /* @__PURE__ */ new Set();
-  return value.map((entry) => {
-    if (!isRecord(entry) || !ccSwitchProviderId(entry.providerId) || seen.has(String(entry.providerId))) throw new Error("Invalid/duplicate priority provider");
-    const models = stringArray(entry.models);
+  return value.map((entry2) => {
+    if (!isRecord(entry2) || !ccSwitchProviderId(entry2.providerId) || seen.has(String(entry2.providerId))) throw new Error("Invalid/duplicate priority provider");
+    const models = stringArray(entry2.models);
     if (models.length < 1 || models.length > 2 || models.some((model) => !validSubagentModel(model)) || new Set(models).size !== models.length) throw new Error("Each priority provider requires one or two distinct model IDs");
-    seen.add(String(entry.providerId));
-    return { providerId: String(entry.providerId), models };
+    seen.add(String(entry2.providerId));
+    return { providerId: String(entry2.providerId), models };
   });
 }
 function normalizeSideReasoningEffort(value, fallback = DEFAULT_SUBAGENT_CONFIG.sideReasoningEffort) {
@@ -1153,9 +1153,9 @@ function getStream() {
     return null;
   }
 }
-function sanitizeLogEntry(entry, options = EXTERNAL_SANITIZE) {
+function sanitizeLogEntry(entry2, options = EXTERNAL_SANITIZE) {
   const out = {};
-  for (const [key, value] of Object.entries(entry)) {
+  for (const [key, value] of Object.entries(entry2)) {
     out[key] = sanitizeLogValue(key, value, options);
   }
   return out;
@@ -1196,7 +1196,7 @@ function redactId(value) {
 }
 function emit(level, phase, event, fields = {}) {
   const ctx = als.getStore() ?? {};
-  const entry = sanitizeLogEntry({
+  const entry2 = sanitizeLogEntry({
     ts: formatLocalTimestamp(loggerOptions.now()),
     level,
     phase,
@@ -1205,17 +1205,17 @@ function emit(level, phase, event, fields = {}) {
   }, LOCAL_LOG_SANITIZE);
   for (const [k, v] of Object.entries(fields)) {
     if (RESERVED_KEYS.has(k)) {
-      entry[`_${k}`] = sanitizeLogValue(`_${k}`, v, LOCAL_LOG_SANITIZE);
+      entry2[`_${k}`] = sanitizeLogValue(`_${k}`, v, LOCAL_LOG_SANITIZE);
     } else {
-      entry[k] = sanitizeLogValue(k, v, LOCAL_LOG_SANITIZE);
+      entry2[k] = sanitizeLogValue(k, v, LOCAL_LOG_SANITIZE);
     }
   }
-  const externalEntry = sanitizeLogEntry(entry, EXTERNAL_SANITIZE);
+  const externalEntry = sanitizeLogEntry(entry2, EXTERNAL_SANITIZE);
   const telemetrySafe = telemetryPayloadFromEntry(externalEntry);
   const s = getStream();
   if (s) {
     try {
-      s.write(`${JSON.stringify(entry)}
+      s.write(`${JSON.stringify(entry2)}
 `);
     } catch {
     }
@@ -1227,7 +1227,7 @@ function emit(level, phase, event, fields = {}) {
       event,
       fields: telemetrySafe.fields,
       ctx: telemetrySafe.ctx,
-      ts: String(entry.ts)
+      ts: String(entry2.ts)
     });
   } catch {
   }
@@ -1247,13 +1247,13 @@ function emit(level, phase, event, fields = {}) {
   const fn = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
   fn(formatStdout(level, phase, event, telemetrySafe.ctx, telemetrySafe.fields));
 }
-function telemetryPayloadFromEntry(entry) {
+function telemetryPayloadFromEntry(entry2) {
   const ctx = {};
-  if (typeof entry.traceId === "string") ctx.traceId = entry.traceId;
-  if (typeof entry.chatId === "string") ctx.chatId = entry.chatId;
-  if (typeof entry.msgId === "string") ctx.msgId = entry.msgId;
+  if (typeof entry2.traceId === "string") ctx.traceId = entry2.traceId;
+  if (typeof entry2.chatId === "string") ctx.chatId = entry2.chatId;
+  if (typeof entry2.msgId === "string") ctx.msgId = entry2.msgId;
   const fields = {};
-  for (const [key, value] of Object.entries(entry)) {
+  for (const [key, value] of Object.entries(entry2)) {
     if (TELEMETRY_ENVELOPE_KEYS.has(key) || value === void 0) continue;
     fields[key] = value;
   }
@@ -1639,8 +1639,8 @@ async function processStart(pid) {
     return void 0;
   }
 }
-async function isLive(entry) {
-  return processAlive(entry.pid) && (!entry.processStart || entry.processStart === await processStart(entry.pid));
+async function isLive(entry2) {
+  return processAlive(entry2.pid) && (!entry2.processStart || entry2.processStart === await processStart(entry2.pid));
 }
 async function threadDirectory(codexHome, threadId) {
   const home = await realpath4(codexHome);
@@ -1747,8 +1747,8 @@ async function registerThreadHandoffClient(input) {
       });
     });
     server.unref();
-    const entry = { pid: process.pid, processStart: await processStart(process.pid), profile: input.profile, endpoint: await canonicalEndpoint(input.endpoint), socket, token };
-    await writeFileAtomic(record, JSON.stringify(entry), { mode: 384 });
+    const entry2 = { pid: process.pid, processStart: await processStart(process.pid), profile: input.profile, endpoint: await canonicalEndpoint(input.endpoint), socket, token };
+    await writeFileAtomic(record, JSON.stringify(entry2), { mode: 384 });
   } catch (error) {
     server.close();
     await rm11(directory, { recursive: true, force: true });
@@ -1801,13 +1801,13 @@ async function releaseThreadHandoffClients(codexHome, threadId, endpoint) {
   for (const name of await readdir4(directory)) {
     if (name === "native.json" || !name.endsWith(".json")) continue;
     const file = join16(directory, name);
-    const entry = await readOptional2(file);
-    if (!entry) continue;
-    if (!await isLive(entry)) {
+    const entry2 = await readOptional2(file);
+    if (!entry2) continue;
+    if (!await isLive(entry2)) {
       await rm11(file, { force: true });
       continue;
     }
-    if (await canonicalEndpoint(entry.endpoint) === target) clients.push(entry);
+    if (await canonicalEndpoint(entry2.endpoint) === target) clients.push(entry2);
   }
   for (const action of ["inspect", "release"]) {
     for (const client of clients) {
@@ -2183,8 +2183,8 @@ function findSocketHolders(directory, endpointPath) {
     }
     try {
       for (const fd of readdirSync(`/proc/${pid}/fd`)) {
-        const link = readlinkSync(`/proc/${pid}/fd/${fd}`);
-        const match = /^socket:\[(\d+)\]$/u.exec(link);
+        const link2 = readlinkSync(`/proc/${pid}/fd/${fd}`);
+        const match = /^socket:\[(\d+)\]$/u.exec(link2);
         if (match && inodes.has(match[1])) {
           pids.push(pid);
           break;
@@ -2292,7 +2292,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.24.6",
+  version: "1.25.0",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -2966,8 +2966,8 @@ async function withProfileAndAppLocks(paths2, appId, agentKind, fn) {
     );
     return await fn([...acquired]);
   } finally {
-    for (const lock4 of acquired.reverse()) {
-      await lock4.release().catch(() => {
+    for (const lock5 of acquired.reverse()) {
+      await lock5.release().catch(() => {
       });
     }
   }
@@ -3103,7 +3103,7 @@ function generateShortId() {
 }
 async function register(args) {
   const registryFile2 = args.registryFile ?? paths.processesFile;
-  const entry = {
+  const entry2 = {
     id: generateShortId(),
     pid: process.pid,
     appId: args.appId,
@@ -3116,9 +3116,9 @@ async function register(args) {
   };
   await withRegistryFileLock(registryFile2, async () => {
     const { entries: live } = await readForWriteState(registryFile2);
-    await writeAtomic([...live, entry], registryFile2);
+    await writeAtomic([...live, entry2], registryFile2);
   });
-  return entry;
+  return entry2;
 }
 async function updateEntry(id, patch, registryFile2 = paths.processesFile) {
   await withRegistryFileLock(registryFile2, async () => {
@@ -3156,12 +3156,12 @@ function sameAppOthers(appId, excludePid = process.pid, registryFile2 = paths.pr
 async function sameAppLiveOthers(appId, excludePid = process.pid, registryFile2 = paths.processesFile) {
   const candidates = sameAppOthers(appId, excludePid, registryFile2);
   const checks = await Promise.all(
-    candidates.map(async (entry) => ({
-      entry,
-      stale: await isEntryStale(entry, registryFile2)
+    candidates.map(async (entry2) => ({
+      entry: entry2,
+      stale: await isEntryStale(entry2, registryFile2)
     }))
   );
-  return checks.filter(({ stale }) => !stale).map(({ entry }) => entry);
+  return checks.filter(({ stale }) => !stale).map(({ entry: entry2 }) => entry2);
 }
 function resolveTarget(target) {
   const live = readAndPrune();
@@ -3230,35 +3230,35 @@ function ensureRegistryFileSync(registryFile2) {
 async function readForWriteState(registryFile2) {
   const raw = readRaw(registryFile2);
   const checks = await Promise.all(
-    raw.entries.map(async (entry) => ({
-      entry,
-      stale: await isEntryStale(entry, registryFile2)
+    raw.entries.map(async (entry2) => ({
+      entry: entry2,
+      stale: await isEntryStale(entry2, registryFile2)
     }))
   );
-  const entries = checks.filter(({ stale }) => !stale).map(({ entry }) => entry);
+  const entries = checks.filter(({ stale }) => !stale).map(({ entry: entry2 }) => entry2);
   return { entries, pruned: entries.length !== raw.entries.length };
 }
-async function isEntryStale(entry, registryFile2) {
+async function isEntryStale(entry2, registryFile2) {
   const rootDir = rootDirFromRegistryFile(registryFile2);
-  const appPaths2 = resolveAppPaths({ rootDir, profile: entry.profileName });
+  const appPaths2 = resolveAppPaths({ rootDir, profile: entry2.profileName });
   const [profileLock, appLock] = await Promise.all([
     checkRuntimeLock(appPaths2.profileLockFile),
-    checkRuntimeLock(appPaths2.appLockFile(entry.appId))
+    checkRuntimeLock(appPaths2.appLockFile(entry2.appId))
   ]);
-  return !lockMatchesEntry(profileLock, entry, "profile") || !lockMatchesEntry(appLock, entry, "app");
+  return !lockMatchesEntry(profileLock, entry2, "profile") || !lockMatchesEntry(appLock, entry2, "app");
 }
-function lockMatchesEntry(lock4, entry, kind) {
-  if (lock4.uncertain) {
+function lockMatchesEntry(lock5, entry2, kind) {
+  if (lock5.uncertain) {
     throw new Error(
-      `runtime lock state unknown for ${kind} ${entry.profileName}/${entry.appId}: ${lock4.error ?? "unknown"}`
+      `runtime lock state unknown for ${kind} ${entry2.profileName}/${entry2.appId}: ${lock5.error ?? "unknown"}`
     );
   }
-  if (!lock4.locked || !lock4.meta) return false;
-  if (lock4.meta.kind !== kind) return false;
-  if (lock4.meta.profile !== entry.profileName) return false;
-  if (lock4.meta.agentKind !== entry.agentKind) return false;
-  if (lock4.meta.pid !== entry.pid) return false;
-  if (kind === "app" && lock4.meta.appId !== entry.appId) return false;
+  if (!lock5.locked || !lock5.meta) return false;
+  if (lock5.meta.kind !== kind) return false;
+  if (lock5.meta.profile !== entry2.profileName) return false;
+  if (lock5.meta.agentKind !== entry2.agentKind) return false;
+  if (lock5.meta.pid !== entry2.pid) return false;
+  if (kind === "app" && lock5.meta.appId !== entry2.appId) return false;
   return true;
 }
 function rootDirFromRegistryFile(registryFile2) {
@@ -3333,44 +3333,44 @@ async function runKillCli(target) {
     console.error("\u7528\u6CD5: arg-bridge kill <bot id \u6216\u5E8F\u53F7>");
     process.exit(1);
   }
-  const entry = resolveTarget(target);
-  if (!entry) {
+  const entry2 = resolveTarget(target);
+  if (!entry2) {
     console.error(`\u2717 \u6CA1\u627E\u5230\u5339\u914D\u7684 bot:${target}`);
     console.error("  \u7528 `arg-bridge ps` \u770B\u53EF\u9009\u76EE\u6807\u3002");
     process.exit(1);
   }
-  console.log(`\u6B63\u5728\u5173\u95ED bot ${entry.id}\u2026`);
+  console.log(`\u6B63\u5728\u5173\u95ED bot ${entry2.id}\u2026`);
   let result;
   try {
-    result = await stopProcessEntry(entry);
+    result = await stopProcessEntry(entry2);
   } catch (err) {
     console.error(`\u2717 \u5173\u95ED\u5931\u8D25:${err.message}`);
     process.exit(1);
   }
   if (result === "killed") {
-    console.log(`\u2713 \u5DF2\u5F3A\u5236\u5173\u95ED bot ${entry.id}\u3002`);
+    console.log(`\u2713 \u5DF2\u5F3A\u5236\u5173\u95ED bot ${entry2.id}\u3002`);
     return;
   }
-  console.log(`\u2713 \u5DF2\u5173\u95ED bot ${entry.id}\u3002`);
+  console.log(`\u2713 \u5DF2\u5173\u95ED bot ${entry2.id}\u3002`);
 }
-async function stopProcessEntry(entry, timeoutMs = 2e3) {
-  process.kill(entry.pid, "SIGTERM");
+async function stopProcessEntry(entry2, timeoutMs = 2e3) {
+  process.kill(entry2.pid, "SIGTERM");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (!isAlive(entry.pid)) {
+    if (!isAlive(entry2.pid)) {
       return "terminated";
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  process.kill(entry.pid, "SIGKILL");
+  process.kill(entry2.pid, "SIGKILL");
   const forceDeadline = Date.now() + timeoutMs;
   while (Date.now() < forceDeadline) {
-    if (!isAlive(entry.pid)) {
+    if (!isAlive(entry2.pid)) {
       return "killed";
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`process ${entry.pid} did not exit after SIGKILL`);
+  throw new Error(`process ${entry2.pid} did not exit after SIGKILL`);
 }
 function formatAgo(ms) {
   if (ms < 6e4) return `${Math.floor(ms / 1e3)}s \u524D`;
@@ -3526,26 +3526,26 @@ async function activeOldProcessesInFile(path) {
     throw err;
   }
   const active2 = [];
-  for (const entry of registry.entries ?? []) {
-    if (typeof entry.pid !== "number") continue;
-    if (entry.pid === process.pid) continue;
-    if (isAlive2(entry.pid)) {
-      active2.push(activeProcessFromRegistryEntry(entry));
+  for (const entry2 of registry.entries ?? []) {
+    if (typeof entry2.pid !== "number") continue;
+    if (entry2.pid === process.pid) continue;
+    if (isAlive2(entry2.pid)) {
+      active2.push(activeProcessFromRegistryEntry(entry2));
     }
   }
   return active2;
 }
-function activeProcessFromRegistryEntry(entry) {
-  const active2 = { pid: entry.pid };
-  if (typeof entry.id === "string") active2.id = entry.id;
-  if (typeof entry.appId === "string") active2.appId = entry.appId;
-  if (typeof entry.tenant === "string") active2.tenant = entry.tenant;
-  if (typeof entry.profileName === "string") active2.profileName = entry.profileName;
-  if (entry.agentKind === "claude" || entry.agentKind === "codex") active2.agentKind = entry.agentKind;
-  if (typeof entry.configPath === "string") active2.configPath = entry.configPath;
-  if (typeof entry.startedAt === "string") active2.startedAt = entry.startedAt;
-  if (typeof entry.version === "string") active2.version = entry.version;
-  if (typeof entry.botName === "string") active2.botName = entry.botName;
+function activeProcessFromRegistryEntry(entry2) {
+  const active2 = { pid: entry2.pid };
+  if (typeof entry2.id === "string") active2.id = entry2.id;
+  if (typeof entry2.appId === "string") active2.appId = entry2.appId;
+  if (typeof entry2.tenant === "string") active2.tenant = entry2.tenant;
+  if (typeof entry2.profileName === "string") active2.profileName = entry2.profileName;
+  if (entry2.agentKind === "claude" || entry2.agentKind === "codex") active2.agentKind = entry2.agentKind;
+  if (typeof entry2.configPath === "string") active2.configPath = entry2.configPath;
+  if (typeof entry2.startedAt === "string") active2.startedAt = entry2.startedAt;
+  if (typeof entry2.version === "string") active2.version = entry2.version;
+  if (typeof entry2.botName === "string") active2.botName = entry2.botName;
   return active2;
 }
 function uniqueActiveProcesses(processes) {
@@ -4126,7 +4126,7 @@ async function readProfileStateDirs(rootDir) {
   const profilesDir = join10(rootDir, "profiles");
   try {
     const entries = await readdir2(profilesDir, { withFileTypes: true });
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    return entries.filter((entry2) => entry2.isDirectory()).map((entry2) => entry2.name);
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
@@ -5191,7 +5191,7 @@ async function runProfileList(opts = {}) {
   const registryFile2 = resolveAppPaths({ rootDir }).userRegistryFile;
   const running = readAndPrune(registryFile2);
   const rows = profiles.map((profile2) => {
-    const holders = running.filter((entry) => entry.profileName === profile2.name).map((entry) => `pid=${entry.pid} agent=${entry.agentKind}`);
+    const holders = running.filter((entry2) => entry2.profileName === profile2.name).map((entry2) => `pid=${entry2.pid} agent=${entry2.agentKind}`);
     return {
       active: profile2.active ? "*" : "",
       profile: profile2.name,
@@ -5320,7 +5320,7 @@ async function runProfileRemove(name, opts = {}) {
       const holder = profileLock.meta ? ` pid=${profileLock.meta.pid}` : "";
       throw new Error(`profile is locked/running: ${name}${holder}`);
     }
-    const lock4 = await acquireProfileRuntimeLock(profilePaths, profile2.agentKind);
+    const lock5 = await acquireProfileRuntimeLock(profilePaths, profile2.agentKind);
     try {
       const result = await removeProfile(root, name, rootDir, {
         purge: opts.purge,
@@ -5355,7 +5355,7 @@ async function runProfileRemove(name, opts = {}) {
       }
       console.log(`\u5DF2\u5F52\u6863 profile: ${name} -> ${result.archivedTo}`);
     } finally {
-      await lock4.release().catch(() => {
+      await lock5.release().catch(() => {
       });
     }
   });
@@ -5408,6 +5408,7 @@ function cloneJson(value) {
 
 // src/cli/commands/service.ts
 import { createInterface as createInterface2 } from "readline";
+import { join as join23 } from "path";
 init_profile_store();
 
 // src/daemon/paths.ts
@@ -6889,8 +6890,8 @@ function parseTomlInlineStringMap(rawValue) {
   const body = value.slice(1, -1).trim();
   if (!body) return {};
   const result = {};
-  for (const entry of splitTomlInlineEntries(body)) {
-    const match = /^\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*$/u.exec(entry);
+  for (const entry2 of splitTomlInlineEntries(body)) {
+    const match = /^\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*$/u.exec(entry2);
     if (!match) return void 0;
     const key = parseTomlScalar(match[1]);
     const item = parseTomlScalar(match[2]);
@@ -7136,6 +7137,407 @@ async function refreshProfileMagpieCatalogs(profileDir, codexHome) {
   return counts;
 }
 
+// src/bot/artifact-socket.ts
+init_atomic_write();
+import { createHash as createHash3, randomBytes as randomBytes4 } from "crypto";
+import { constants as constants2 } from "fs";
+import { chmod as chmod5, link, lstat as lstat2, mkdir as mkdir15, open as open4, readFile as readFile15, readlink, rm as rm13, symlink } from "fs/promises";
+import { connect as connect2, createServer as createServer2 } from "net";
+import { basename as basename4, dirname as dirname14, join as join21, resolve as resolve4 } from "path";
+import * as lockfile4 from "proper-lockfile";
+
+// src/agent/artifact-grant-token.ts
+function artifactGrantEpoch(token) {
+  return /^ab1_([a-f0-9]{32})_[A-Za-z0-9_-]{43}$/u.exec(token)?.[1];
+}
+
+// src/bot/artifact-socket.ts
+function owned(entry2) {
+  return process.getuid === void 0 || entry2.uid === process.getuid();
+}
+function sameEntry(left, right) {
+  return !!left && !!right && left.dev === right.dev && left.ino === right.ino;
+}
+async function entry(path) {
+  try {
+    return await lstat2(path);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+async function trustedParent(path) {
+  let directory = dirname14(resolve4(path));
+  if (process.platform === "darwin" && ["/tmp", "/var"].some((prefix) => directory === prefix || directory.startsWith(`${prefix}/`))) {
+    directory = `/private${directory}`;
+  }
+  const original = directory;
+  for (; ; ) {
+    const item = await lstat2(directory);
+    const stickyRoot = item.uid === 0 && (item.mode & 512) !== 0;
+    if (!item.isDirectory() || process.getuid !== void 0 && item.uid !== 0 && item.uid !== process.getuid() || (item.mode & 18) !== 0 && (directory === original || !stickyRoot) || directory === original && !owned(item)) throw new Error("\u9644\u4EF6 socket \u76EE\u5F55\u4E0D\u5B89\u5168");
+    const parent = dirname14(directory);
+    if (parent === directory) return original;
+    directory = parent;
+  }
+}
+function artifactBrokerSocketPath(socketPath) {
+  if (process.platform !== "win32") return resolve4(socketPath);
+  if (socketPath.startsWith("\\\\.\\pipe\\arg-bridge-artifact-")) return socketPath;
+  const digest2 = createHash3("sha256").update(resolve4(socketPath)).digest("hex").slice(0, 32);
+  return `\\\\.\\pipe\\arg-bridge-artifact-${digest2}`;
+}
+function probe(path, repair) {
+  return new Promise((resolve14) => {
+    const socket = connect2(path);
+    let response = "";
+    const settle = (value) => {
+      socket.destroy();
+      resolve14(value);
+    };
+    const deadline = setTimeout(() => settle({ state: "unreachable", reason: "probe-timeout" }), 1e3);
+    socket.once("close", () => {
+      clearTimeout(deadline);
+      settle({ state: "unreachable", reason: "probe-closed" });
+    });
+    socket.setEncoding("utf8");
+    socket.setTimeout(1e3, () => settle({ state: "unreachable", reason: "probe-timeout" }));
+    socket.once("error", (error) => {
+      const state = error.code === "ENOENT" ? "missing" : error.code === "ECONNREFUSED" ? "stale" : "unreachable";
+      settle({ state, reason: error.code });
+    });
+    socket.once("end", () => settle({ state: "unreachable", reason: "probe-ended" }));
+    socket.once("connect", () => socket.write(`${JSON.stringify(repair ? { type: "repair", generation: repair.generation } : { type: "ping" })}
+`));
+    socket.on("data", (chunk) => {
+      response += chunk;
+      if (response.length > 4096) {
+        settle({ state: "unreachable", reason: "probe-invalid-response" });
+        return;
+      }
+      const end = response.indexOf("\n");
+      if (end === -1) return;
+      try {
+        const value = JSON.parse(response.slice(0, end));
+        if (value?.ok === true && value?.type === "pong" && value?.version === 1 && Number.isSafeInteger(value.pid) && value.pid > 0 && (!repair || value.pid === repair.pid)) {
+          settle({ state: "ready", pid: value.pid });
+        } else if (!repair && value?.ok === false && value?.message === "\u65E0\u6548\u7684 bridge \u6587\u4EF6\u80FD\u529B\u4EE4\u724C") {
+          settle({ state: "legacy" });
+        } else settle({ state: "unreachable", reason: "probe-unrecognized-response" });
+      } catch {
+        settle({ state: "unreachable", reason: "probe-invalid-response" });
+      }
+    });
+  });
+}
+function privateStage(socketPath) {
+  const digest2 = createHash3("sha256").update(socketPath).digest("hex").slice(0, 8);
+  return { directory: dirname14(socketPath), prefix: `.a${digest2}-` };
+}
+function assertUnixPathLength(path) {
+  const limit = process.platform === "linux" ? 107 : 103;
+  if (Buffer.byteLength(path) > limit) throw new Error("\u9644\u4EF6 socket \u8DEF\u5F84\u8FC7\u957F\uFF1B\u8BF7\u4F7F\u7528\u66F4\u77ED\u7684 LARK_CHANNEL_HOME\u3002");
+}
+async function linkedStage(path, current) {
+  if (!current.isSymbolicLink() || !owned(current)) return void 0;
+  const { directory, prefix } = privateStage(path);
+  const target = await readlink(path);
+  if (!target.startsWith(prefix) || target !== basename4(target) || !/^[a-f0-9]{8}$/u.test(target.slice(prefix.length))) return void 0;
+  const address = join21(directory, target);
+  const stage = await entry(address);
+  if (stage && (!stage.isSocket() || !owned(stage) || (Number(stage.mode) & 63) !== 0)) return void 0;
+  return address;
+}
+async function ownerMetadata(address) {
+  const path = `${address}.owner.json`;
+  const current = await entry(path);
+  if (!current) return void 0;
+  if (!current.isFile() || !owned(current) || (Number(current.mode) & 63) !== 0 || current.nlink !== 1) throw new Error("\u9644\u4EF6 socket owner metadata \u4E0D\u5B89\u5168");
+  const file = await open4(path, constants2.O_RDONLY | constants2.O_NOFOLLOW);
+  try {
+    const actual = await file.stat();
+    if (!sameEntry(current, actual) || actual.size > 4096) throw new Error("\u9644\u4EF6 socket owner metadata \u5DF2\u53D8\u5316");
+    const metadata = JSON.parse(await file.readFile("utf8"));
+    const { prefix } = privateStage(address);
+    if (metadata?.version !== 1 || metadata.address !== address || !Number.isSafeInteger(metadata.pid) || metadata.pid <= 0 || typeof metadata.stage !== "string" || !metadata.stage.startsWith(prefix) || !/^[a-f0-9]{8}$/u.test(metadata.stage.slice(prefix.length)) || typeof metadata.generation !== "string" || !/^[a-f0-9]{32}$/u.test(metadata.generation)) throw new Error("\u9644\u4EF6 socket owner metadata \u65E0\u6548");
+    return metadata;
+  } finally {
+    await file.close();
+  }
+}
+async function hasLinuxListener(path) {
+  if (process.platform !== "linux") return false;
+  const { directory, prefix } = privateStage(path);
+  try {
+    const table = await readFile15("/proc/net/unix", "utf8");
+    return table.split("\n").some((line) => {
+      const fields = line.trim().split(/\s+/u);
+      if (fields[3] !== "00010000" || fields[5] !== "01") return false;
+      const listeningPath = fields.slice(7).join(" ");
+      return listeningPath === path || dirname14(listeningPath) === directory && basename4(listeningPath).startsWith(prefix);
+    });
+  } catch {
+    return false;
+  }
+}
+async function missingStatus(address) {
+  if (await hasLinuxListener(address)) return { state: "orphaned" };
+  const metadata = await ownerMetadata(address);
+  if (!metadata) return { state: "missing" };
+  const stage = join21(dirname14(address), metadata.stage);
+  const socket = await entry(stage);
+  if (!socket) return { state: "missing" };
+  if (!socket.isSocket() || !owned(socket) || (Number(socket.mode) & 63) !== 0) return { state: "unsafe", reason: "staging-listener-not-owned" };
+  const status = await probe(stage);
+  return status.state === "ready" && status.pid === metadata.pid ? { state: "orphaned", pid: status.pid } : { state: "missing" };
+}
+async function inspectArtifactBrokerSocket(socketPath) {
+  const path = artifactBrokerSocketPath(socketPath);
+  if (process.platform === "win32") return probe(path);
+  try {
+    const parent = await trustedParent(path);
+    const address = join21(parent, basename4(path));
+    assertUnixPathLength(address);
+    const current = await entry(address);
+    if (current && (!owned(current) || !current.isSocket() && !await linkedStage(address, current))) return { state: "unsafe", reason: "socket-not-owned" };
+    if (!current) return await missingStatus(address);
+    return probe(address);
+  } catch (error) {
+    if (error.code === "ENOENT") return { state: await hasLinuxListener(path) ? "orphaned" : "missing" };
+    return { state: "unsafe", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+async function repairArtifactBrokerSocket(socketPath) {
+  const path = artifactBrokerSocketPath(socketPath);
+  const status = await inspectArtifactBrokerSocket(path);
+  if (process.platform === "win32" || ["ready", "legacy", "unsafe"].includes(status.state)) return status;
+  try {
+    const parent = await trustedParent(path);
+    const address = join21(parent, basename4(path));
+    const metadata = await ownerMetadata(address);
+    if (!metadata) return status;
+    const stage = join21(dirname14(address), metadata.stage);
+    const staged = await entry(stage);
+    if (!staged) return status;
+    if (!staged.isSocket() || !owned(staged) || (Number(staged.mode) & 63) !== 0) return { state: "unsafe", reason: "staging-listener-not-owned" };
+    const result = await probe(stage, metadata);
+    if (result.state !== "ready") return { ...status, reason: result.reason ?? "repair-not-confirmed" };
+    const verified = await inspectArtifactBrokerSocket(path);
+    return verified.state === "ready" && verified.pid === result.pid ? verified : { state: "unreachable", reason: "repair-not-confirmed" };
+  } catch (error) {
+    return { ...status, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+function listen(server, path) {
+  return new Promise((resolve14, reject4) => {
+    server.once("error", reject4);
+    server.listen(path, () => {
+      server.off("error", reject4);
+      resolve14();
+    });
+  });
+}
+async function closeServer(server) {
+  if (server.listening) await new Promise((resolve14) => server.close(() => resolve14()));
+}
+var ArtifactSocket = class {
+  constructor(path, receive) {
+    this.path = path;
+    this.receive = receive;
+    this.address = path;
+  }
+  path;
+  receive;
+  server;
+  staged;
+  published;
+  unlock;
+  compromised = false;
+  address;
+  metadata;
+  async start(beforeListen) {
+    this.compromised = false;
+    if (process.platform === "win32") {
+      const gated = createServer2((socket) => {
+        if (this.server) this.receive(socket);
+        else socket.destroy();
+      });
+      await listen(gated, this.path);
+      try {
+        await beforeListen();
+      } catch (error) {
+        await closeServer(gated);
+        throw error;
+      }
+      this.server = gated;
+      return;
+    }
+    const server = createServer2((socket) => {
+      if (this.published) this.receive(socket);
+      else socket.destroy();
+    });
+    assertUnixPathLength(this.path);
+    const originalParent = dirname14(this.path);
+    await mkdir15(originalParent, { recursive: true, mode: 448 });
+    const parent = await trustedParent(this.path);
+    this.address = join21(parent, basename4(this.path));
+    assertUnixPathLength(this.address);
+    const lockTarget = `${this.address}.owner`;
+    const guard = await open4(lockTarget, constants2.O_CREAT | constants2.O_NOFOLLOW | constants2.O_RDWR, 384);
+    try {
+      const status = await guard.stat();
+      if (!status.isFile() || !owned(status) || (status.mode & 63) !== 0 || status.nlink !== 1) throw new Error("\u9644\u4EF6 socket \u6240\u6709\u6743\u6587\u4EF6\u4E0D\u5B89\u5168");
+    } finally {
+      await guard.close();
+    }
+    this.unlock = await lockfile4.lock(lockTarget, {
+      realpath: false,
+      stale: 1e4,
+      update: 3e3,
+      onCompromised: () => {
+        this.compromised = true;
+      }
+    });
+    try {
+      if (await hasLinuxListener(this.address)) throw new Error("\u5F53\u524D\u9644\u4EF6 broker \u4ECD\u5728\u76D1\u542C\uFF1B\u62D2\u7EDD\u5EFA\u7ACB\u7B2C\u4E8C\u4E2A\u670D\u52A1");
+      const previous = await ownerMetadata(this.address);
+      if (previous) {
+        const oldStage = join21(parent, previous.stage);
+        const node = await entry(oldStage);
+        if (node && node.isSocket() && owned(node) && (Number(node.mode) & 63) === 0) {
+          const oldService = await probe(oldStage);
+          if (oldService.state !== "stale") throw new Error("\u65E7\u9644\u4EF6 broker \u7684\u72B6\u6001\u672A\u786E\u8BA4\uFF1B\u672A\u521B\u5EFA\u7B2C\u4E8C\u4E2A\u670D\u52A1");
+          if (sameEntry(node, await entry(oldStage))) await rm13(oldStage, { force: true });
+        }
+      }
+      const initial = await entry(this.address);
+      if (initial) {
+        const alias = await linkedStage(this.address, initial);
+        if (!owned(initial) || !initial.isSocket() && !alias) throw new Error("\u62D2\u7EDD\u66FF\u6362\u975E\u672C\u7528\u6237\u7684\u9644\u4EF6 socket");
+        const status = await probe(this.address);
+        const danglingAlias = status.state === "missing" && alias && !await entry(alias);
+        if (!danglingAlias && status.state !== "stale" || await hasLinuxListener(this.address) || !sameEntry(initial, await entry(this.address))) {
+          throw new Error(`\u9644\u4EF6 socket \u5DF2\u6709\u670D\u52A1\u6216\u72B6\u6001\u4E0D\u660E\uFF1A${status.state}`);
+        }
+        await rm13(this.address);
+      }
+      const { directory, prefix } = privateStage(this.address);
+      const stage = join21(directory, `${prefix}${randomBytes4(4).toString("hex")}`);
+      assertUnixPathLength(stage);
+      await listen(server, stage);
+      this.server = server;
+      const staged = await lstat2(stage);
+      if (!staged.isSocket() || !owned(staged)) throw new Error("\u6682\u5B58\u9644\u4EF6 socket \u6240\u6709\u6743\u4E0D\u5339\u914D");
+      this.staged = { path: stage, entry: staged };
+      await chmod5(stage, 384);
+      this.metadata = { version: 1, pid: process.pid, address: this.address, stage: basename4(stage), generation: randomBytes4(16).toString("hex") };
+      await this.writeOwnerMetadata();
+      await beforeListen();
+      await this.ensureListening();
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
+  }
+  async ensureListening() {
+    if (this.compromised) throw new Error("\u5DF2\u5931\u53BB\u9644\u4EF6 socket \u6240\u6709\u6743");
+    if (!this.server?.listening) throw new Error("\u9644\u4EF6 broker \u672A\u76D1\u542C");
+    const staged = this.staged;
+    if (!staged) return;
+    const current = await entry(this.address);
+    if (this.metadata && !await entry(`${this.address}.owner.json`)) await this.writeOwnerMetadata();
+    if (sameEntry(current, staged.entry)) return;
+    if (!sameEntry(staged.entry, await entry(staged.path))) throw new Error("\u9644\u4EF6 socket \u76D1\u542C\u6587\u4EF6\u5DF2\u53D8\u5316\uFF1B\u672A\u8986\u76D6\u6587\u4EF6");
+    if (sameEntry(current, this.published)) return;
+    if (current) throw new Error("\u9644\u4EF6 socket \u6240\u6709\u6743\u5DF2\u53D8\u5316\uFF1B\u672A\u8986\u76D6\u6587\u4EF6");
+    try {
+      await link(staged.path, this.address);
+      this.published = staged.entry;
+    } catch (error) {
+      const code = error.code;
+      if (["EOPNOTSUPP", "ENOTSUP", "EPERM", "EXDEV", "ENOSYS"].includes(code ?? "")) {
+        await symlink(basename4(staged.path), this.address);
+        const alias = await entry(this.address);
+        if (!alias || await linkedStage(this.address, alias) !== staged.path) throw new Error("\u9644\u4EF6 socket \u53D1\u5E03\u540E\u6240\u6709\u6743\u65E0\u6CD5\u786E\u8BA4");
+        this.published = alias;
+      } else if (code === "EEXIST" && sameEntry(staged.entry, await entry(this.address))) this.published = staged.entry;
+      else throw error;
+    }
+  }
+  verifyGeneration(generation) {
+    if (typeof generation !== "string" || generation !== this.metadata?.generation) throw new Error("\u9644\u4EF6 socket generation \u4E0D\u5339\u914D");
+  }
+  async close() {
+    const { server, published, unlock, metadata } = this;
+    this.server = void 0;
+    this.staged = void 0;
+    this.published = void 0;
+    this.unlock = void 0;
+    this.metadata = void 0;
+    try {
+      if (published && !this.compromised && sameEntry(published, await entry(this.address))) await rm13(this.address, { force: true });
+      if (metadata && !this.compromised) {
+        const current = await ownerMetadata(this.address).catch(() => void 0);
+        if (current?.generation === metadata.generation) await rm13(`${this.address}.owner.json`, { force: true });
+      }
+    } finally {
+      if (server) await closeServer(server);
+      await unlock?.().catch((error) => {
+        if (!this.compromised) throw error;
+      });
+    }
+  }
+  async writeOwnerMetadata() {
+    if (this.metadata) await writeFileAtomic(`${this.address}.owner.json`, `${JSON.stringify(this.metadata)}
+`, { mode: 384 });
+  }
+};
+
+// src/cli/commands/attachments.ts
+init_app_paths();
+init_profile_store();
+import { join as join22 } from "path";
+function formatArtifactStatus(status) {
+  const owner = status.pid ? `\uFF08PID ${status.pid}\uFF09` : "";
+  switch (status.state) {
+    case "ready":
+      return `\u2713 \u9644\u4EF6\u901A\u9053\u53EF\u8FDE\u63A5${owner}\uFF1B\u5C1A\u672A\u6267\u884C\u98DE\u4E66\u4E0A\u4F20\u6D4B\u8BD5\u3002`;
+    case "legacy":
+      return "\u26A0 \u9644\u4EF6\u901A\u9053\u53EF\u8FDE\u63A5\uFF0C\u4F46\u8FD0\u884C\u4E2D\u7684\u662F\u65E7\u7248\uFF0C\u5C1A\u4E0D\u80FD\u9A8C\u8BC1\u5065\u5EB7\u56DE\u6267\uFF1B\u5EFA\u8BAE\u5347\u7EA7\u3002";
+    case "missing":
+      return "\u26A0 \u9644\u4EF6\u901A\u9053\u5165\u53E3\u4E0D\u5B58\u5728\uFF1B\u673A\u5668\u4EBA\u6587\u5B57\u5728\u7EBF\u4E0D\u4EE3\u8868\u9644\u4EF6\u901A\u9053\u53EF\u7528\u3002";
+    case "orphaned":
+      return `\u26A0 \u9644\u4EF6\u540E\u53F0\u4ECD\u5728\u76D1\u542C${owner}\uFF0C\u4F46\u5165\u53E3\u5DF2\u4E22\u5931\u6216\u5931\u6548\u3002`;
+    case "stale":
+      return "\u26A0 \u9644\u4EF6\u5165\u53E3\u5B58\u5728\uFF0C\u4F46\u6CA1\u6709\u63A5\u53D7\u8FDE\u63A5\u7684\u540E\u53F0\u3002";
+    case "unsafe":
+      return "\u26A0 \u9644\u4EF6\u901A\u9053\u8DEF\u5F84\u4E0D\u5B89\u5168\uFF1B\u672A\u8FDE\u63A5\u3001\u5220\u9664\u6216\u66FF\u6362\u8BE5\u8DEF\u5F84\u3002";
+    case "unreachable":
+      return "\u26A0 \u9644\u4EF6\u901A\u9053\u672A\u8FD4\u56DE\u6709\u6548\u5065\u5EB7\u56DE\u6267\uFF1B\u6CA1\u6709\u53D1\u9001\u6587\u4EF6\u3002";
+  }
+}
+async function runAttachments(action, options = {}) {
+  if (!["status", "repair"].includes(action)) throw new Error("\u7528\u6CD5\uFF1Aarg-bridge attachments status|repair [--profile <\u540D\u79F0>]");
+  const initial = resolveAppPaths();
+  const root = options.profile ? void 0 : await loadRootConfig(initial.configFile);
+  const profile2 = options.profile ?? await readActiveProfile(initial.rootDir) ?? root?.activeProfile;
+  if (!profile2) throw new Error("\u8BF7\u6307\u5B9A --profile <\u540D\u79F0>");
+  const paths2 = resolveAppPaths({ profile: profile2 });
+  const socket = join22(paths2.profileDir, "artifact-broker.sock");
+  const result = action === "repair" ? await repairArtifactBrokerSocket(socket) : await inspectArtifactBrokerSocket(socket);
+  if (options.json) process.stdout.write(`${JSON.stringify({ profile: profile2, action, ...result }, null, 2)}
+`);
+  else {
+    console.log(formatArtifactStatus(result));
+    if (action === "repair" && result.state === "ready") console.log("\u9644\u4EF6\u5165\u53E3\u5DF2\u786E\u8BA4\u53EF\u8FDE\u63A5\uFF1B\u6CA1\u6709\u91CD\u542F bot \u6216\u7EC8\u7AEF\u4EFB\u52A1\uFF0C\u4E5F\u6CA1\u6709\u4E0A\u4F20\u6D4B\u8BD5\u6587\u4EF6\u3002");
+    else if (action === "repair") {
+      console.log("  \u5728\u7EBF\u4FEE\u590D\u672A\u786E\u8BA4\u3002\u82E5\u8FD0\u884C\u7684\u662F\u65E7\u7248\uFF0C\u8BF7\u5148\u5347\u7EA7\uFF0C\u5E76\u5728\u5408\u9002\u65F6\u673A\u53EA\u91CD\u542F\u8BE5 profile \u7684 bot\u3002");
+    } else if (!["ready", "legacy"].includes(result.state)) {
+      console.log(`  \u53EF\u8FD0\u884C arg-bridge attachments repair --profile ${profile2}\uFF0C\u53EA\u4FEE\u590D\u672C\u5730\u9644\u4EF6\u5165\u53E3\u3002`);
+    }
+  }
+  if (result.state !== "ready" && (action === "repair" || result.state !== "legacy")) process.exitCode = 1;
+}
+
 // src/cli/commands/service.ts
 function requireAdapter(cmdName, profile2) {
   const adapter = getServiceAdapter(profile2);
@@ -7196,19 +7598,19 @@ async function ensureBridgeConfigured(opts) {
 }
 async function assertLockNotHeldByAnotherRuntime(kind, target, adapter, opts = {}) {
   for (; ; ) {
-    const lock4 = await checkRuntimeLock(target);
-    if (!lock4.locked) return;
+    const lock5 = await checkRuntimeLock(target);
+    if (!lock5.locked) return;
     const servicePid = adapter.isRunning() ? adapter.parseStatus(adapter.describeStatus()).pid : void 0;
-    if (servicePid && lock4.meta?.pid === Number(servicePid)) return;
+    if (servicePid && lock5.meta?.pid === Number(servicePid)) return;
     console.error(`\u2717 \u5F53\u524D ${kind === "profile" ? "profile" : "app"} \u5DF2\u6709 bridge \u8FDB\u7A0B\u5360\u7528\u3002`);
-    if (!lock4.meta) {
+    if (!lock5.meta) {
       console.error(`  lock: ${target}`);
       console.error("  \u8BF7\u5148\u505C\u6B62\u6B63\u5728\u8FD0\u884C\u7684\u5360\u7528\u8FDB\u7A0B\uFF0C\u518D\u6267\u884C start\u3002");
       process.exit(1);
     }
-    const app = lock4.meta.appId ? ` app=${lock4.meta.appId}` : "";
+    const app = lock5.meta.appId ? ` app=${lock5.meta.appId}` : "";
     console.error(
-      `  holder: profile=${lock4.meta.profile}${app} agent=${lock4.meta.agentKind} pid=${lock4.meta.pid} startedAt=${lock4.meta.startedAt}`
+      `  holder: profile=${lock5.meta.profile}${app} agent=${lock5.meta.agentKind} pid=${lock5.meta.pid} startedAt=${lock5.meta.startedAt}`
     );
     if (!opts.confirmStopRuntimeLockProcess && (!process.stdin.isTTY || !process.stdout.isTTY)) {
       console.error(
@@ -7216,16 +7618,16 @@ async function assertLockNotHeldByAnotherRuntime(kind, target, adapter, opts = {
       );
       process.exit(1);
     }
-    const confirmed = opts.confirmStopRuntimeLockProcess ? await opts.confirmStopRuntimeLockProcess(lock4.meta) : await confirmStopRuntimeLockProcess();
+    const confirmed = opts.confirmStopRuntimeLockProcess ? await opts.confirmStopRuntimeLockProcess(lock5.meta) : await confirmStopRuntimeLockProcess();
     if (!confirmed) {
       console.log("\u5DF2\u53D6\u6D88\u542F\u52A8\u3002");
       process.exit(0);
     }
-    const result = opts.stopRuntimeLockProcess ? await opts.stopRuntimeLockProcess(lock4.meta) : await stopProcessEntry({ pid: lock4.meta.pid });
+    const result = opts.stopRuntimeLockProcess ? await opts.stopRuntimeLockProcess(lock5.meta) : await stopProcessEntry({ pid: lock5.meta.pid });
     if (result === "killed") {
-      console.log(`\u2713 \u5DF2\u5F3A\u5236\u505C\u6B62 pid ${lock4.meta.pid}`);
+      console.log(`\u2713 \u5DF2\u5F3A\u5236\u505C\u6B62 pid ${lock5.meta.pid}`);
     } else {
-      console.log(`\u2713 \u5DF2\u505C\u6B62 pid ${lock4.meta.pid}`);
+      console.log(`\u2713 \u5DF2\u505C\u6B62 pid ${lock5.meta.pid}`);
     }
   }
 }
@@ -7266,12 +7668,12 @@ async function reportConnectAfter(verb, profile2, fn) {
   }
   const action = verb === "started" ? "\u6B63\u5728\u7B49\u5F85 bot \u8FDE\u63A5..." : "\u6B63\u5728\u7B49\u5F85 bot \u91CD\u65B0\u8FDE\u63A5...";
   console.log(action);
-  const entry = await waitForServiceConnect(appId, profile2, beforePids);
-  if (entry) {
+  const entry2 = await waitForServiceConnect(appId, profile2, beforePids);
+  if (entry2) {
     const verbZh = verb === "started" ? "\u5DF2\u542F\u52A8" : "\u5DF2\u91CD\u542F";
-    const agent = agentDisplay(entry.agentKind);
+    const agent = agentDisplay(entry2.agentKind);
     console.log(
-      `\u2713 ${verbZh}  bot: ${entry.botName} (${entry.appId})  agent: ${agent.displayName} (${agent.id})  \u8FDB\u7A0B: ${entry.id}`
+      `\u2713 ${verbZh}  bot: ${entry2.botName} (${entry2.appId})  agent: ${agent.displayName} (${agent.id})  \u8FDB\u7A0B: ${entry2.id}`
     );
     return;
   }
@@ -7330,15 +7732,15 @@ async function runServiceStop(opts = {}) {
   }
   const runtime = await maybeResolveProfileRuntime(profile2);
   const appId = runtime?.cfg.accounts?.app?.id;
-  const entry = appId ? readAndPrune().find((e) => e.appId === appId && e.profileName === profile2 && Boolean(e.botName)) : void 0;
+  const entry2 = appId ? readAndPrune().find((e) => e.appId === appId && e.profileName === profile2 && Boolean(e.botName)) : void 0;
   const r = await adapter.stopAndDisableAutostart();
   if (!r.ok) {
     console.error(`\u2717 \u505C\u6B62\u5931\u8D25:
 ${formatServiceStderr(r.stderr)}`);
     process.exit(1);
   }
-  if (entry) {
-    console.log(`\u2713 bot ${entry.botName} (${entry.appId}) \u5DF2\u505C\u6B62\u8FD0\u884C`);
+  if (entry2) {
+    console.log(`\u2713 bot ${entry2.botName} (${entry2.appId}) \u5DF2\u505C\u6B62\u8FD0\u884C`);
   } else {
     console.log("\u2713 bot \u5DF2\u505C\u6B62\u8FD0\u884C");
   }
@@ -7397,10 +7799,10 @@ async function runServiceStatus(opts = {}) {
   }
   const runtime = await maybeResolveProfileRuntime(profile2);
   const appId = runtime?.cfg.accounts?.app?.id;
-  const entry = appId ? readAndPrune().find((e) => e.appId === appId && e.profileName === profile2 && Boolean(e.botName)) : void 0;
+  const entry2 = appId ? readAndPrune().find((e) => e.appId === appId && e.profileName === profile2 && Boolean(e.botName)) : void 0;
   const { pid, lastExit } = adapter.parseStatus(adapter.describeStatus());
-  if (entry) {
-    console.log(`\u2713 bot ${entry.botName} (${entry.appId}) \u6B63\u5728\u540E\u53F0\u8FD0\u884C`);
+  if (entry2) {
+    console.log(`\u2713 bot ${entry2.botName} (${entry2.appId}) \u6B63\u5728\u540E\u53F0\u8FD0\u884C`);
   } else {
     console.log("\u2713 bot \u6B63\u5728\u540E\u53F0\u8FD0\u884C");
   }
@@ -7409,6 +7811,10 @@ async function runServiceStatus(opts = {}) {
   console.log(`    ${daemonStdoutPath(profile2)}`);
   console.log(`    ${daemonStderrPath(profile2)}`);
   if (lastExit && lastExit !== "-1") console.log(`  \u4E0A\u6B21\u9000\u51FA\u7801: ${lastExit}`);
+  const { profileDir } = resolveAppPaths({ profile: profile2 });
+  const artifact = await inspectArtifactBrokerSocket(join23(profileDir, "artifact-broker.sock"));
+  console.log(`  ${formatArtifactStatus(artifact)}`);
+  if (!["ready", "legacy"].includes(artifact.state)) console.log(`  \u4EC5\u4FEE\u590D\u9644\u4EF6\uFF1Aarg-bridge attachments repair --profile ${profile2}`);
 }
 async function runServiceUnregister(opts = {}) {
   const profile2 = await resolveServiceProfile(opts.profile);
@@ -7463,7 +7869,7 @@ import { createInterface as createInterface9 } from "readline";
 // src/agent/claude/adapter.ts
 init_logger();
 import { tmpdir as tmpdir2 } from "os";
-import { join as join23 } from "path";
+import { join as join26 } from "path";
 import { createInterface as createInterface3 } from "readline";
 
 // src/agent/event-queue.ts
@@ -7502,9 +7908,9 @@ var AsyncEventQueue = class {
 // src/agent/live-session.ts
 init_logger();
 import { EventEmitter as EventEmitter2 } from "events";
-import { createHash as createHash4 } from "crypto";
+import { createHash as createHash5 } from "crypto";
 import { chmodSync, lstatSync as lstatSync2, mkdirSync as mkdirSync3 } from "fs";
-import { dirname as dirname15, join as join22, resolve as resolve5 } from "path";
+import { dirname as dirname16, join as join25, resolve as resolve6 } from "path";
 
 // src/agent/native-commands.ts
 function isMainScopedNativeCommand(prompt) {
@@ -8273,14 +8679,14 @@ function isCodexResumeControlLine(line) {
 
 // src/agent/tmux-control.ts
 init_atomic_write();
-import { createHash as createHash3 } from "crypto";
+import { createHash as createHash4 } from "crypto";
 import {
   lstatSync,
   readFileSync as readFileSync4,
   readdirSync as readdirSync2,
   unlinkSync as unlinkSync2
 } from "fs";
-import { basename as basename4, dirname as dirname14, isAbsolute as isAbsolute4, join as join21, resolve as resolve4 } from "path";
+import { basename as basename5, dirname as dirname15, isAbsolute as isAbsolute4, join as join24, resolve as resolve5 } from "path";
 var BINDINGS_FILE = "tmux-bindings.json";
 var MANAGED_TERMINALS_FILE = "tmux-managed-terminals.json";
 var MAX_TMUX_TAIL_CHARS = 12e3;
@@ -8302,9 +8708,9 @@ var TmuxBindingController = class {
     this.profile = profile2;
     this.agentKind = agentKind;
     this.allowManagedBinding = allowManagedBinding;
-    this.file = join21(profileStateDir, BINDINGS_FILE);
+    this.file = join24(profileStateDir, BINDINGS_FILE);
     this.bindings = loadBindings(this.file);
-    this.managedFile = join21(profileStateDir, MANAGED_TERMINALS_FILE);
+    this.managedFile = join24(profileStateDir, MANAGED_TERMINALS_FILE);
     this.managedTerminals = loadManagedTerminals(this.managedFile, agentKind);
   }
   profileStateDir;
@@ -8368,7 +8774,7 @@ var TmuxBindingController = class {
       saved = this.managedTerminals[scopeId];
     }
     if (!saved) return false;
-    if (cwd && resolve4(saved.cwdRealpath) !== resolve4(cwd)) {
+    if (cwd && resolve5(saved.cwdRealpath) !== resolve5(cwd)) {
       throw new Error(`managed tmux workspace (${saved.cwdRealpath}) \u4E0E\u5F53\u524D workspace (${cwd}) \u4E0D\u4E00\u81F4`);
     }
     const terminal = revalidateManagedTerminal(saved, scopeId, this.profile, this.agentKind);
@@ -8411,7 +8817,7 @@ var TmuxBindingController = class {
    */
   async managedStatus(scopeId, cwd) {
     let saved = this.managedTerminals[scopeId];
-    if (saved && cwd && resolve4(saved.cwdRealpath) !== resolve4(cwd)) return { state: "none" };
+    if (saved && cwd && resolve5(saved.cwdRealpath) !== resolve5(cwd)) return { state: "none" };
     if (saved) {
       try {
         const terminal = revalidateManagedTerminal(saved, scopeId, this.profile, this.agentKind);
@@ -8448,10 +8854,10 @@ var TmuxBindingController = class {
   /** Stable identity used by a new bridge process to reconnect to a managed session. */
   managedTerminalFor(scopeId, cwd, launchSignature) {
     let saved = this.managedTerminals[scopeId];
-    if (!saved || resolve4(saved.cwdRealpath) !== resolve4(cwd) || saved.launchSignature && saved.launchSignature !== launchSignature || !managedTerminalServerAlive(saved)) {
+    if (!saved || resolve5(saved.cwdRealpath) !== resolve5(cwd) || saved.launchSignature && saved.launchSignature !== launchSignature || !managedTerminalServerAlive(saved)) {
       saved = recoverManagedTerminal(cwd, scopeId, this.profile, this.agentKind);
     }
-    if (!saved || resolve4(saved.cwdRealpath) !== resolve4(cwd)) return void 0;
+    if (!saved || resolve5(saved.cwdRealpath) !== resolve5(cwd)) return void 0;
     if (saved.launchSignature && saved.launchSignature !== launchSignature) return void 0;
     if (!managedTerminalServerAlive(saved)) return void 0;
     return { ...saved };
@@ -8461,10 +8867,10 @@ var TmuxBindingController = class {
     const expectedSessionName = this.managedSessionName(scopeId);
     if (terminal.sessionName !== expectedSessionName) return;
     this.managedTerminals[scopeId] = {
-      socketPath: resolve4(terminal.socketPath),
+      socketPath: resolve5(terminal.socketPath),
       sessionName: terminal.sessionName,
       attachCommand: terminal.attachCommand,
-      cwdRealpath: resolve4(cwd),
+      cwdRealpath: resolve5(cwd),
       agentKind: this.agentKind,
       launchSignature,
       updatedAt: Date.now()
@@ -8551,7 +8957,7 @@ var TmuxBindingController = class {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`tmux \u7ED1\u5B9A\u5DF2\u5931\u6548\uFF1A${detail}\u3002\u8BF7\u8FD0\u884C /tmux unbind\u3002`);
     }
-    if (resolve4(target.paneCurrentPath) !== resolve4(cwd)) {
+    if (resolve5(target.paneCurrentPath) !== resolve5(cwd)) {
       throw new Error(
         `tmux pane cwd (${target.paneCurrentPath}) \u4E0E\u5F53\u524D workspace (${cwd}) \u4E0D\u4E00\u81F4\u3002\u8BF7\u8FD0\u884C /tmux unbind \u6216 /cd\u3002`
       );
@@ -8582,7 +8988,7 @@ function defaultTmuxSocketPath(env = process.env) {
   const current = env.TMUX?.split(",")[0];
   if (current && isAbsolute4(current)) return current;
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return join21(env.TMUX_TMPDIR || "/tmp", `tmux-${uid}`, "default");
+  return join24(env.TMUX_TMPDIR || "/tmp", `tmux-${uid}`, "default");
 }
 function tmuxAttachCommand(target) {
   const pane = `${target.sessionName}:${target.windowIndex}.${target.paneIndex}`;
@@ -8608,7 +9014,7 @@ function discoverTmuxSockets() {
   if (current && isAbsolute4(current)) found.add(current);
   if (process.platform === "linux") {
     try {
-      const standardDir2 = dirname14(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
+      const standardDir2 = dirname15(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
       const lines = readFileSync4("/proc/net/unix", "utf8").split("\n");
       for (const line of lines) {
         const path = line.trim().split(/\s+/).at(-1);
@@ -8617,13 +9023,13 @@ function discoverTmuxSockets() {
     } catch {
     }
   }
-  const standardDir = dirname14(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
+  const standardDir = dirname15(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
   try {
-    for (const name of readdirSync2(standardDir)) found.add(join21(standardDir, name));
+    for (const name of readdirSync2(standardDir)) found.add(join24(standardDir, name));
   } catch {
   }
   for (const path of [...found]) {
-    if (!basename4(path).startsWith("lark-channel-")) continue;
+    if (!basename5(path).startsWith("lark-channel-")) continue;
     if (!isSafeTmuxSocket(path) || tmuxServerAlive(path)) continue;
     try {
       unlinkSync2(path);
@@ -8739,7 +9145,7 @@ function resolveSocketSelector(selector) {
   const trimmed = selector.trim();
   if (isAbsolute4(trimmed)) return trimmed;
   if (/^[A-Za-z0-9_.-]+$/.test(trimmed)) {
-    return join21(dirname14(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 })), trimmed);
+    return join24(dirname15(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 })), trimmed);
   }
   return trimmed;
 }
@@ -8913,7 +9319,7 @@ function recoverManagedTerminal(cwd, scopeId, profile2, agentKind) {
   }
   const sockets = [
     defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }),
-    ...names.sort().filter((name) => /^\.ab-live-[a-f0-9]{12}\.sock$/u.test(name)).map((name) => join21(cwd, name))
+    ...names.sort().filter((name) => /^\.ab-live-[a-f0-9]{12}\.sock$/u.test(name)).map((name) => join24(cwd, name))
   ];
   for (const socketPath of [...new Set(sockets)]) {
     if (!isSafeTmuxSocket(socketPath)) continue;
@@ -8928,10 +9334,10 @@ function recoverManagedTerminal(cwd, scopeId, profile2, agentKind) {
     if (metadata.profile !== profile2 || metadata.scope !== scopeId) continue;
     if (metadata.agent && metadata.agent !== agentKind) continue;
     return {
-      socketPath: resolve4(socketPath),
+      socketPath: resolve5(socketPath),
       sessionName: expectedSessionName,
       attachCommand: `tmux -S ${shellQuote(socketPath)} attach -t ${shellQuote(expectedSessionName)}`,
-      cwdRealpath: resolve4(cwd),
+      cwdRealpath: resolve5(cwd),
       agentKind,
       launchSignature: "",
       updatedAt: Date.now()
@@ -8940,10 +9346,10 @@ function recoverManagedTerminal(cwd, scopeId, profile2, agentKind) {
   return void 0;
 }
 function isManagedSocketPath(socketPath, cwd) {
-  return isDefaultTmuxSocketPath(socketPath) || resolve4(dirname14(socketPath)) === resolve4(cwd) && /^\.ab-live-[a-f0-9]{12}\.sock$/u.test(basename4(socketPath));
+  return isDefaultTmuxSocketPath(socketPath) || resolve5(dirname15(socketPath)) === resolve5(cwd) && /^\.ab-live-[a-f0-9]{12}\.sock$/u.test(basename5(socketPath));
 }
 function isDefaultTmuxSocketPath(socketPath) {
-  return resolve4(socketPath) === resolve4(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
+  return resolve5(socketPath) === resolve5(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
 }
 function managedTerminalServerAlive(terminal) {
   if (!isSafeTmuxSocket(terminal.socketPath)) return false;
@@ -8956,7 +9362,7 @@ function managedTerminalServerAlive(terminal) {
 }
 function managedSessionNameFor(profile2, agentKind, scopeId) {
   const safeProfile = safeTmuxName(profile2).slice(0, 24) || agentKind;
-  const scopeHash = createHash3("sha256").update(scopeId).digest("hex").slice(0, 12);
+  const scopeHash = createHash4("sha256").update(scopeId).digest("hex").slice(0, 12);
   return `argbridge-${agentKind}-${safeProfile}-${scopeHash}`.slice(0, 96);
 }
 function loadBindings(file) {
@@ -8978,10 +9384,10 @@ function loadManagedTerminals(file, expectedAgent) {
       const item = raw;
       if (typeof item.socketPath !== "string" || typeof item.sessionName !== "string" || typeof item.attachCommand !== "string" || typeof item.cwdRealpath !== "string" || item.agentKind !== expectedAgent || item.launchSignature !== void 0 && typeof item.launchSignature !== "string" || typeof item.updatedAt !== "number" || !isManagedSocketPath(item.socketPath, item.cwdRealpath)) continue;
       out[scopeId] = {
-        socketPath: resolve4(item.socketPath),
+        socketPath: resolve5(item.socketPath),
         sessionName: item.sessionName,
         attachCommand: item.attachCommand,
-        cwdRealpath: resolve4(item.cwdRealpath),
+        cwdRealpath: resolve5(item.cwdRealpath),
         agentKind: expectedAgent,
         launchSignature: item.launchSignature ?? "",
         updatedAt: item.updatedAt
@@ -8993,12 +9399,12 @@ function loadManagedTerminals(file, expectedAgent) {
   }
 }
 function findCrossProfileBinding(profileStateDir, target, scopeId) {
-  const profilesDir = dirname14(profileStateDir);
+  const profilesDir = dirname15(profileStateDir);
   try {
     for (const profile2 of readdirSync2(profilesDir)) {
-      const dir = join21(profilesDir, profile2);
-      if (resolve4(dir) === resolve4(profileStateDir)) continue;
-      const bindings = loadBindings(join21(dir, BINDINGS_FILE));
+      const dir = join24(profilesDir, profile2);
+      if (resolve5(dir) === resolve5(profileStateDir)) continue;
+      const bindings = loadBindings(join24(dir, BINDINGS_FILE));
       if (Object.entries(bindings).some(([scope, item]) => scope !== scopeId && samePane(item, target))) {
         return profile2;
       }
@@ -9009,7 +9415,7 @@ function findCrossProfileBinding(profileStateDir, target, scopeId) {
   return void 0;
 }
 function samePane(a, b) {
-  return resolve4(a.socketPath) === resolve4(b.socketPath) && a.paneId === b.paneId;
+  return resolve5(a.socketPath) === resolve5(b.socketPath) && a.paneId === b.paneId;
 }
 function safeTmuxName(value) {
   return value.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -10559,7 +10965,7 @@ function spawnTmuxLiveProcess(opts, env, commandLine, rows, columns) {
   };
 }
 function ensureDefaultTmuxSocketDirectory(socketPath) {
-  const directory = dirname15(socketPath);
+  const directory = dirname16(socketPath);
   mkdirSync3(directory, { recursive: true, mode: 448 });
   const info = lstatSync2(directory);
   if (info.isSymbolicLink() || !info.isDirectory()) {
@@ -10571,12 +10977,12 @@ function ensureDefaultTmuxSocketDirectory(socketPath) {
   chmodSync(directory, 448);
 }
 function isDefaultTmuxSocket(socketPath) {
-  return resolve5(socketPath) === resolve5(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
+  return resolve6(socketPath) === resolve6(defaultTmuxSocketPath({ ...process.env, TMUX: void 0 }));
 }
 function liveTmuxIdentity(cwd, sessionKey, signature2, preferredSessionName) {
-  const hash = createHash4("sha256").update(cwd).update("\0").update(sessionKey).update("\0").update(signature2).digest("hex").slice(0, 20);
+  const hash = createHash5("sha256").update(cwd).update("\0").update(sessionKey).update("\0").update(signature2).digest("hex").slice(0, 20);
   return {
-    socketPath: join22(cwd, `.ab-live-${hash.slice(0, 12)}.sock`),
+    socketPath: join25(cwd, `.ab-live-${hash.slice(0, 12)}.sock`),
     sessionName: preferredSessionName ?? `argbridge-live-${hash}`
   };
 }
@@ -11557,7 +11963,7 @@ function parseLiveHistorySnapshot(payload) {
   return { paneId: "", startLine: 0, endLine: lineCount, text: payload };
 }
 function liveHistoryFingerprint(history) {
-  return createHash4("sha256").update(history.paneId).update("\0").update(String(history.startLine)).update("\0").update(String(history.endLine)).update("\0").update(history.text).digest("hex");
+  return createHash5("sha256").update(history.paneId).update("\0").update(String(history.startLine)).update("\0").update(String(history.endLine)).update("\0").update(history.text).digest("hex");
 }
 function matchingPrefixSuffixLength(input, prefix) {
   const max = Math.min(input.length, prefix.length - 1);
@@ -12647,7 +13053,7 @@ function* translateEvent(raw) {
 
 // src/platform/network-env.ts
 init_logger();
-import { connect as connect2 } from "net";
+import { connect as connect3 } from "net";
 var PROXY_ENV_KEYS = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
@@ -12777,7 +13183,7 @@ function isLoopbackHost(host) {
 }
 function probeProxy(host, port, timeoutMs) {
   return new Promise((resolve14) => {
-    const socket = connect2({ host, port });
+    const socket = connect3({ host, port });
     let settled = false;
     const finish = (result) => {
       if (settled) return;
@@ -12818,7 +13224,7 @@ var ClaudeAdapter = class {
     this.liveTerminalBackend = opts.liveTerminalBackend;
     this.liveIdleMs = opts.liveIdleMs;
     this.network = opts.network;
-    const profileStateDir = opts.profileStateDir ?? join23(tmpdir2(), `arg-bridge-${process.pid}-claude`);
+    const profileStateDir = opts.profileStateDir ?? join26(tmpdir2(), `arg-bridge-${process.pid}-claude`);
     this.tmuxBindings = new TmuxBindingController(
       profileStateDir,
       opts.larkChannel?.profile ?? "claude",
@@ -13170,7 +13576,7 @@ function isWindowsCommandNotFoundLine(line) {
 // src/agent/codex/adapter.ts
 init_logger();
 import { createInterface as createInterface4 } from "readline";
-import { join as join26 } from "path";
+import { join as join29 } from "path";
 
 // src/runtime/errors.ts
 var RunRejected = class extends Error {
@@ -13196,21 +13602,21 @@ var SpawnFailed = class extends Error {
 
 // src/agent/bundled-skill.ts
 init_logger();
-import { copyFile as copyFile2, mkdir as mkdir15, readFile as readFile15 } from "fs/promises";
+import { copyFile as copyFile2, mkdir as mkdir16, readFile as readFile16 } from "fs/promises";
 import { homedir as homedir7 } from "os";
-import { dirname as dirname16, join as join24 } from "path";
+import { dirname as dirname17, join as join27 } from "path";
 import { fileURLToPath } from "url";
 var SKILL_NAME = "arg-bridge-sendfile";
 async function ensureBundledCodexSkill(codexHome) {
   const source = await bundledSkillSource();
   if (!source) return;
-  const root = codexHome ?? process.env.CODEX_HOME ?? join24(homedir7(), ".codex");
-  const target = join24(root, "skills", SKILL_NAME, "SKILL.md");
+  const root = codexHome ?? process.env.CODEX_HOME ?? join27(homedir7(), ".codex");
+  const target = join27(root, "skills", SKILL_NAME, "SKILL.md");
   try {
-    const sourceContent = await readFile15(source, "utf8");
-    const current = await readFile15(target, "utf8").catch(() => void 0);
+    const sourceContent = await readFile16(source, "utf8");
+    const current = await readFile16(target, "utf8").catch(() => void 0);
     if (current === sourceContent) return;
-    await mkdir15(dirname16(target), { recursive: true, mode: 448 });
+    await mkdir16(dirname17(target), { recursive: true, mode: 448 });
     await copyFile2(source, target);
     log.info("agent-skill", "installed", { name: SKILL_NAME, target });
   } catch (err) {
@@ -13221,14 +13627,14 @@ async function ensureBundledCodexSkill(codexHome) {
   }
 }
 async function bundledSkillSource() {
-  const moduleDir = dirname16(fileURLToPath(import.meta.url));
+  const moduleDir = dirname17(fileURLToPath(import.meta.url));
   const candidates = [
-    join24(moduleDir, "..", "..", "skills", SKILL_NAME, "SKILL.md"),
-    join24(moduleDir, "..", "skills", SKILL_NAME, "SKILL.md")
+    join27(moduleDir, "..", "..", "skills", SKILL_NAME, "SKILL.md"),
+    join27(moduleDir, "..", "skills", SKILL_NAME, "SKILL.md")
   ];
   for (const candidate of candidates) {
     try {
-      await readFile15(candidate, "utf8");
+      await readFile16(candidate, "utf8");
       return candidate;
     } catch {
     }
@@ -13279,7 +13685,7 @@ function buildCodexArgs(input) {
 }
 
 // src/agent/codex/provider.ts
-import { join as join25 } from "path";
+import { join as join28 } from "path";
 init_logger();
 import { readFileSync as readFileSync5 } from "fs";
 function providerSummaryFromConfig(config) {
@@ -13295,13 +13701,13 @@ function providerSummaryFromConfig(config) {
 async function resolveCodexProvider(codexHome) {
   const home = codexHome ?? defaultCodexHome();
   if (!home) return { official: true };
-  return providerSummaryFromConfig(await readCodexConfigSummary(join25(home, "config.toml")));
+  return providerSummaryFromConfig(await readCodexConfigSummary(join28(home, "config.toml")));
 }
 async function resolveCodexActiveConfigIdentity(codexHome) {
   const home = codexHome ?? defaultCodexHome();
   if (!home) return void 0;
   try {
-    const config = await readCodexConfigSummary(join25(home, "config.toml"));
+    const config = await readCodexConfigSummary(join28(home, "config.toml"));
     const provider = providerSummaryFromConfig(config);
     return {
       codexProviderId: provider.providerId ?? "openai",
@@ -13318,7 +13724,7 @@ function resolveCodexProviderSync(codexHome) {
   if (!home) return { official: true };
   try {
     return providerSummaryFromConfig(
-      parseCodexConfigSummary(readFileSync5(join25(home, "config.toml"), "utf8"))
+      parseCodexConfigSummary(readFileSync5(join28(home, "config.toml"), "utf8"))
     );
   } catch {
     return { official: true };
@@ -13331,7 +13737,7 @@ function resolveCodexResumeDefaults(codexHome) {
   }
   let raw;
   try {
-    raw = readFileSync5(join25(codexHome, "config.toml"), "utf8");
+    raw = readFileSync5(join28(codexHome, "config.toml"), "utf8");
   } catch {
     log.warn("agent", "codex-resume-defaults-unavailable", {
       reason: "unreadable",
@@ -13709,7 +14115,7 @@ var CodexAdapter = class {
   }
   effectiveCodexHome() {
     if (this.codexHome) return this.codexHome;
-    if (!this.inheritCodexHome) return join26(this.profileStateDir, "codex-home");
+    if (!this.inheritCodexHome) return join29(this.profileStateDir, "codex-home");
     return process.env.CODEX_HOME;
   }
   /**
@@ -13719,7 +14125,7 @@ var CodexAdapter = class {
    */
   codexHomeForResolution() {
     if (this.codexHome) return this.codexHome;
-    if (!this.inheritCodexHome) return join26(this.profileStateDir, "codex-home");
+    if (!this.inheritCodexHome) return join29(this.profileStateDir, "codex-home");
     return defaultCodexHome();
   }
   applyCredentialOverride(env) {
@@ -14051,22 +14457,22 @@ function artifactDeliveryEnv(artifact) {
 }
 
 // src/agent/structured/adapter.ts
-import { createHash as createHash16, randomUUID as randomUUID6 } from "crypto";
-import { readFile as readFile29, readdir as readdir9, mkdir as mkdir29, lstat as lstat7, realpath as realpath15, stat as stat9 } from "fs/promises";
+import { createHash as createHash17, randomUUID as randomUUID6 } from "crypto";
+import { readFile as readFile30, readdir as readdir9, mkdir as mkdir30, lstat as lstat8, realpath as realpath15, stat as stat9 } from "fs/promises";
 import { readFileSync as readFileSync10 } from "fs";
 import { tmpdir as tmpdir5 } from "os";
-import { isAbsolute as isAbsolute11, join as join43, relative as relative5, resolve as resolve10, sep as sep3 } from "path";
+import { isAbsolute as isAbsolute11, join as join46, relative as relative5, resolve as resolve11, sep as sep3 } from "path";
 init_logger();
 
 // src/agent/artifact-context.ts
 init_atomic_write();
-import { createHash as createHash6 } from "crypto";
-import { chmod as chmod5, lstat as lstat2, mkdir as mkdir16, readFile as readFile16, readdir as readdir6, realpath as realpath8 } from "fs/promises";
+import { createHash as createHash7 } from "crypto";
+import { chmod as chmod6, lstat as lstat3, mkdir as mkdir17, readFile as readFile17, readdir as readdir6, realpath as realpath8 } from "fs/promises";
 import { homedir as homedir8 } from "os";
-import { isAbsolute as isAbsolute5, join as join27, relative, sep } from "path";
+import { isAbsolute as isAbsolute5, join as join30, relative, sep } from "path";
 
 // src/agent/subagents/types.ts
-import { createHash as createHash5 } from "crypto";
+import { createHash as createHash6 } from "crypto";
 function subagentThreadId(agent) {
   if (agent.threadId) return agent.threadId;
   const match = /^broker:[^:]+:([^:\s]{1,200})$/u.exec(agent.agentId);
@@ -14091,7 +14497,7 @@ var SubagentAgentNotFoundError = class extends Error {
   agentId;
 };
 function subagentRouteFingerprint(route) {
-  return createHash5("sha256").update(JSON.stringify({
+  return createHash6("sha256").update(JSON.stringify({
     id: route.id,
     provider: route.provider,
     model: route.model,
@@ -14106,18 +14512,18 @@ function subagentRouteFingerprint(route) {
 
 // src/agent/artifact-context.ts
 function artifactContextDirectory(env = process.env) {
-  return env.ARG_BRIDGE_ARTIFACT_CONTEXT_DIR || join27(homedir8(), ".lark-channel", "artifact-contexts");
+  return env.ARG_BRIDGE_ARTIFACT_CONTEXT_DIR || join30(homedir8(), ".lark-channel", "artifact-contexts");
 }
 async function bindThreadArtifactDelivery(threadId, delivery, allowedRoots, env = process.env) {
   if (!threadId || !delivery?.scope || !delivery.socketPath || !delivery.token) return;
-  const directory = join27(artifactContextDirectory(env), digest(threadId));
-  await mkdir16(directory, { recursive: true, mode: 448 });
+  const directory = join30(artifactContextDirectory(env), digest(threadId));
+  await mkdir17(directory, { recursive: true, mode: 448 });
   for (const path of [artifactContextDirectory(env), directory]) {
-    const info = await lstat2(path);
+    const info = await lstat3(path);
     if (!info.isDirectory() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid)) {
       throw new Error("Unsafe Bridge artifact context directory");
     }
-    await chmod5(path, 448);
+    await chmod6(path, 448);
   }
   const context = {
     version: 1,
@@ -14126,7 +14532,7 @@ async function bindThreadArtifactDelivery(threadId, delivery, allowedRoots, env 
     allowedRoots: [...new Set(allowedRoots)]
   };
   await writeFileAtomic(
-    join27(directory, `${digest(`${delivery.socketPath}\0${delivery.scope}`)}.json`),
+    join30(directory, `${digest(`${delivery.socketPath}\0${delivery.scope}`)}.json`),
     `${JSON.stringify(context)}
 `,
     { mode: 384 }
@@ -14135,7 +14541,7 @@ async function bindThreadArtifactDelivery(threadId, delivery, allowedRoots, env 
 async function readThreadArtifactDelivery(env = process.env, cwd = process.cwd()) {
   const threadId = env.CODEX_THREAD_ID;
   if (!threadId) return void 0;
-  const directory = join27(artifactContextDirectory(env), digest(threadId));
+  const directory = join30(artifactContextDirectory(env), digest(threadId));
   if (!await privateDirectory(artifactContextDirectory(env))) return void 0;
   const current = await realpath8(cwd).catch(() => void 0);
   if (!current) return void 0;
@@ -14144,10 +14550,10 @@ async function readThreadArtifactDelivery(env = process.env, cwd = process.cwd()
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
     try {
-      const path = join27(directory, name);
-      const info = await lstat2(path);
+      const path = join30(directory, name);
+      const info = await lstat3(path);
       if (!info.isFile() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid) || !privateMode(info.mode) || info.size > 65536) continue;
-      const context = JSON.parse(await readFile16(path, "utf8"));
+      const context = JSON.parse(await readFile17(path, "utf8"));
       const delivery = context.delivery;
       if (context.version !== 1 || context.threadId !== threadId || !delivery || typeof delivery.scope !== "string" || !delivery.scope || typeof delivery.socketPath !== "string" || !delivery.socketPath || typeof delivery.token !== "string" || !delivery.token || !Array.isArray(context.allowedRoots)) continue;
       if (env.ARG_BRIDGE_ARTIFACT_SCOPE && delivery.scope !== env.ARG_BRIDGE_ARTIFACT_SCOPE) continue;
@@ -14171,34 +14577,34 @@ async function readThreadArtifactDelivery(env = process.env, cwd = process.cwd()
 }
 async function bindArtifactWorkerState(stateFile, delivery, env = process.env) {
   if (!delivery.scope) return;
-  const directory = join27(artifactContextDirectory(env), "workers");
-  await mkdir16(directory, { recursive: true, mode: 448 });
+  const directory = join30(artifactContextDirectory(env), "workers");
+  await mkdir17(directory, { recursive: true, mode: 448 });
   for (const path of [artifactContextDirectory(env), directory]) {
-    const info = await lstat2(path);
+    const info = await lstat3(path);
     if (!info.isDirectory() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid)) throw new Error("Unsafe Bridge worker context directory");
-    await chmod5(path, 448);
+    await chmod6(path, 448);
   }
   await writeFileAtomic(
-    join27(directory, `${digest(`${stateFile}\0${delivery.socketPath}\0${delivery.scope}`)}.json`),
+    join30(directory, `${digest(`${stateFile}\0${delivery.socketPath}\0${delivery.scope}`)}.json`),
     `${JSON.stringify({ version: 1, stateFile, delivery })}
 `,
     { mode: 384 }
   );
 }
 async function readWorkerArtifactDeliveries(threadId, env, cwd) {
-  const directory = join27(artifactContextDirectory(env), "workers");
+  const directory = join30(artifactContextDirectory(env), "workers");
   const candidates = [];
   if (!await privateDirectory(directory)) return candidates;
   const names = await readdir6(directory).catch(() => []);
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
     try {
-      const entry = JSON.parse(await readPrivateFile(join27(directory, name), 65536));
-      const delivery = entry.delivery;
-      if (entry.version !== 1 || typeof entry.stateFile !== "string" || !isAbsolute5(entry.stateFile) || typeof delivery?.scope !== "string" || !delivery.scope || typeof delivery.socketPath !== "string" || !delivery.socketPath || typeof delivery.token !== "string" || !delivery.token) continue;
+      const entry2 = JSON.parse(await readPrivateFile(join30(directory, name), 65536));
+      const delivery = entry2.delivery;
+      if (entry2.version !== 1 || typeof entry2.stateFile !== "string" || !isAbsolute5(entry2.stateFile) || typeof delivery?.scope !== "string" || !delivery.scope || typeof delivery.socketPath !== "string" || !delivery.socketPath || typeof delivery.token !== "string" || !delivery.token) continue;
       if (env.ARG_BRIDGE_ARTIFACT_SCOPE && delivery.scope !== env.ARG_BRIDGE_ARTIFACT_SCOPE) continue;
       if (env.ARG_BRIDGE_ARTIFACT_SOCKET && delivery.socketPath !== env.ARG_BRIDGE_ARTIFACT_SOCKET) continue;
-      const state = JSON.parse(await readPrivateFile(entry.stateFile, 32 * 1024 * 1024));
+      const state = JSON.parse(await readPrivateFile(entry2.stateFile, 32 * 1024 * 1024));
       if (state.version !== 1 || !Array.isArray(state.workers)) continue;
       for (const worker of state.workers) {
         if (!worker?.agent || typeof worker.agent.agentId !== "string" || subagentThreadId(worker.agent) !== threadId || typeof worker.workspace !== "string") continue;
@@ -14211,13 +14617,13 @@ async function readWorkerArtifactDeliveries(threadId, env, cwd) {
   return [...new Map(candidates.map((delivery) => [`${delivery.socketPath}\0${delivery.scope}`, delivery])).values()];
 }
 async function readPrivateFile(path, maxBytes) {
-  const info = await lstat2(path);
+  const info = await lstat3(path);
   if (!info.isFile() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid) || !privateMode(info.mode) || info.size > maxBytes) throw new Error("Unsafe Bridge artifact context file");
-  return readFile16(path, "utf8");
+  return readFile17(path, "utf8");
 }
 async function privateDirectory(path) {
   try {
-    const info = await lstat2(path);
+    const info = await lstat3(path);
     return info.isDirectory() && !info.isSymbolicLink() && ownedByCurrentUser(info.uid) && privateMode(info.mode);
   } catch {
     return false;
@@ -14230,24 +14636,24 @@ async function artifactRelayThreadIds(socketPath, scopes, env = process.env) {
   const matches = (delivery) => delivery?.socketPath === socketPath && Boolean(delivery.scope && scopes.has(delivery.scope));
   for (const name of await readdir6(directory)) {
     if (!/^[a-f0-9]{64}$/u.test(name)) continue;
-    const child = join27(directory, name);
+    const child = join30(directory, name);
     if (!await privateDirectory(child)) continue;
     for (const file of await readdir6(child)) {
       if (!/^[a-f0-9]{64}\.json$/u.test(file)) continue;
       try {
-        const context = JSON.parse(await readPrivateFile(join27(child, file), 65536));
+        const context = JSON.parse(await readPrivateFile(join30(child, file), 65536));
         if (context.version === 1 && typeof context.threadId === "string" && matches(context.delivery)) ids.add(context.threadId);
       } catch {
       }
     }
   }
-  const workers = join27(directory, "workers");
+  const workers = join30(directory, "workers");
   if (await privateDirectory(workers)) for (const file of await readdir6(workers)) {
     if (!/^[a-f0-9]{64}\.json$/u.test(file)) continue;
     try {
-      const entry = JSON.parse(await readPrivateFile(join27(workers, file), 65536));
-      if (entry.version !== 1 || !matches(entry.delivery) || typeof entry.stateFile !== "string" || !isAbsolute5(entry.stateFile)) continue;
-      const state = JSON.parse(await readPrivateFile(entry.stateFile, 32 * 1024 * 1024));
+      const entry2 = JSON.parse(await readPrivateFile(join30(workers, file), 65536));
+      if (entry2.version !== 1 || !matches(entry2.delivery) || typeof entry2.stateFile !== "string" || !isAbsolute5(entry2.stateFile)) continue;
+      const state = JSON.parse(await readPrivateFile(entry2.stateFile, 32 * 1024 * 1024));
       if (state.version !== 1 || !Array.isArray(state.workers)) continue;
       for (const worker of state.workers) {
         if (!worker?.agent || typeof worker.agent.agentId !== "string") continue;
@@ -14260,7 +14666,7 @@ async function artifactRelayThreadIds(socketPath, scopes, env = process.env) {
   return [...ids];
 }
 function digest(value) {
-  return createHash6("sha256").update(value).digest("hex");
+  return createHash7("sha256").update(value).digest("hex");
 }
 function ownedByCurrentUser(uid) {
   return !process.getuid || uid === process.getuid();
@@ -14277,8 +14683,8 @@ function within(path, root) {
 init_atomic_write();
 
 // src/agent/structured/host.ts
-import { mkdir as mkdir17, lstat as lstat3, chmod as chmod6, open as open4, rm as rm13 } from "fs/promises";
-import { join as join28 } from "path";
+import { mkdir as mkdir18, lstat as lstat4, chmod as chmod7, open as open5, rm as rm14 } from "fs/promises";
+import { join as join31 } from "path";
 init_rpc();
 init_thread_handoff();
 init_logger();
@@ -14326,11 +14732,11 @@ async function connectCodexHostInternal(options, attempt) {
     options.cwd,
     { env: options.env }
   );
-  await mkdir17(directory, { recursive: true, mode: 448 });
-  const stat12 = await lstat3(directory);
+  await mkdir18(directory, { recursive: true, mode: 448 });
+  const stat12 = await lstat4(directory);
   if (stat12.isSymbolicLink() || !stat12.isDirectory() || process.getuid && stat12.uid !== process.getuid()) throw new Error("Unsafe structured runtime directory");
-  await chmod6(directory, 448);
-  const path = join28(directory, "server.sock");
+  await chmod7(directory, 448);
+  const path = join31(directory, "server.sock");
   const endpoint = `unix://${path}`;
   const url = `ws+unix://${path}:/`;
   if (options.fingerprint) {
@@ -14351,7 +14757,7 @@ async function connectCodexHostInternal(options, attempt) {
   let rpc;
   let socketIdentity;
   try {
-    socketIdentity = await lstat3(path);
+    socketIdentity = await lstat4(path);
     rpc = await RpcClient.connect(url, { codexHome: options.env.CODEX_HOME });
     clearHostFailure(directory);
   } catch {
@@ -14362,7 +14768,7 @@ async function connectCodexHostInternal(options, attempt) {
         `Codex App Server \u8FDE\u7EED\u542F\u52A8\u5931\u8D25 ${paused.failures} \u6B21\uFF1B\u5DF2\u6682\u505C ${Math.ceil(pausedForMs / 1e3)}s\uFF0C\u907F\u514D\u7EE7\u7EED\u5EFA\u7ACB\u65B0\u4F1A\u8BDD\u89E6\u53D1\u4F9B\u5E94\u5546\u98CE\u63A7\u3002\u8BF7\u68C0\u67E5 profile \u7684\u7F51\u7EDC/\u4EE3\u7406\u914D\u7F6E\uFF0C\u6216\u4FEE\u590D\u540E\u8FD0\u884C \`arg-bridge restart\`\u3002`
       );
     }
-    const logFile = await open4(join28(directory, "server.log"), "a", 384);
+    const logFile = await open5(join31(directory, "server.log"), "a", 384);
     const child = spawnProcess(options.binary, [
       "app-server",
       "--listen",
@@ -14395,7 +14801,7 @@ async function connectCodexHostInternal(options, attempt) {
       const breaker = recordHostFailure(directory);
       const retryInMs = Math.max(0, breaker.nextAttemptAt - Date.now());
       throw failure2 ?? new Error(
-        `Codex App Server did not become ready (failure ${breaker.failures}); next attempt in ${Math.ceil(retryInMs / 1e3)}s; inspect ${join28(directory, "server.log")}`
+        `Codex App Server did not become ready (failure ${breaker.failures}); next attempt in ${Math.ceil(retryInMs / 1e3)}s; inspect ${join31(directory, "server.log")}`
       );
     }
     clearHostFailure(directory);
@@ -14419,7 +14825,7 @@ async function connectCodexHostInternal(options, attempt) {
     if (attempt === 0 && socketIdentity && isUnusableServerError(error) && await waitForIdleSocket(directory)) {
       const original = socketIdentity;
       const recovered = await withHostConnectionLock(path, async () => {
-        const current = await lstat3(path);
+        const current = await lstat4(path);
         if (current.dev !== original.dev || current.ino !== original.ino || hostHasActiveClients(directory)) return false;
         const holders = findSocketHolders(directory);
         if (!holders.length) return false;
@@ -14429,8 +14835,8 @@ async function connectCodexHostInternal(options, attempt) {
           if (!await waitForExit(holder)) return false;
         }
         if (registered && !processAlive(registered.pid)) await forgetHost(options.profileDir, registered);
-        const leftover = await lstat3(path).catch(() => void 0);
-        if (leftover && leftover.dev === original.dev && leftover.ino === original.ino && !findSocketHolders(directory).length) await rm13(path, { force: true });
+        const leftover = await lstat4(path).catch(() => void 0);
+        if (leftover && leftover.dev === original.dev && leftover.ino === original.ino && !findSocketHolders(directory).length) await rm14(path, { force: true });
         return true;
       }).catch(() => false);
       if (!recovered) throw error;
@@ -14474,18 +14880,18 @@ async function findStaleHost(profileDir, directory, binary, fingerprint) {
 init_host_registry();
 
 // src/integrations/cc-switch.ts
-import { readFile as readFile17 } from "fs/promises";
+import { readFile as readFile18 } from "fs/promises";
 import { homedir as homedir9 } from "os";
-import { join as join29 } from "path";
+import { join as join32 } from "path";
 async function readCcSwitchState(env = process.env, options = {}) {
-  const settingsPath = join29(
-    env.CC_SWITCH_HOME?.trim() || join29(homedir9(), ".cc-switch"),
+  const settingsPath = join32(
+    env.CC_SWITCH_HOME?.trim() || join32(homedir9(), ".cc-switch"),
     "settings.json"
   );
   let currentProviderCodex;
   let error;
   try {
-    const parsed = JSON.parse(await readFile17(settingsPath, "utf8"));
+    const parsed = JSON.parse(await readFile18(settingsPath, "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const value = parsed.currentProviderCodex;
       if (typeof value === "string" && value.trim()) currentProviderCodex = value.trim();
@@ -14505,12 +14911,12 @@ async function readCcSwitchState(env = process.env, options = {}) {
   };
 }
 async function readCcSwitchCurrentProvider(env = process.env) {
-  const settingsPath = join29(
-    env.CC_SWITCH_HOME?.trim() || join29(homedir9(), ".cc-switch"),
+  const settingsPath = join32(
+    env.CC_SWITCH_HOME?.trim() || join32(homedir9(), ".cc-switch"),
     "settings.json"
   );
   try {
-    const parsed = JSON.parse(await readFile17(settingsPath, "utf8"));
+    const parsed = JSON.parse(await readFile18(settingsPath, "utf8"));
     const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.currentProviderCodex : void 0;
     return {
       providerId: typeof value === "string" && value.trim() ? value.trim() : null,
@@ -14573,12 +14979,12 @@ function errorMessage3(error) {
 }
 
 // src/integrations/cc-switch-provider.ts
-import { createHash as createHash8 } from "crypto";
+import { createHash as createHash9 } from "crypto";
 import { readFileSync as readFileSync6 } from "fs";
-import { chmod as chmod7, mkdir as mkdir18, readFile as readFile19, realpath as realpath9 } from "fs/promises";
+import { chmod as chmod8, mkdir as mkdir19, readFile as readFile20, realpath as realpath9 } from "fs/promises";
 import { createRequire } from "module";
 import { homedir as homedir11 } from "os";
-import { join as join31, parse, resolve as resolve7 } from "path";
+import { join as join34, parse, resolve as resolve8 } from "path";
 import { pathToFileURL } from "url";
 init_profile_schema();
 init_atomic_write();
@@ -14586,16 +14992,16 @@ init_atomic_write();
 // src/integrations/magpie-provider.ts
 init_host_registry();
 init_profile_schema();
-import { createHash as createHash7 } from "crypto";
-import { readFile as readFile18 } from "fs/promises";
+import { createHash as createHash8 } from "crypto";
+import { readFile as readFile19 } from "fs/promises";
 import { homedir as homedir10 } from "os";
-import { join as join30, resolve as resolve6 } from "path";
+import { join as join33, resolve as resolve7 } from "path";
 var MAGPIE_ENV_KEY = "MAGPIE_API_KEY";
 var MAGPIE_PLACEHOLDER_KEY = "magpie";
 var MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 function magpieConfigDir(env = process.env) {
-  return resolve6(
-    env.MAGPIE_CONFIG_DIR?.trim() || join30(env.XDG_CONFIG_HOME?.trim() || join30(homedir10(), ".config"), "magpie")
+  return resolve7(
+    env.MAGPIE_CONFIG_DIR?.trim() || join33(env.XDG_CONFIG_HOME?.trim() || join33(homedir10(), ".config"), "magpie")
   );
 }
 function gatewayBaseUrl(addr) {
@@ -14604,10 +15010,10 @@ function gatewayBaseUrl(addr) {
   return `${withScheme}/v1`;
 }
 async function readMagpieGateway(env = process.env) {
-  const path = join30(magpieConfigDir(env), "gateway.json");
+  const path = join33(magpieConfigDir(env), "gateway.json");
   let parsed;
   try {
-    parsed = JSON.parse(await readFile18(path, "utf8"));
+    parsed = JSON.parse(await readFile19(path, "utf8"));
   } catch (error) {
     throw new CcSwitchProviderError(
       "magpie-unavailable",
@@ -14673,9 +15079,9 @@ function modelIds(payload) {
   return result;
 }
 async function currentCodexModel(env) {
-  const home = env.CODEX_HOME?.trim() || join30(homedir10(), ".codex");
+  const home = env.CODEX_HOME?.trim() || join33(homedir10(), ".codex");
   try {
-    const text2 = await readFile18(join30(home, "config.toml"), "utf8");
+    const text2 = await readFile19(join33(home, "config.toml"), "utf8");
     const match = /^model\s*=\s*"([^"]+)"/mu.exec(text2);
     return match?.[1] ?? null;
   } catch {
@@ -14684,10 +15090,10 @@ async function currentCodexModel(env) {
 }
 async function readMagpieProviderCatalog(env = process.env, options = {}) {
   const gateway = await readMagpieGateway(env);
-  const path = join30(magpieConfigDir(env), "providers.json");
+  const path = join33(magpieConfigDir(env), "providers.json");
   let parsed;
   try {
-    parsed = JSON.parse(await readFile18(path, "utf8"));
+    parsed = JSON.parse(await readFile19(path, "utf8"));
   } catch (error2) {
     throw new CcSwitchProviderError(
       "magpie-unavailable",
@@ -14794,7 +15200,7 @@ async function resolveMagpieProvider(input = {}) {
   if (!validSubagentModel(model)) {
     throw new CcSwitchProviderError("model-missing", `Magpie \u6A21\u578B ID \u65E0\u6548\uFF1A${model}`);
   }
-  const configFingerprint = createHash7("sha256").update(JSON.stringify({
+  const configFingerprint = createHash8("sha256").update(JSON.stringify({
     gateway: catalog.gateway.baseUrl,
     provider: selected.id,
     models: selected.models
@@ -14818,8 +15224,8 @@ async function resolveMagpieProvider(input = {}) {
     supportsStandaloneWebSearch: null,
     credential: {
       status: "present",
-      sourcePath: join30(magpieConfigDir(env), "providers.json"),
-      fingerprint: createHash7("sha256").update(selected.id).digest("hex").slice(0, 16)
+      sourcePath: join33(magpieConfigDir(env), "providers.json"),
+      fingerprint: createHash8("sha256").update(selected.id).digest("hex").slice(0, 16)
     },
     configFingerprint,
     parentProviderId: null,
@@ -14915,11 +15321,11 @@ var CcSwitchProviderError = class extends Error {
   details;
 };
 function ccSwitchPaths(env = process.env) {
-  const root = resolve7(env.CC_SWITCH_HOME?.trim() || join31(homedir11(), ".cc-switch"));
+  const root = resolve8(env.CC_SWITCH_HOME?.trim() || join34(homedir11(), ".cc-switch"));
   return {
     root,
-    settingsPath: join31(root, "settings.json"),
-    databasePath: join31(root, "cc-switch.db")
+    settingsPath: join34(root, "settings.json"),
+    databasePath: join34(root, "cc-switch.db")
   };
 }
 async function readCcSwitchProviderCatalog(env = process.env) {
@@ -15023,7 +15429,7 @@ async function resolveCurrentCcSwitchCodexProvider(input = {}) {
   if (provider.httpHeaders && Object.keys(provider.httpHeaders).length > 0) {
     for (const [header, value] of Object.entries(provider.httpHeaders)) {
       if (!value.trim()) continue;
-      const envName = `ARG_BRIDGE_CCSWITCH_HEADER_${createHash8("sha256").update(header).digest("hex").slice(0, 12).toUpperCase()}`;
+      const envName = `ARG_BRIDGE_CCSWITCH_HEADER_${createHash9("sha256").update(header).digest("hex").slice(0, 12).toUpperCase()}`;
       credential.envHttpHeaders[header] = envName;
       credential.credentials[envName] = value;
     }
@@ -15047,9 +15453,9 @@ async function resolveCurrentCcSwitchCodexProvider(input = {}) {
   const activeConfig = parsed.activeConfig;
   const mismatches = configMismatches(parsed.config, activeConfig, providerId);
   const credentialStatus = credential.status;
-  const credentialFingerprint = credential.value ? createHash8("sha256").update(credential.value).digest("hex").slice(0, 16) : null;
-  const credentialSetFingerprint = createHash8("sha256").update(JSON.stringify(Object.entries(credential.credentials).sort())).digest("hex").slice(0, 16);
-  const configFingerprint = createHash8("sha256").update(JSON.stringify({
+  const credentialFingerprint = credential.value ? createHash9("sha256").update(credential.value).digest("hex").slice(0, 16) : null;
+  const credentialSetFingerprint = createHash9("sha256").update(JSON.stringify(Object.entries(credential.credentials).sort())).digest("hex").slice(0, 16);
+  const configFingerprint = createHash9("sha256").update(JSON.stringify({
     providerId: selectedId,
     codexProviderId: providerId,
     model,
@@ -15121,10 +15527,10 @@ async function materializeCcSwitchBrokerRuntime(input) {
             unavailable.push(`${target.providerId}/${model}: \u672A\u5217\u5165\u6A21\u578B\u76EE\u5F55`);
             continue;
           }
-          const key = createHash8("sha256").update(`${provider.summary.configFingerprint}:${model}${input.dsh ? ":dsh" : ""}`).digest("hex");
-          const healthFile = join31(input.stateDir, "route-health", `${key}.json`);
+          const key = createHash9("sha256").update(`${provider.summary.configFingerprint}:${model}${input.dsh ? ":dsh" : ""}`).digest("hex");
+          const healthFile = join34(input.stateDir, "route-health", `${key}.json`);
           try {
-            const health = JSON.parse(await readFile19(healthFile, "utf8"));
+            const health = JSON.parse(await readFile20(healthFile, "utf8"));
             if (typeof health.retryAt === "number" && health.retryAt > Date.now()) {
               unavailable.push(`${target.providerId}/${model}: \u51B7\u5374\u4E2D`);
               continue;
@@ -15188,7 +15594,7 @@ async function materializeResolvedBrokerRuntime(input, resolved) {
   const selectedEffort = preference?.reasoningEffort ?? (runtimePolicy.role === "side" ? runtimePolicy.sideReasoningEffort : void 0);
   const reasoningEffort = selectedEffort && selectedEffort !== "inherit" ? normalizeReasoningEffort(selectedEffort) : summary.reasoningEffort ? normalizeReasoningEffort(summary.reasoningEffort) : void 0;
   const webSearch = resolveWebSearchPolicy(summary, runtimePolicy.webSearch);
-  const policyFingerprint2 = createHash8("sha256").update(JSON.stringify({
+  const policyFingerprint2 = createHash9("sha256").update(JSON.stringify({
     config: summary.configFingerprint,
     role: runtimePolicy.role,
     webSearch: runtimePolicy.webSearch,
@@ -15219,29 +15625,29 @@ async function materializeResolvedBrokerRuntime(input, resolved) {
     ccSwitchProviderId: summary.id,
     source: origin
   };
-  const workspaceRoot = await realpath9(input.cwd).catch(() => resolve7(input.cwd));
-  if (!workspaceRoot || workspaceRoot === parse(workspaceRoot).root || workspaceRoot === resolve7(homedir11())) {
+  const workspaceRoot = await realpath9(input.cwd).catch(() => resolve8(input.cwd));
+  if (!workspaceRoot || workspaceRoot === parse(workspaceRoot).root || workspaceRoot === resolve8(homedir11())) {
     throw new CcSwitchProviderError(
       "workspace-invalid",
       "Broker workspace \u4E0D\u80FD\u662F\u6587\u4EF6\u7CFB\u7EDF\u6839\u76EE\u5F55\u6216\u7528\u6237 home\uFF1B\u8BF7\u5728\u5177\u4F53\u9879\u76EE\u76EE\u5F55\u4E2D\u542F\u52A8\u5B50\u4EE3\u7406"
     );
   }
-  const configPath = join31(
+  const configPath = join34(
     input.stateDir,
     origin,
     `broker-${policyFingerprint2.slice(0, 16)}-${runtimePolicy.role}.json`
   );
-  await mkdir18(resolve7(input.stateDir, origin), { recursive: true, mode: 448 });
-  await chmod7(resolve7(input.stateDir, origin), 448).catch(() => {
+  await mkdir19(resolve8(input.stateDir, origin), { recursive: true, mode: 448 });
+  await chmod8(resolve8(input.stateDir, origin), 448).catch(() => {
   });
-  const dataDir = join31(
+  const dataDir = join34(
     input.stateDir,
     origin,
     "mixagents-data",
     policyFingerprint2.slice(0, 16)
   );
-  await mkdir18(dataDir, { recursive: true, mode: 448 });
-  await chmod7(dataDir, 448).catch(() => {
+  await mkdir19(dataDir, { recursive: true, mode: 448 });
+  await chmod8(dataDir, 448).catch(() => {
   });
   const codexBin = input.dsh ? void 0 : await materializeManagedCodexLauncher({
     stateDir: input.stateDir,
@@ -15310,9 +15716,9 @@ function resolveDshWireApi(summary, override) {
   }
 }
 async function materializeManagedCodexLauncher(input) {
-  const wrapperDir = join31(input.stateDir, input.origin, "codex-wrapper");
-  await mkdir18(wrapperDir, { recursive: true, mode: 448 });
-  await chmod7(wrapperDir, 448).catch(() => {
+  const wrapperDir = join34(input.stateDir, input.origin, "codex-wrapper");
+  await mkdir19(wrapperDir, { recursive: true, mode: 448 });
+  await chmod8(wrapperDir, 448).catch(() => {
   });
   const overrides = [
     ...input.webSearch === "disabled" ? ["-c", 'web_search="disabled"'] : [],
@@ -15328,7 +15734,7 @@ async function materializeManagedCodexLauncher(input) {
   ];
   if (overrides.length === 0) return input.codexBin;
   const name = `managed-${input.role}-${input.fingerprint.slice(0, 16)}`;
-  const launcherPath = join31(wrapperDir, `${name}.mjs`);
+  const launcherPath = join34(wrapperDir, `${name}.mjs`);
   const launcher = [
     "#!/usr/bin/env node",
     // Native spawn cannot launch npm .cmd shims on Windows. Resolve from the
@@ -15362,10 +15768,10 @@ async function materializeManagedCodexLauncher(input) {
     ""
   ].join("\n");
   await writeFileAtomic(launcherPath, launcher, { mode: 448 });
-  await chmod7(launcherPath, 448).catch(() => {
+  await chmod8(launcherPath, 448).catch(() => {
   });
   if (process.platform !== "win32") return launcherPath;
-  const commandPath = join31(wrapperDir, `${name}.cmd`);
+  const commandPath = join34(wrapperDir, `${name}.cmd`);
   await writeFileAtomic(
     commandPath,
     `@echo off\r
@@ -15568,7 +15974,7 @@ function collectLegacyProviderValues(settings, appType) {
   const add = (value) => {
     if (Array.isArray(value)) values.push(...value);
     else if (isRecord3(value)) {
-      for (const entry of Object.values(value)) add(entry);
+      for (const entry2 of Object.values(value)) add(entry2);
     }
   };
   add(settings.providers);
@@ -15596,7 +16002,7 @@ function parseSelectedConfig(record, codexHome) {
     );
   }
   const config = parseCodexConfigSummary(configText);
-  const activeConfig = codexHome ? parseCodexConfigSummary(readConfigTextSync(join31(codexHome, "config.toml"))) : void 0;
+  const activeConfig = codexHome ? parseCodexConfigSummary(readConfigTextSync(join34(codexHome, "config.toml"))) : void 0;
   return { config, ...activeConfig ? { activeConfig } : {} };
 }
 function resolveCredential(providerId, provider, settingsConfig, configText) {
@@ -15683,8 +16089,8 @@ function configuredProviderModels(settings, config, providerId) {
   }
   for (const list of [settings.models, settings.availableModels, settings.available_models]) {
     if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      add(isRecord3(entry) ? entry.id ?? entry.model : entry);
+    for (const entry2 of list) {
+      add(isRecord3(entry2) ? entry2.id ?? entry2.model : entry2);
     }
   }
   return [...models];
@@ -15765,7 +16171,7 @@ function safeHostname(value) {
 }
 async function readSettingsJson(path) {
   try {
-    return parseJsonRecord(await readFile19(path, "utf8"), path);
+    return parseJsonRecord(await readFile20(path, "utf8"), path);
   } catch {
     return void 0;
   }
@@ -15811,18 +16217,18 @@ init_profile_schema();
 
 // src/integrations/broker-routes.ts
 init_atomic_write();
-import { chmod as chmod8, mkdir as mkdir19, readFile as readFile20 } from "fs/promises";
+import { chmod as chmod9, mkdir as mkdir20, readFile as readFile21 } from "fs/promises";
 import { homedir as homedir12 } from "os";
-import { dirname as dirname17, join as join32 } from "path";
+import { dirname as dirname18, join as join35 } from "path";
 function brokerRoutesPath(env = process.env) {
-  const configHome = env.XDG_CONFIG_HOME?.trim() || join32(homedir12(), ".config");
-  return join32(configHome, "arg-bridge", "broker-routes.json");
+  const configHome = env.XDG_CONFIG_HOME?.trim() || join35(homedir12(), ".config");
+  return join35(configHome, "arg-bridge", "broker-routes.json");
 }
 async function loadBrokerRouteMap(env = process.env) {
   const path = brokerRoutesPath(env);
   let raw;
   try {
-    raw = await readFile20(path, "utf8");
+    raw = await readFile21(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { path };
     return { path, error: `\u65E0\u6CD5\u8BFB\u53D6 ${path}: ${errorMessage4(error)}` };
@@ -15855,14 +16261,14 @@ function parseBrokerRouteMap(input) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`providers.${provider} must be an object`);
     }
-    const entry = value;
-    for (const key of Object.keys(entry)) {
+    const entry2 = value;
+    for (const key of Object.keys(entry2)) {
       if (key !== "readRoute" && key !== "writeRoute") {
         throw new Error(`providers.${provider}.${key} is not allowed`);
       }
     }
-    const readRoute = routeId(entry.readRoute, `providers.${provider}.readRoute`);
-    const writeRoute = routeId(entry.writeRoute, `providers.${provider}.writeRoute`);
+    const readRoute = routeId(entry2.readRoute, `providers.${provider}.readRoute`);
+    const writeRoute = routeId(entry2.writeRoute, `providers.${provider}.writeRoute`);
     providers[provider] = {
       ...readRoute ? { readRoute } : {},
       ...writeRoute ? { writeRoute } : {}
@@ -15878,10 +16284,10 @@ function parseBrokerRouteMap(input) {
 async function saveBrokerRouteMap(config, env = process.env) {
   const path = brokerRoutesPath(env);
   const checked = parseBrokerRouteMap(config);
-  await mkdir19(dirname17(path), { recursive: true, mode: 448 });
+  await mkdir20(dirname18(path), { recursive: true, mode: 448 });
   await writeFileAtomic(path, `${JSON.stringify(checked, null, 2)}
 `, { mode: 384 });
-  await chmod8(path, 384).catch(() => {
+  await chmod9(path, 384).catch(() => {
   });
   return path;
 }
@@ -15914,10 +16320,10 @@ init_atomic_write();
 init_provider_recovery();
 import { existsSync as existsSync6 } from "fs";
 import { createRequire as createRequire2 } from "module";
-import { basename as basename5, isAbsolute as isAbsolute6 } from "path";
+import { basename as basename6, isAbsolute as isAbsolute6 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
-import { mkdir as mkdir20 } from "fs/promises";
-import { dirname as dirname18 } from "path";
+import { mkdir as mkdir21 } from "fs/promises";
+import { dirname as dirname19 } from "path";
 
 // src/agent/subagents/mcp-client.ts
 import { createInterface as createInterface5 } from "readline";
@@ -16192,29 +16598,29 @@ var MixAgentsBrokerBackend = class {
     const client = await this.ensureClient();
     const result = await client.callTool("routes", {}, { timeoutMs: 3e4, signal });
     const raw = Array.isArray(result.routes) ? result.routes : [];
-    return raw.flatMap((entry) => {
-      if (!isRecord4(entry)) return [];
-      const id = stringValue2(entry.id);
-      const provider = stringValue2(entry.provider);
-      const model = stringValue2(entry.model);
+    return raw.flatMap((entry2) => {
+      if (!isRecord4(entry2)) return [];
+      const id = stringValue2(entry2.id);
+      const provider = stringValue2(entry2.provider);
+      const model = stringValue2(entry2.model);
       if (!id || !provider || !model) return [];
-      const maxAccess = entry.maxAccess === "workspace-write" ? "workspace-write" : "read-only";
+      const maxAccess = entry2.maxAccess === "workspace-write" ? "workspace-write" : "read-only";
       return [{
         id,
-        ...stringValue2(entry.description) ? { description: stringValue2(entry.description) } : {},
+        ...stringValue2(entry2.description) ? { description: stringValue2(entry2.description) } : {},
         provider,
         model,
         maxAccess,
-        available: entry.available !== false,
-        missingEnvironment: stringArray2(entry.missingEnvironment),
-        tags: stringArray2(entry.tags),
-        ...stringValue2(entry.backend) ? { backend: stringValue2(entry.backend) } : {},
-        default: entry.default === true,
-        ...stringValue2(entry.selectionReason) ? { selectionReason: stringValue2(entry.selectionReason) } : {},
-        ...stringValue2(entry.revision) ? { revision: stringValue2(entry.revision) } : {},
-        ...stringValue2(entry.targetFingerprint) ? { targetFingerprint: stringValue2(entry.targetFingerprint) } : {},
-        ...stringValue2(entry.ccSwitchProviderId) ? { ccSwitchProviderId: stringValue2(entry.ccSwitchProviderId) } : {},
-        ...entry.source === "cc-switch" || entry.source === "magpie" || entry.source === "broker-config" ? { source: entry.source } : {}
+        available: entry2.available !== false,
+        missingEnvironment: stringArray2(entry2.missingEnvironment),
+        tags: stringArray2(entry2.tags),
+        ...stringValue2(entry2.backend) ? { backend: stringValue2(entry2.backend) } : {},
+        default: entry2.default === true,
+        ...stringValue2(entry2.selectionReason) ? { selectionReason: stringValue2(entry2.selectionReason) } : {},
+        ...stringValue2(entry2.revision) ? { revision: stringValue2(entry2.revision) } : {},
+        ...stringValue2(entry2.targetFingerprint) ? { targetFingerprint: stringValue2(entry2.targetFingerprint) } : {},
+        ...stringValue2(entry2.ccSwitchProviderId) ? { ccSwitchProviderId: stringValue2(entry2.ccSwitchProviderId) } : {},
+        ...entry2.source === "cc-switch" || entry2.source === "magpie" || entry2.source === "broker-config" ? { source: entry2.source } : {}
       }];
     });
   }
@@ -16362,7 +16768,7 @@ var MixAgentsBrokerBackend = class {
   async recordRouteFailure(message2) {
     if (!this.runtime?.healthFile) return;
     if (!isTransientProviderError({ message: message2 }) && !/unauthori[sz]ed|forbidden|invalid.*key|model.*(?:not found|not supported|does not exist)|insufficient.*(?:quota|balance)/i.test(message2)) return;
-    await mkdir20(dirname18(this.runtime.healthFile), { recursive: true, mode: 448 });
+    await mkdir21(dirname19(this.runtime.healthFile), { recursive: true, mode: 448 });
     await writeFileAtomic(this.runtime.healthFile, JSON.stringify({ retryAt: Date.now() + 12e4 }), { mode: 384 });
   }
   async readAgentMailboxSnapshot(client, agentId, signal) {
@@ -16374,7 +16780,7 @@ var MixAgentsBrokerBackend = class {
       timeoutMs: 1e4
     });
     const snapshot = Array.isArray(result.agents) ? result.agents.find(
-      (entry) => isRecord4(entry) && stringValue2(entry.agentId) === agentId
+      (entry2) => isRecord4(entry2) && stringValue2(entry2.agentId) === agentId
     ) : void 0;
     if (!isRecord4(snapshot)) throw new SubagentAgentNotFoundError(agentId);
     return snapshot;
@@ -16702,7 +17108,7 @@ function supportsLegacyInstalledMixAgentsBroker(version = process.versions.node)
   return major > 22 || major === 22 && minor >= 19;
 }
 function isGeneratedRuntimeBrokerLaunch(launch) {
-  const candidates = [launch.command, ...launch.args].map((value) => basename5(value).toLowerCase()).filter(Boolean);
+  const candidates = [launch.command, ...launch.args].map((value) => basename6(value).toLowerCase()).filter(Boolean);
   return candidates.some(
     (value) => /^(?:mixagents-broker(?:-mcp)?|arg-bridge-mixagents-(?:mcp|broker(?:-mcp)?))(?:\.(?:mjs|cjs|js|cmd|exe))?$/u.test(value)
   );
@@ -16838,7 +17244,7 @@ function numericVersion(value) {
 
 // src/agent/subagents/registry.ts
 import { homedir as homedir13 } from "os";
-import { join as join33 } from "path";
+import { join as join36 } from "path";
 async function resolveSubagents(input) {
   const env = input.env ?? process.env;
   const config = input.subagents ?? DEFAULT_SUBAGENT_CONFIG;
@@ -16998,8 +17404,8 @@ function forkFallback(base, routes, reason) {
   };
 }
 function defaultGeneratedRuntimeDir(env) {
-  const stateHome = env.XDG_STATE_HOME?.trim() || join33(homedir13(), ".local", "state");
-  return join33(stateHome, "arg-bridge", "cc-switch-runtime");
+  const stateHome = env.XDG_STATE_HOME?.trim() || join36(homedir13(), ".local", "state");
+  return join36(stateHome, "arg-bridge", "cc-switch-runtime");
 }
 function selectSubagentRoute(input) {
   const access3 = input.access ?? "read-only";
@@ -17046,9 +17452,9 @@ function errorMessage6(error) {
 }
 
 // src/agent/subagents/broker-tools.ts
-import { createHash as createHash9 } from "crypto";
+import { createHash as createHash10 } from "crypto";
 import { readFileSync as readFileSync7 } from "fs";
-import { lstat as lstat4, realpath as realpath10 } from "fs/promises";
+import { lstat as lstat5, realpath as realpath10 } from "fs/promises";
 import { isAbsolute as isAbsolute7, parse as parse2, relative as relative2 } from "path";
 init_atomic_write();
 var BROKER_TOOL_VERSION = 1;
@@ -17932,7 +18338,7 @@ async function canonicalWorkspace(requested, fallback) {
   if (!isAbsolute7(value)) throw new Error("workspace must be an absolute path");
   const canonical = await realpath10(value).catch(() => void 0);
   if (!canonical) throw new Error(`workspace does not exist: ${value}`);
-  const info = await lstat4(canonical);
+  const info = await lstat5(canonical);
   if (!info.isDirectory()) throw new Error("workspace must be a directory");
   if (canonical === parse2(canonical).root) throw new Error("workspace cannot be a filesystem root");
   return canonical;
@@ -17986,7 +18392,7 @@ function numberValue3(value, minimum, maximum) {
   return value;
 }
 function backendConfigKey(config) {
-  return createHash9("sha256").update(JSON.stringify(config.mixagents ?? {})).digest("hex");
+  return createHash10("sha256").update(JSON.stringify(config.mixagents ?? {})).digest("hex");
 }
 function safeError(error) {
   return truncate2(redactSecrets(error instanceof Error ? error.message : String(error)), 8e3);
@@ -18015,19 +18421,19 @@ function readStateFile(path) {
 }
 
 // src/integrations/project-rsi.ts
-import { createHash as createHash10 } from "crypto";
-import { lstat as lstat5, mkdtemp, readFile as readFile21, readdir as readdir7, realpath as realpath11, rm as rm14, stat as stat7, writeFile as writeFile9, mkdir as mkdir21 } from "fs/promises";
+import { createHash as createHash11 } from "crypto";
+import { lstat as lstat6, mkdtemp, readFile as readFile22, readdir as readdir7, realpath as realpath11, rm as rm15, stat as stat7, writeFile as writeFile9, mkdir as mkdir22 } from "fs/promises";
 import { homedir as homedir14, tmpdir as tmpdir3 } from "os";
-import { dirname as dirname19, isAbsolute as isAbsolute8, join as join34, parse as parse3, relative as relative3, resolve as resolve8 } from "path";
-var CONFIG_RELATIVE_PATH = join34(".project-rsi", "config.json");
-var EVIDENCE_RELATIVE_PATH = join34(".agent", "rsi");
+import { dirname as dirname20, isAbsolute as isAbsolute8, join as join37, parse as parse3, relative as relative3, resolve as resolve9 } from "path";
+var CONFIG_RELATIVE_PATH = join37(".project-rsi", "config.json");
+var EVIDENCE_RELATIVE_PATH = join37(".agent", "rsi");
 var MAX_CONFIG_BYTES = 256 * 1024;
 var MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 async function discoverProjectRsi(cwd, configuredRoot) {
   if (configuredRoot) {
     const root = await canonicalSafeProjectRoot(configuredRoot);
     if (!root) return void 0;
-    const configPath = join34(root, CONFIG_RELATIVE_PATH);
+    const configPath = join37(root, CONFIG_RELATIVE_PATH);
     try {
       return await readProject(root, configPath);
     } catch (error) {
@@ -18035,12 +18441,12 @@ async function discoverProjectRsi(cwd, configuredRoot) {
       throw error;
     }
   }
-  let current = resolve8(cwd);
+  let current = resolve9(cwd);
   for (; ; ) {
-    const configPath = join34(current, CONFIG_RELATIVE_PATH);
+    const configPath = join37(current, CONFIG_RELATIVE_PATH);
     const exists2 = await stat7(configPath).then((info) => info.isFile()).catch(() => false);
     if (!exists2) {
-      const parent2 = dirname19(current);
+      const parent2 = dirname20(current);
       if (parent2 === current) return void 0;
       current = parent2;
       continue;
@@ -18050,7 +18456,7 @@ async function discoverProjectRsi(cwd, configuredRoot) {
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    const parent = dirname19(current);
+    const parent = dirname20(current);
     if (parent === current) return void 0;
     current = parent;
   }
@@ -18099,7 +18505,7 @@ async function projectRsiStatus(config, cwd) {
   const validatorPath = resolveValidatorPath(project, config);
   const validatorState = !validatorPath ? "missing" : !validatorPath.includes("/") ? "unknown" : await isRegularFile(validatorPath) ? "available" : "missing";
   const runnerCommand = config.runnerCommand ?? project.config.runner?.command ?? project.config.runner?.path;
-  const runnerState = !runnerCommand ? "missing" : !runnerCommand.includes("/") ? "unknown" : await isRegularFile(resolve8(project.root, runnerCommand)) ? "available" : "missing";
+  const runnerState = !runnerCommand ? "missing" : !runnerCommand.includes("/") ? "unknown" : await isRegularFile(resolve9(project.root, runnerCommand)) ? "available" : "missing";
   const latest = await latestRsiRun(project);
   return {
     ...base,
@@ -18161,13 +18567,13 @@ async function writeRsiReviewEvidence(runDir, review) {
     access: review.access,
     agentId: review.agentId,
     verdict: redactSecrets(review.verdict).slice(0, 80),
-    responseHash: createHash10("sha256").update(safeResponse).digest("hex"),
+    responseHash: createHash11("sha256").update(safeResponse).digest("hex"),
     response: safeResponse.slice(0, 16e3),
     startedAt: review.startedAt,
     completedAt: review.completedAt
   };
-  const path = join34(runDir, "review.json");
-  await mkdir21(runDir, { recursive: true, mode: 448 });
+  const path = join37(runDir, "review.json");
+  await mkdir22(runDir, { recursive: true, mode: 448 });
   await writeFile9(path, `${JSON.stringify(body, null, 2)}
 `, { mode: 384 });
   return path;
@@ -18218,8 +18624,8 @@ async function runUpstreamRsi(project, task, config, context, signal) {
     };
   }
   if (signal?.aborted) throw abortError3();
-  const tempDir = await mkdtemp(join34(tmpdir3(), "arg-bridge-rsi-run-"));
-  const requestPath = join34(tempDir, "request.json");
+  const tempDir = await mkdtemp(join37(tmpdir3(), "arg-bridge-rsi-run-"));
+  const requestPath = join37(tempDir, "request.json");
   await writeFile9(requestPath, `${JSON.stringify({
     version: 1,
     task: redactSecrets(task).slice(0, 16e3),
@@ -18261,7 +18667,7 @@ async function runUpstreamRsi(project, task, config, context, signal) {
       reason: code === 0 ? "runner exitCode=0" : errorOutput || output || `runner exitCode=${code ?? "signal"}`
     };
   } finally {
-    await rm14(tempDir, { recursive: true, force: true });
+    await rm15(tempDir, { recursive: true, force: true });
   }
 }
 async function readProject(root, configPath) {
@@ -18273,7 +18679,7 @@ async function readProject(root, configPath) {
   if (!safeRoot) throw new Error(`\u4E0D\u5B89\u5168\u7684 Project RSI \u6839\u76EE\u5F55\uFF1A${root}`);
   let parsed;
   try {
-    parsed = JSON.parse(await readFile21(configPath, "utf8"));
+    parsed = JSON.parse(await readFile22(configPath, "utf8"));
   } catch (error) {
     throw new Error(`\u65E0\u6CD5\u89E3\u6790 Project RSI \u914D\u7F6E ${configPath}: ${safeError2(error)}`);
   }
@@ -18282,13 +18688,13 @@ async function readProject(root, configPath) {
   }
   const config = parsed;
   if (config.projectRoot) {
-    const declared = resolve8(safeRoot, config.projectRoot);
+    const declared = resolve9(safeRoot, config.projectRoot);
     const canonicalDeclared = await realpath11(declared).catch(() => void 0);
     if (canonicalDeclared !== safeRoot) {
       throw new Error("Project RSI \u914D\u7F6E\u4E2D\u7684 projectRoot \u4E0E\u53D1\u73B0\u76EE\u5F55\u4E0D\u4E00\u81F4");
     }
   }
-  const evidence = typeof config.runsDir === "string" && config.runsDir.trim() ? resolve8(safeRoot, config.runsDir) : join34(safeRoot, EVIDENCE_RELATIVE_PATH, "runs");
+  const evidence = typeof config.runsDir === "string" && config.runsDir.trim() ? resolve9(safeRoot, config.runsDir) : join37(safeRoot, EVIDENCE_RELATIVE_PATH, "runs");
   if (!isWithin(safeRoot, evidence)) throw new Error("Project RSI runsDir \u8D85\u51FA\u9879\u76EE\u6839\u76EE\u5F55");
   return {
     root: safeRoot,
@@ -18299,14 +18705,14 @@ async function readProject(root, configPath) {
 }
 async function canonicalSafeProjectRoot(input) {
   if (!input.trim()) return void 0;
-  const candidate = resolve8(input);
+  const candidate = resolve9(input);
   if (!isAbsolute8(candidate) || candidate === parse3(candidate).root) return void 0;
   const canonical = await realpath11(candidate).catch(() => void 0);
   if (!canonical) return void 0;
-  const home = resolve8(homedir14());
+  const home = resolve9(homedir14());
   if (canonical === home || canonical === parse3(canonical).root) return void 0;
-  if (dirname19(canonical) === parse3(canonical).root) return void 0;
-  const info = await lstat5(canonical);
+  if (dirname20(canonical) === parse3(canonical).root) return void 0;
+  const info = await lstat6(canonical);
   return info.isDirectory() && !info.isSymbolicLink() ? canonical : void 0;
 }
 async function listRuns(project) {
@@ -18318,37 +18724,37 @@ async function listRuns(project) {
     throw error;
   }
   const runs = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const dir = join34(project.evidenceDir, entry.name);
-    const manifestPath = join34(dir, "manifest.json");
+  for (const entry2 of entries) {
+    if (!entry2.isDirectory()) continue;
+    const dir = join37(project.evidenceDir, entry2.name);
+    const manifestPath = join37(dir, "manifest.json");
     const info = await stat7(manifestPath).catch(() => void 0);
     if (!info?.isFile() || info.size > MAX_MANIFEST_BYTES) continue;
     let manifest;
     try {
-      manifest = JSON.parse(await readFile21(manifestPath, "utf8"));
+      manifest = JSON.parse(await readFile22(manifestPath, "utf8"));
     } catch {
       continue;
     }
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) continue;
     const raw = manifest;
     const manifestRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
-    if (manifestRunId !== entry.name) continue;
+    if (manifestRunId !== entry2.name) continue;
     const declaredRoot = typeof raw.projectRoot === "string" ? raw.projectRoot.trim() : typeof raw.project === "object" && raw.project && !Array.isArray(raw.project) ? raw.project.root : void 0;
-    const canonicalDeclared = typeof declaredRoot === "string" && declaredRoot.trim() ? await realpath11(resolve8(project.root, declaredRoot.trim())).catch(() => void 0) : void 0;
+    const canonicalDeclared = typeof declaredRoot === "string" && declaredRoot.trim() ? await realpath11(resolve9(project.root, declaredRoot.trim())).catch(() => void 0) : void 0;
     if (canonicalDeclared !== project.root) {
       continue;
     }
-    const rawManifest = await readFile21(manifestPath, "utf8");
-    const manifestHash = createHash10("sha256").update(rawManifest).digest("hex");
-    const receipt = await readValidatorReceipt(dir, entry.name, manifestHash);
+    const rawManifest = await readFile22(manifestPath, "utf8");
+    const manifestHash = createHash11("sha256").update(rawManifest).digest("hex");
+    const receipt = await readValidatorReceipt(dir, entry2.name, manifestHash);
     const task = isRecordValue(raw.task);
     const turnContext = isRecordValue(raw.turn);
     const threadId = stringField(raw.threadId) ?? stringField(task?.threadId) ?? stringField(turnContext?.threadId);
     const turnId = stringField(raw.turnId) ?? stringField(task?.turnId) ?? stringField(turnContext?.turnId);
     const taskHash = stringField(raw.taskHash) ?? stringField(task?.hash) ?? stringField(turnContext?.taskHash);
     runs.push({
-      runId: entry.name,
+      runId: entry2.name,
       dir,
       manifestPath,
       validatorPath: receipt.path,
@@ -18366,11 +18772,11 @@ async function listRuns(project) {
 }
 async function readValidatorReceipt(runDir, runId, manifestHash) {
   for (const name of ["validator.json", "receipt.json"]) {
-    const path = join34(runDir, name);
+    const path = join37(runDir, name);
     const info = await stat7(path).catch(() => void 0);
     if (!info?.isFile()) continue;
     try {
-      const parsed = JSON.parse(await readFile21(path, "utf8"));
+      const parsed = JSON.parse(await readFile22(path, "utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return { path, passed: false, mtimeMs: info.mtimeMs, reason: "validator receipt \u4E0D\u662F\u5BF9\u8C61" };
       }
@@ -18395,14 +18801,14 @@ async function readValidatorReceipt(runDir, runId, manifestHash) {
       return { path, passed: false, reason: safeError2(error) };
     }
   }
-  return { path: join34(runDir, "validator.json"), passed: false, reason: "\u7F3A\u5C11 validator receipt" };
+  return { path: join37(runDir, "validator.json"), passed: false, reason: "\u7F3A\u5C11 validator receipt" };
 }
 function resolveValidatorPath(project, config) {
   const configured = config.validatorCommand ?? project.config.validator?.path ?? project.config.validator?.command;
   if (configured) {
-    return configured.includes("/") ? resolve8(project.root, configured) : configured;
+    return configured.includes("/") ? resolve9(project.root, configured) : configured;
   }
-  const conventional = join34(project.root, ".project-rsi", "project_rsi.py");
+  const conventional = join37(project.root, ".project-rsi", "project_rsi.py");
   return conventional;
 }
 function runMatchesTurn(run, turn) {
@@ -18727,9 +19133,9 @@ init_logger();
 init_profile_store();
 init_atomic_write();
 init_host_registry();
-import { createHash as createHash11, randomUUID as randomUUID2 } from "crypto";
-import { mkdir as mkdir22, readFile as readFile22, realpath as realpath12 } from "fs/promises";
-import { join as join35, dirname as dirname20 } from "path";
+import { createHash as createHash12, randomUUID as randomUUID2 } from "crypto";
+import { mkdir as mkdir23, readFile as readFile23, realpath as realpath12 } from "fs/promises";
+import { join as join38, dirname as dirname21 } from "path";
 
 // src/agent/structured/input-origin.ts
 var BRIDGE_CODEX_INPUT_PREFIX = "arg-bridge-";
@@ -18742,7 +19148,7 @@ function isTerminalInput(clientId) {
 async function startTime(pid) {
   if (process.platform !== "linux") return void 0;
   try {
-    const stat12 = await readFile22(`/proc/${pid}/stat`, "utf8");
+    const stat12 = await readFile23(`/proc/${pid}/stat`, "utf8");
     return stat12.slice(stat12.lastIndexOf(")") + 2).split(/\s+/u)[19];
   } catch {
     return void 0;
@@ -18759,8 +19165,8 @@ var RecoveryLedger = class {
   file;
   async persistIn(codexHome, generation) {
     const home = await realpath12(codexHome);
-    this.file = join35(home, "arg-bridge", "recovery", `${createHash11("sha256").update(this.threadId).digest("hex")}.json`);
-    await mkdir22(dirname20(this.file), { recursive: true, mode: 448 });
+    this.file = join38(home, "arg-bridge", "recovery", `${createHash12("sha256").update(this.threadId).digest("hex")}.json`);
+    await mkdir23(dirname21(this.file), { recursive: true, mode: 448 });
     await this.change((state) => {
       if (state.generation && state.generation !== generation) {
         state.epoch += 1;
@@ -18777,7 +19183,7 @@ var RecoveryLedger = class {
       const transaction = async () => {
         if (this.file) {
           try {
-            const saved = JSON.parse(await readFile22(this.file, "utf8"));
+            const saved = JSON.parse(await readFile23(this.file, "utf8"));
             if (saved.version !== 1 || !saved.operations || typeof saved.epoch !== "number") throw new Error("Invalid recovery journal");
             this.record = saved;
           } catch (error) {
@@ -18837,7 +19243,7 @@ var RecoveryLedger = class {
       }
       if (state.operations[failedTurnId]) return;
       const prefix = terminalReply ? TERMINAL_RECOVERY_INPUT_PREFIX : "arg-bridge-recovery-";
-      const id = prefix + createHash11("sha256").update(`${this.threadId}:${state.episodeId}:${failedTurnId}:${epoch}`).digest("hex").slice(0, 32);
+      const id = prefix + createHash12("sha256").update(`${this.threadId}:${state.episodeId}:${failedTurnId}:${epoch}`).digest("hex").slice(0, 32);
       const operation = { id, failedTurnId, state: "reserved", createdAt: Date.now() };
       state.operations[failedTurnId] = operation;
       state.attempts += 1;
@@ -19622,9 +20028,9 @@ ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81
         this.failRecovery(error?.message);
         return;
       }
-      const owned = await this.ledger.episode(policy.budgetSeconds, redactDiagnosticText(error?.message ?? "Codex turn failed"), failedTurnId);
+      const owned2 = await this.ledger.episode(policy.budgetSeconds, redactDiagnosticText(error?.message ?? "Codex turn failed"), failedTurnId);
       if (epoch !== this.recoveryEpoch || !this.recoveryAllowed()) return;
-      if (!owned) {
+      if (!owned2) {
         this.notifyRecovery(this.ledger.record.phase, true);
         if (this.ledger.record.owner && this.ledger.record.phase !== "recovery_exhausted") {
           this.notifyRecovery("needs_attention", true);
@@ -20071,14 +20477,14 @@ ${options.prompt}` : options.prompt }];
     this.menus.clear();
     const id = randomUUID3();
     this.menus.add(id);
-    const choices = new Map(entries.map((entry, index) => [String(index + 1), entry]));
+    const choices = new Map(entries.map((entry2, index) => [String(index + 1), entry2]));
     this.pending.set(id, { choices, respond: async (value) => {
-      const entry = value;
-      const events = await entry.apply();
+      const entry2 = value;
+      const events = await entry2.apply();
       for (const event of events) this.commandEvents.push(event);
     } });
     this.phase = "picker";
-    return interactionEvent({ id, prompt, choices: entries.map((entry, index) => ({ label: entry.label, value: String(index + 1) })) });
+    return interactionEvent({ id, prompt, choices: entries.map((entry2, index) => ({ label: entry2.label, value: String(index + 1) })) });
   }
   commandEvents = [];
   drainCommands() {
@@ -20091,8 +20497,8 @@ ${options.prompt}` : options.prompt }];
     return this.pending.size;
   }
   freeTextRequest() {
-    const entry = [...this.pending][0];
-    return this.pending.size === 1 && entry?.[1].freeText ? entry[0] : void 0;
+    const entry2 = [...this.pending][0];
+    return this.pending.size === 1 && entry2?.[1].freeText ? entry2[0] : void 0;
   }
   async answer(id, value) {
     const request = this.pending.get(id);
@@ -20438,11 +20844,11 @@ async function readTerminalReply(rpc, threadId, turn, active2 = () => true) {
       deferOutput: { commandExecution: true, mcpToolCall: true },
       ...cursor ? { cursor } : {}
     }, READ_TIMEOUT_MS);
-    if (!Array.isArray(page.data) || page.data.some((entry) => !entry || typeof entry !== "object" || entry.turnId !== void 0 && entry.turnId !== turn.id || typeof (entry.item ?? entry).type !== "string")) {
+    if (!Array.isArray(page.data) || page.data.some((entry2) => !entry2 || typeof entry2 !== "object" || entry2.turnId !== void 0 && entry2.turnId !== turn.id || typeof (entry2.item ?? entry2).type !== "string")) {
       throw new Error("Codex returned an invalid terminal reply item page");
     }
     if (pageIndex === 0 && !page.data.length) throw new Error("Codex has not exposed the completed turn items yet");
-    consume(page.data.map((entry) => entry.item ?? entry));
+    consume(page.data.map((entry2) => entry2.item ?? entry2));
     if (terminalInput === false) return void 0;
     if (page.nextCursor == null) return reply2();
     if (typeof page.nextCursor !== "string" || cursors.has(page.nextCursor) || !page.data.length) {
@@ -20458,14 +20864,14 @@ async function readTerminalReply(rpc, threadId, turn, active2 = () => true) {
 init_profile_store();
 init_logger();
 init_atomic_write();
-import { createHash as createHash12 } from "crypto";
-import { mkdir as mkdir23, readFile as readFile23, rm as rm15 } from "fs/promises";
-import { dirname as dirname21, join as join36 } from "path";
+import { createHash as createHash13 } from "crypto";
+import { mkdir as mkdir24, readFile as readFile24, rm as rm16 } from "fs/promises";
+import { dirname as dirname22, join as join39 } from "path";
 var SYNC_BATCH = 8;
 var MAX_CHUNK_BYTES = 12e3;
 var SAFE_RETRY_WINDOW_MS = 50 * 6e4;
 function terminalReplyKey(binding) {
-  return createHash12("sha256").update(JSON.stringify([binding.scope, binding.replyAnchor, binding.threadId, binding.cwd])).digest("hex");
+  return createHash13("sha256").update(JSON.stringify([binding.scope, binding.replyAnchor, binding.threadId, binding.cwd])).digest("hex");
 }
 var TerminalReplyDeliveryPaused = class extends Error {
 };
@@ -20476,7 +20882,7 @@ var TerminalReplyOutbox = class {
     this.send = send;
     this.active = active2;
     this.key = terminalReplyKey(binding);
-    this.path = join36(profileDir, "structured", "terminal-replies", `${this.key}.json`);
+    this.path = join39(profileDir, "structured", "terminal-replies", `${this.key}.json`);
   }
   binding;
   account;
@@ -20553,13 +20959,13 @@ var TerminalReplyOutbox = class {
   }
   async discard() {
     await this.close();
-    await this.withStateLock(() => rm15(this.path, { force: true }));
+    await this.withStateLock(() => rm16(this.path, { force: true }));
   }
   isActive() {
     return !this.stopped && this.active();
   }
   async withStateLock(action) {
-    await mkdir23(dirname21(this.path), { recursive: true, mode: 448 });
+    await mkdir24(dirname22(this.path), { recursive: true, mode: 448 });
     return withConfigFileLock(this.path, action);
   }
   async flush(state) {
@@ -20576,7 +20982,7 @@ var TerminalReplyOutbox = class {
         await this.save(state);
       }
       if (!this.isActive()) return false;
-      const uuid = createHash12("sha256").update(`${this.key}:${pending.turnId}:${index}`).digest("hex").slice(0, 40);
+      const uuid = createHash13("sha256").update(`${this.key}:${pending.turnId}:${index}`).digest("hex").slice(0, 40);
       const result = await this.send({ scope: this.binding.scope, replyAnchor: this.binding.replyAnchor, turnId: pending.turnId, text: pending.chunks[index], uuid });
       if (result !== "muted") state.lastSentAt = Date.now();
       pending.next += 1;
@@ -20591,7 +20997,7 @@ var TerminalReplyOutbox = class {
   }
   async readState() {
     try {
-      const state = JSON.parse(await readFile23(this.path, "utf8"));
+      const state = JSON.parse(await readFile24(this.path, "utf8"));
       if (!state || state.version !== 1 || state.after !== null && typeof state.after !== "string" || state.pending !== void 0 && (!state.pending || state.pending.turnId === state.after || !validPending(state.pending))) {
         throw new TerminalReplyDeliveryPaused("\u7EC8\u7AEF\u56DE\u590D\u53D1\u9001\u8BB0\u5F55\u65E0\u6CD5\u6838\u5B9E\uFF0C\u672A\u81EA\u52A8\u8865\u53D1\u3002\u8BF7\u67E5\u770B\u7EC8\u7AEF\u6216\u91CD\u65B0\u7ED1\u5B9A\u3002");
       }
@@ -20638,7 +21044,7 @@ function splitReply(text2) {
 
 // src/agent/structured/claude.ts
 import { randomUUID as randomUUID4 } from "crypto";
-import { readFile as readFile24 } from "fs/promises";
+import { readFile as readFile25 } from "fs/promises";
 import { extname as extname2 } from "path";
 var ClaudeStructuredSession = class _ClaudeStructuredSession {
   constructor(id, options, query) {
@@ -20804,7 +21210,7 @@ ${JSON.stringify(input, null, 2)}`,
       for (const path of options.images ?? []) {
         const mime = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" }[extname2(path).toLowerCase()];
         if (!mime) throw new Error("Unsupported image format");
-        content.push({ type: "image", source: { type: "base64", media_type: mime, data: await readFile24(path, "base64") } });
+        content.push({ type: "image", source: { type: "base64", media_type: mime, data: await readFile25(path, "base64") } });
       }
       if (signal.aborted) return;
       this.phase = "busy";
@@ -20877,8 +21283,8 @@ ${JSON.stringify(input, null, 2)}`,
     return this.pending.size;
   }
   freeTextRequest() {
-    const entry = [...this.pending][0];
-    return this.pending.size === 1 && entry?.[1].freeText ? entry[0] : void 0;
+    const entry2 = [...this.pending][0];
+    return this.pending.size === 1 && entry2?.[1].freeText ? entry2[0] : void 0;
   }
   async answer(id, value) {
     const request = this.pending.get(id);
@@ -20956,9 +21362,9 @@ ${JSON.stringify(input, null, 2)}`,
 
 // src/agent/dsh/session.ts
 import { randomUUID as randomUUID5 } from "crypto";
-import { mkdtemp as mkdtemp2, readFile as readFile26, rm as rm16, writeFile as writeFile10, mkdir as mkdir25 } from "fs/promises";
+import { mkdtemp as mkdtemp2, readFile as readFile27, rm as rm17, writeFile as writeFile10, mkdir as mkdir26 } from "fs/promises";
 import { tmpdir as tmpdir4 } from "os";
-import { extname as extname3, join as join38 } from "path";
+import { extname as extname3, join as join41 } from "path";
 import { Readable, Writable as Writable2 } from "stream";
 import {
   ClientSideConnection,
@@ -21040,19 +21446,19 @@ function dshProfilePatch(provider, model, previousModel) {
 
 // src/agent/dsh/model-state.ts
 init_atomic_write();
-import { createHash as createHash13 } from "crypto";
-import { mkdir as mkdir24, readFile as readFile25 } from "fs/promises";
-import { dirname as dirname22, join as join37 } from "path";
+import { createHash as createHash14 } from "crypto";
+import { mkdir as mkdir25, readFile as readFile26 } from "fs/promises";
+import { dirname as dirname23, join as join40 } from "path";
 function dshHome(profileDir, configured) {
-  return configured ?? join37(profileDir, "dsh-home");
+  return configured ?? join40(profileDir, "dsh-home");
 }
 function modelFile(home, id) {
-  const name = createHash13("sha256").update(id).digest("hex");
-  return join37(home, "bridge-models", `${name}.json`);
+  const name = createHash14("sha256").update(id).digest("hex");
+  return join40(home, "bridge-models", `${name}.json`);
 }
 async function readDshSessionModel(home, id) {
   try {
-    const model = JSON.parse(await readFile25(modelFile(home, id), "utf8"));
+    const model = JSON.parse(await readFile26(modelFile(home, id), "utf8"));
     return typeof model === "string" ? model : void 0;
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -21061,25 +21467,25 @@ async function readDshSessionModel(home, id) {
 }
 async function saveDshSessionModel(home, id, model) {
   const file = modelFile(home, id);
-  await mkdir24(dirname22(file), { recursive: true, mode: 448 });
+  await mkdir25(dirname23(file), { recursive: true, mode: 448 });
   await writeFileAtomic(file, JSON.stringify(model), { mode: 384 });
 }
 
 // src/agent/dsh/broker-mcp.ts
-import { randomBytes as randomBytes4, timingSafeEqual } from "crypto";
-import { createServer as createServer2 } from "http";
+import { randomBytes as randomBytes5, timingSafeEqual } from "crypto";
+import { createServer as createServer3 } from "http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 async function openDshBrokerMcp(input) {
-  const token = randomBytes4(32).toString("hex");
+  const token = randomBytes5(32).toString("hex");
   const auth = Buffer.from(`Bearer ${token}`);
   const tools = brokerToolSpecs(input.namespace).flatMap((namespace) => namespace.tools.map(
     ({ name, description, inputSchema }) => ({ name, description, inputSchema: { ...inputSchema, type: "object" } })
   ));
   const abort = new AbortController();
   const signal = AbortSignal.any([input.signal, abort.signal]);
-  const server = createServer2(async (req, res) => {
+  const server = createServer3(async (req, res) => {
     const received = Buffer.from(req.headers.authorization ?? "");
     if (req.url !== "/mcp" || received.length !== auth.length || !timingSafeEqual(auth, received)) {
       res.writeHead(404).end();
@@ -21304,15 +21710,15 @@ var DshStructuredSession = class {
     await this.settings.closeBroker?.();
   }
   async runTurn(provider, model, env, options, emit2, signal, binary) {
-    const directory = await mkdtemp2(join38(tmpdir4(), "arg-bridge-dsh-"));
+    const directory = await mkdtemp2(join41(tmpdir4(), "arg-bridge-dsh-"));
     let mcp;
     let controller;
     let broker;
     try {
-      const patch = join38(directory, "bridge.yml");
+      const patch = join41(directory, "bridge.yml");
       const previousModel = this.sessionId ? await readDshSessionModel(this.settings.home, this.sessionId) : void 0;
       await writeFile10(patch, dshProfilePatch(provider, model, previousModel), { mode: 384 });
-      await mkdir25(this.settings.home, { recursive: true, mode: 448 });
+      await mkdir26(this.settings.home, { recursive: true, mode: 448 });
       const turnBroker = await this.settings.broker?.(options);
       broker = turnBroker;
       if (turnBroker) {
@@ -21433,7 +21839,7 @@ var DshStructuredSession = class {
           for (const path of options.images) {
             const mimeType = IMAGE_MIMES[extname3(path).toLowerCase()];
             if (!mimeType) throw new Error("\u56FE\u7247\u683C\u5F0F\u9700\u4E3A PNG\u3001JPEG\u3001GIF \u6216 WebP");
-            prompt.push({ type: "image", mimeType, data: (await readFile26(path)).toString("base64") });
+            prompt.push({ type: "image", mimeType, data: (await readFile27(path)).toString("base64") });
           }
         }
         if (signal.aborted) return "interrupted";
@@ -21471,7 +21877,7 @@ var DshStructuredSession = class {
       });
       await controller?.then((host) => broker?.release ? broker.release(host) : host.close()).catch(() => {
       });
-      await rm16(directory, { recursive: true, force: true }).catch(() => {
+      await rm17(directory, { recursive: true, force: true }).catch(() => {
       });
     }
   }
@@ -21509,7 +21915,7 @@ var DshStructuredSession = class {
         break;
       case "tool_call_update":
         if (update.status === "completed" || update.status === "failed") {
-          const output = update.content?.flatMap((entry) => entry.type === "content" && entry.content.type === "text" ? [entry.content.text] : []).join("\n") ?? "";
+          const output = update.content?.flatMap((entry2) => entry2.type === "content" && entry2.content.type === "text" ? [entry2.content.text] : []).join("\n") ?? "";
           emit2({ type: "tool_result", id: update.toolCallId, output, isError: update.status === "failed" });
         }
         break;
@@ -21534,10 +21940,10 @@ async function bounded(operation, ms) {
 // src/agent/structured/native-bridge.ts
 init_provider_recovery();
 init_profile_store();
-import { createHash as createHash14 } from "crypto";
+import { createHash as createHash15 } from "crypto";
 import { createReadStream } from "fs";
-import { mkdir as mkdir27, open as open5, readFile as readFile28, readdir as readdir8, realpath as realpath14, stat as stat8 } from "fs/promises";
-import { basename as basename7, dirname as dirname24, join as join41, resolve as resolve9 } from "path";
+import { mkdir as mkdir28, open as open6, readFile as readFile29, readdir as readdir8, realpath as realpath14, stat as stat8 } from "fs/promises";
+import { basename as basename8, dirname as dirname25, join as join44, resolve as resolve10 } from "path";
 import { createInterface as createInterface6 } from "readline";
 init_atomic_write();
 init_logger();
@@ -21547,10 +21953,10 @@ init_rpc();
 // src/agent/structured/recovery-controls.ts
 init_profile_store();
 init_atomic_write();
-import { mkdir as mkdir26, readFile as readFile27 } from "fs/promises";
-import { dirname as dirname23, join as join39 } from "path";
+import { mkdir as mkdir27, readFile as readFile28 } from "fs/promises";
+import { dirname as dirname24, join as join42 } from "path";
 async function codexRecoveryOptions(input) {
-  const path = join39(input.profileDir, "structured", "recovery-controls.json");
+  const path = join42(input.profileDir, "structured", "recovery-controls.json");
   const readEnabled = async () => (await readControls(path)).get(input.threadId);
   return {
     policy: input.policy,
@@ -21558,7 +21964,7 @@ async function codexRecoveryOptions(input) {
     enabled: await readEnabled(),
     readEnabled,
     onEnabledChange: async (enabled) => {
-      await mkdir26(dirname23(path), { recursive: true, mode: 448 });
+      await mkdir27(dirname24(path), { recursive: true, mode: 448 });
       await withConfigFileLock(path, async () => {
         const controls = await readControls(path);
         controls.set(input.threadId, enabled);
@@ -21569,8 +21975,8 @@ async function codexRecoveryOptions(input) {
 }
 async function readControls(path) {
   try {
-    const saved = JSON.parse(await readFile27(path, "utf8"));
-    return new Map(Object.entries(saved.threads ?? {}).filter((entry) => typeof entry[1] === "boolean"));
+    const saved = JSON.parse(await readFile28(path, "utf8"));
+    return new Map(Object.entries(saved.threads ?? {}).filter((entry2) => typeof entry2[1] === "boolean"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     return /* @__PURE__ */ new Map();
@@ -21586,12 +21992,12 @@ import {
   realpathSync as realpathSync2,
   statSync as statSync2
 } from "fs";
-import { join as join40 } from "path";
+import { join as join43 } from "path";
 var MAX_PROCESS_FAMILY_DEPTH = 8;
 var MAX_ANCESTOR_DEPTH = 4;
 function discoverCodexThreadWriterOwners(codexHome, threadId) {
   if (process.platform !== "linux") return { pids: [], endpoints: [] };
-  const lockPath = join40(codexHome, "thread-writer-locks", `${threadId}.lock`);
+  const lockPath = join43(codexHome, "thread-writer-locks", `${threadId}.lock`);
   if (!existsSync7(lockPath)) return { lockPath, pids: [], endpoints: [] };
   const pids = findLockOwnerPids(lockPath);
   if (pids.length === 0) return { lockPath, pids, endpoints: [] };
@@ -21793,8 +22199,8 @@ async function prepareNativeCodexEnvironment(input) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : input.config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join41(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join41(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join44(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join44(env.CODEX_HOME, "auth.json")) : void 0
     }
   };
 }
@@ -21814,7 +22220,7 @@ function resolveFollowCurrentProviderSelection(prepared) {
       `\u5F53\u524D provider ${identity2.ccSwitchProviderId} \u7F3A\u5C11\u51ED\u636E\u5B57\u6BB5 ${prepared.credential.envKey ?? "(unknown)"}\uFF1B\u5DF2\u62D2\u7EDD\u521B\u5EFA\u53EF\u80FD\u4F7F\u7528\u65E7 key \u7684 Bridge thread`
     );
   }
-  const runtimeFingerprint = createHash14("sha256").update(JSON.stringify({
+  const runtimeFingerprint = createHash15("sha256").update(JSON.stringify({
     ccSwitchProviderId: identity2.ccSwitchProviderId,
     modelProvider: identity2.codexProviderId,
     model: identity2.model,
@@ -21842,7 +22248,7 @@ async function createNativeBridgeSession(input) {
     if (input.threadId?.trim()) await claim(input.threadId.trim());
     if (input.adoptThreadId?.trim()) {
       await claim(`adopt:${input.adoptThreadId.trim()}`);
-      const head = await findLatestAdoptedThreadMarker(join41(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
+      const head = await findLatestAdoptedThreadMarker(join44(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
       if (head) await claim(head.threadId);
     }
     bridge = await createNativeBridgeSessionInternal(input);
@@ -21889,7 +22295,7 @@ async function createNativeBridgeSessionInternal(input) {
     );
   }
   const namespace = config.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE;
-  const markerPath = join41(input.profileDir, "structured", "broker-threads.json");
+  const markerPath = join44(input.profileDir, "structured", "broker-threads.json");
   const requestedThread = input.threadId?.trim();
   const adoptThread = input.adoptThreadId?.trim();
   if (input.followCurrentProvider && !adoptThread && !requestedThread) {
@@ -21920,7 +22326,7 @@ async function createNativeBridgeSessionInternal(input) {
     existingMarker?.compatibilityProvider ?? existingMarker?.modelProvider,
     providerSelection
   ) : void 0;
-  const compatibilityScope = providerCompatibility ? `:compat-${createHash14("sha256").update(providerCompatibility.resumeProvider).digest("hex").slice(0, 16)}` : "";
+  const compatibilityScope = providerCompatibility ? `:compat-${createHash15("sha256").update(providerCompatibility.resumeProvider).digest("hex").slice(0, 16)}` : "";
   const nativeScope = providerSelection ? `native-bridge-follow-current:${input.profileName}:${input.cwd}:${providerSelection.runtimeFingerprint}${compatibilityScope}` : `native-bridge:${input.profileName}:${input.cwd}`;
   const nativeHostDirectory = codexHostRuntimeDirectory(
     input.profileDir,
@@ -22001,7 +22407,7 @@ async function createNativeBridgeSessionInternal(input) {
   let session;
   let effectiveProvider;
   let sessionCwd = input.cwd;
-  const owned = ownsHost;
+  const owned2 = ownsHost;
   const close = async () => {
     await session?.close().catch(() => {
     });
@@ -22010,7 +22416,7 @@ async function createNativeBridgeSessionInternal(input) {
     await releaseCodexThreadWriter(rpc, markerThreadId);
     sourceHost?.rpc.close();
     rpc.close();
-    if (owned) await dropOwner(input.profileDir).catch(() => {
+    if (owned2) await dropOwner(input.profileDir).catch(() => {
     });
   };
   try {
@@ -22152,7 +22558,7 @@ async function createNativeBridgeSessionInternal(input) {
         source,
         cwd: sessionCwd,
         codexBin: input.binary,
-        stateDir: join41(input.profileDir, "structured"),
+        stateDir: join44(input.profileDir, "structured"),
         runtimePolicy: { role: "worker", webSearch: current.webSearch, sideReasoningEffort: current.sideReasoningEffort, providerOverrides: current.providerOverrides, providerPriority: current.providerPriority, source }
       });
       return {
@@ -22167,10 +22573,10 @@ async function createNativeBridgeSessionInternal(input) {
       threadId: markerThreadId,
       cwd: sessionCwd,
       scope: `native-bridge:${input.profileName}:${markerThreadId}`,
-      stateFile: join41(
+      stateFile: join44(
         input.profileDir,
         "structured",
-        `broker-workers-${createHash14("sha256").update(markerThreadId).digest("hex").slice(0, 24)}.json`
+        `broker-workers-${createHash15("sha256").update(markerThreadId).digest("hex").slice(0, 24)}.json`
       ),
       env,
       namespace,
@@ -22216,7 +22622,7 @@ async function createNativeBridgeSessionInternal(input) {
       env,
       cwd: sessionCwd,
       markerPath,
-      ownsHost: owned,
+      ownsHost: owned2,
       controller,
       session,
       close
@@ -22247,17 +22653,17 @@ async function verifyNativeProviderSelection(rpc, threadId, resumed, expected) {
   }
 }
 function historySnapshotPath(profileDir, threadId) {
-  return join41(
+  return join44(
     profileDir,
     "structured",
     "broker-thread-history",
-    `${createHash14("sha256").update(threadId).digest("hex")}.json`
+    `${createHash15("sha256").update(threadId).digest("hex")}.json`
   );
 }
 async function readThreadHistorySnapshot(profileDir, threadId) {
   try {
     const parsed = JSON.parse(
-      await readFile28(historySnapshotPath(profileDir, threadId), "utf8")
+      await readFile29(historySnapshotPath(profileDir, threadId), "utf8")
     );
     return parsed.version === 1 && parsed.threadId === threadId && Array.isArray(parsed.items) && Array.isArray(parsed.turnIds) ? parsed : void 0;
   } catch {
@@ -22266,7 +22672,7 @@ async function readThreadHistorySnapshot(profileDir, threadId) {
 }
 async function writeThreadHistorySnapshot(profileDir, threadId, history, turnIds) {
   const path = historySnapshotPath(profileDir, threadId);
-  await mkdir27(dirname24(path), { recursive: true, mode: 448 });
+  await mkdir28(dirname25(path), { recursive: true, mode: 448 });
   const snapshot = {
     version: 1,
     threadId,
@@ -22281,20 +22687,20 @@ function boundHandoffEntries(entries) {
   const selected = [];
   let chars = 0;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (chars + entry.text.length > MAX_HANDOFF_CHARS && selected.length > 0) break;
-    const text2 = chars + entry.text.length > MAX_HANDOFF_CHARS ? entry.text.slice(-(MAX_HANDOFF_CHARS - chars)) : entry.text;
-    selected.unshift({ role: entry.role, text: text2 });
+    const entry2 = entries[index];
+    if (chars + entry2.text.length > MAX_HANDOFF_CHARS && selected.length > 0) break;
+    const text2 = chars + entry2.text.length > MAX_HANDOFF_CHARS ? entry2.text.slice(-(MAX_HANDOFF_CHARS - chars)) : entry2.text;
+    selected.unshift({ role: entry2.role, text: text2 });
     chars += text2.length;
   }
   return {
     sourceChars: chars,
-    items: selected.map((entry) => ({
+    items: selected.map((entry2) => ({
       type: "message",
-      role: entry.role,
+      role: entry2.role,
       content: [{
-        type: entry.role === "assistant" ? "output_text" : "input_text",
-        text: entry.text
+        type: entry2.role === "assistant" ? "output_text" : "input_text",
+        text: entry2.text
       }]
     }))
   };
@@ -22304,9 +22710,9 @@ function handoffEntriesFromItems(items) {
   for (const item of items) {
     if (item.type !== "message" || item.role !== "user" && item.role !== "assistant") continue;
     const content = Array.isArray(item.content) ? item.content : [];
-    const text2 = content.flatMap((entry) => {
-      if (!entry || typeof entry !== "object") return [];
-      const value = entry.text;
+    const text2 = content.flatMap((entry2) => {
+      if (!entry2 || typeof entry2 !== "object") return [];
+      const value = entry2.text;
       return typeof value === "string" ? [value] : [];
     }).join("\n").trim();
     if (text2) entries.push({ role: item.role, text: text2 });
@@ -22526,16 +22932,16 @@ async function readThreadHistoryFromRollout(codexHome, threadId) {
         if (turnId) existing.turnId = turnId;
         selectedChars += existing.text.length;
       } else {
-        const entry = {
+        const entry2 = {
           id: key,
           ordinal,
           role,
           text: boundedText,
           ...turnId ? { turnId } : {}
         };
-        selected.push(entry);
-        selectedById.set(key, entry);
-        selectedChars += entry.text.length;
+        selected.push(entry2);
+        selectedById.set(key, entry2);
+        selectedChars += entry2.text.length;
       }
       while (selectedChars > MAX_HANDOFF_CHARS && selected.length > 1) {
         const removed = selected.shift();
@@ -22554,15 +22960,15 @@ async function readThreadHistoryFromRollout(codexHome, threadId) {
   }
   if (selected.length === 0) return void 0;
   const grouped = /* @__PURE__ */ new Map();
-  for (const entry of selected) {
-    const turnId = entry.turnId ?? `rollout-${entry.ordinal}`;
+  for (const entry2 of selected) {
+    const turnId = entry2.turnId ?? `rollout-${entry2.ordinal}`;
     const items = grouped.get(turnId) ?? [];
-    items.push(entry.role === "user" ? {
+    items.push(entry2.role === "user" ? {
       type: "userMessage",
-      content: [{ type: "input_text", text: entry.text }]
+      content: [{ type: "input_text", text: entry2.text }]
     } : {
       type: "agentMessage",
-      text: entry.text
+      text: entry2.text
     });
     grouped.set(turnId, items);
   }
@@ -22633,7 +23039,7 @@ async function buildProviderCompatibilityConfig(codexHome, threadId, markerProvi
   const historical = await readHistoricalThreadIdentity(codexHome, threadId);
   const historicalProvider = markerProvider ?? historical.modelProvider;
   if (!historicalProvider || historicalProvider === selection.modelProvider) return void 0;
-  const config = await readCodexConfigSummary(join41(codexHome, "config.toml"));
+  const config = await readCodexConfigSummary(join44(codexHome, "config.toml"));
   const current = config.providers.get(selection.modelProvider);
   const officialCurrent = selection.modelProvider === "openai" || selection.modelProvider === "codex";
   if (!current?.baseUrl && !officialCurrent) return void 0;
@@ -22688,15 +23094,15 @@ function configPathSegment(key) {
 async function readHistoricalThreadIdentity(codexHome, threadId) {
   const filePath = await findThreadRolloutFile(codexHome, threadId);
   if (!filePath) return {};
-  const file = await open5(filePath, "r");
+  const file = await open6(filePath, "r");
   try {
     const buffer = Buffer.alloc(64 * 1024);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
     for (const line of buffer.subarray(0, bytesRead).toString("utf8").split("\n")) {
       try {
-        const entry = JSON.parse(line);
-        if (entry.type !== "session_meta") continue;
-        const payload = entry.payload ?? entry;
+        const entry2 = JSON.parse(line);
+        if (entry2.type !== "session_meta") continue;
+        const payload = entry2.payload ?? entry2;
         return {
           ...typeof payload.model_provider === "string" && payload.model_provider.trim() ? { modelProvider: payload.model_provider.trim() } : {},
           ...typeof payload.model === "string" && payload.model.trim() ? { model: payload.model.trim() } : {}
@@ -22717,9 +23123,9 @@ async function findThreadRolloutFile(codexHome, threadId) {
   for (const rootName of ["sessions", "archived_sessions"]) {
     for (const offset of [-864e5, 0, 864e5]) {
       const date = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join41(codexHome, rootName, ...date);
+      const directory = join44(codexHome, rootName, ...date);
       for (const name of await readdir8(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) return join41(directory, name);
+        if (name.endsWith(`-${threadId}.jsonl`)) return join44(directory, name);
       }
     }
   }
@@ -22728,12 +23134,12 @@ async function findThreadRolloutFile(codexHome, threadId) {
 async function hostCatalogIsStale(profileDir, host, env) {
   const codexHome = env.CODEX_HOME ?? defaultCodexHome(env);
   if (!codexHome) return false;
-  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join41(codexHome, "config.toml"));
+  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join44(codexHome, "config.toml"));
   if (!catalogPath) return false;
   const startedAt = (await readHostRegistry(profileDir)).find((item) => item.directory === host.directory)?.startedAt;
   if (!startedAt) return false;
   try {
-    return (await stat8(resolve9(codexHome, catalogPath))).mtimeMs > startedAt;
+    return (await stat8(resolve10(codexHome, catalogPath))).mtimeMs > startedAt;
   } catch {
     return false;
   }
@@ -22742,7 +23148,7 @@ async function reclaimIdleThreadHost(profileDir, host, threadId) {
   const codexHome = host.rpc.codexHome;
   const registrations = await readHostRegistry(profileDir);
   const registered = registrations.find((item) => item.directory === host.directory);
-  const context = `thread ${threadId}, writer PID ${(host.ownerPids ?? []).join(", ") || "unknown"}, profile=${registered ? basename7(profileDir) : "unknown"}, endpoint=${host.endpoint}`;
+  const context = `thread ${threadId}, writer PID ${(host.ownerPids ?? []).join(", ") || "unknown"}, profile=${registered ? basename8(profileDir) : "unknown"}, endpoint=${host.endpoint}`;
   const owner = () => codexHome ? discoverCodexThreadWriterOwners(codexHome, threadId) : void 0;
   const unlocked = () => process.platform === "linux" && owner()?.pids.length === 0;
   try {
@@ -22820,7 +23226,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
   const registry = (await readHostRegistry(profileDir)).filter((host) => processAlive(host.pid));
   const locateRegistration = async (host) => {
     for (const registration of registry) {
-      const socket = await realpath14(join41(registration.directory, "server.sock")).catch(() => void 0);
+      const socket = await realpath14(join44(registration.directory, "server.sock")).catch(() => void 0);
       if (socket && `unix://${socket}` === host.endpoint) return { ...host, directory: registration.directory };
     }
     return host;
@@ -22847,7 +23253,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
       `thread ${threadId} \u7684 writer \u7531 PID ${owner.pids.join(", ")} \u6301\u6709\uFF0C\u4F46\u5176\u5DF2\u77E5 App Server endpoint \u672A\u62A5\u544A\u8BE5 thread \u5DF2\u52A0\u8F7D\uFF1B\u5DF2\u62D2\u7EDD\u51B7\u542F\u52A8\u65B0\u7684 writer\u3002`
     );
   }
-  const registered = registry.map((host) => join41(host.directory, "server.sock"));
+  const registered = registry.map((host) => join44(host.directory, "server.sock"));
   const loaded = await probeLoadedEndpoints(
     registered,
     threadId,
@@ -22883,7 +23289,7 @@ async function probeLoadedEndpoints(socketPaths, threadId, env) {
         loaded.push({
           rpc,
           endpoint: `unix://${socketPath}`,
-          directory: dirname24(socketPath)
+          directory: dirname25(socketPath)
         });
         continue;
       }
@@ -22895,7 +23301,7 @@ async function probeLoadedEndpoints(socketPaths, threadId, env) {
 }
 async function readAdoptionMarkers(path, adoptedFrom, namespace) {
   try {
-    const parsed = JSON.parse(await readFile28(path, "utf8"));
+    const parsed = JSON.parse(await readFile29(path, "utf8"));
     if (parsed.version !== 1 || !parsed.threads || typeof parsed.threads !== "object") {
       return [];
     }
@@ -22927,7 +23333,7 @@ async function findLatestAdoptedThreadMarker(path, adoptedFrom, namespace) {
 }
 async function readThreadMarker(path, threadId) {
   try {
-    const parsed = JSON.parse(await readFile28(path, "utf8"));
+    const parsed = JSON.parse(await readFile29(path, "utf8"));
     const marker = parsed.version === 1 ? parsed.threads?.[threadId] : void 0;
     return marker && marker.version === BROKER_TOOL_VERSION && typeof marker.namespace === "string" ? marker : void 0;
   } catch {
@@ -22937,7 +23343,7 @@ async function readThreadMarker(path, threadId) {
 async function writeThreadMarker(path, threadId, namespace, adoptedFrom, providerSelection, previousThreadId, compatibilityProvider) {
   let parsed = { version: 1, threads: {} };
   try {
-    const current = JSON.parse(await readFile28(path, "utf8"));
+    const current = JSON.parse(await readFile29(path, "utf8"));
     if (current.version !== 1 || !current.threads || typeof current.threads !== "object" || Array.isArray(current.threads)) {
       throw new Error(`Broker thread marker \u683C\u5F0F\u65E0\u6548\uFF1A${path}`);
     }
@@ -22963,7 +23369,7 @@ async function writeThreadMarker(path, threadId, namespace, adoptedFrom, provide
       ...compatibilityProvider ? { compatibilityProvider } : {}
     } : {}
   };
-  await mkdir27(dirname24(path), { recursive: true, mode: 448 });
+  await mkdir28(dirname25(path), { recursive: true, mode: 448 });
   await writeFileAtomic(path, `${JSON.stringify({ version: 1, threads }, null, 2)}
 `, {
     mode: 384
@@ -22971,20 +23377,20 @@ async function writeThreadMarker(path, threadId, namespace, adoptedFrom, provide
 }
 function textFromUserContent(content) {
   if (!Array.isArray(content)) return "";
-  return content.flatMap((entry) => {
-    if (typeof entry === "string") return [entry];
-    if (!entry || typeof entry !== "object") return [];
-    const value = entry;
+  return content.flatMap((entry2) => {
+    if (typeof entry2 === "string") return [entry2];
+    if (!entry2 || typeof entry2 !== "object") return [];
+    const value = entry2;
     return typeof value.text === "string" ? [value.text] : [];
   }).join("\n").trim();
 }
 function textFromMessageContent(content) {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
-  return content.flatMap((entry) => {
-    if (typeof entry === "string") return [entry];
-    if (!entry || typeof entry !== "object") return [];
-    const value = entry;
+  return content.flatMap((entry2) => {
+    if (typeof entry2 === "string") return [entry2];
+    if (!entry2 || typeof entry2 !== "object") return [];
+    const value = entry2;
     return typeof value.text === "string" ? [value.text] : [];
   }).join("\n").trim();
 }
@@ -22993,9 +23399,9 @@ function textFromMessageContent(content) {
 init_provider_recovery();
 
 // src/agent/structured/view.ts
-import { createHash as createHash15 } from "crypto";
-import { mkdir as mkdir28, appendFile, lstat as lstat6, chmod as chmod9 } from "fs/promises";
-import { join as join42 } from "path";
+import { createHash as createHash16 } from "crypto";
+import { mkdir as mkdir29, appendFile, lstat as lstat7, chmod as chmod10 } from "fs/promises";
+import { join as join45 } from "path";
 
 // src/agent/structured/recovery-status.ts
 function recoveryStatusText(status) {
@@ -23036,12 +23442,12 @@ var StructuredView = class {
   async start(native, cwd) {
     if (native) this.nativeSpec = native;
     if (cwd) this.nativeCwd = cwd;
-    await mkdir28(this.directory, { recursive: true, mode: 448 });
-    const info = await lstat6(this.directory);
+    await mkdir29(this.directory, { recursive: true, mode: 448 });
+    const info = await lstat7(this.directory);
     if (info.isSymbolicLink() || !info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Unsafe terminal view directory");
-    await chmod9(this.directory, 448);
-    const name = `argbridge-api-${createHash15("sha256").update(this.key).digest("hex").slice(0, 16)}`;
-    this.logPath = join42(this.directory, `${name}.log`);
+    await chmod10(this.directory, 448);
+    const name = `argbridge-api-${createHash16("sha256").update(this.key).digest("hex").slice(0, 16)}`;
+    this.logPath = join45(this.directory, `${name}.log`);
     await appendFile(this.logPath, "", { mode: 384 });
     if (!native) {
       await appendFile(
@@ -23051,7 +23457,7 @@ var StructuredView = class {
       );
     }
     if (process.platform === "win32" || spawnProcessSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0) return;
-    const socket = join42(this.directory, "view.sock");
+    const socket = join45(this.directory, "view.sock");
     if (Buffer.byteLength(socket) > 100) return;
     const exists2 = spawnProcessSync("tmux", ["-S", socket, "has-session", "-t", name], { stdio: "ignore" });
     if (exists2.status === 0 && native) {
@@ -23081,7 +23487,7 @@ var StructuredView = class {
     if (options.native) this.nativeSpec = options.native;
     if (artifactEnv && Object.keys(artifactEnv).length > 0) {
       const socket = this.statusValue.terminal?.socketPath;
-      const name = `argbridge-api-${createHash15("sha256").update(this.key).digest("hex").slice(0, 16)}`;
+      const name = `argbridge-api-${createHash16("sha256").update(this.key).digest("hex").slice(0, 16)}`;
       if (socket) {
         for (const [key, value] of Object.entries(artifactEnv)) {
           if (value === void 0) continue;
@@ -23252,7 +23658,7 @@ function identity(target) {
 init_rpc();
 
 // src/agent/structured/tmux-discovery.ts
-import { basename as basename8, isAbsolute as isAbsolute10 } from "path";
+import { basename as basename9, isAbsolute as isAbsolute10 } from "path";
 import { readFileSync as readFileSync9, realpathSync as realpathSync3 } from "fs";
 function listStructuredTmuxPanes(socket) {
   const panes = listTmuxAgentPanes(socket);
@@ -23269,8 +23675,8 @@ function listStructuredTmuxPanes(socket) {
         const identity2 = parseStructuredAgentArgv(processArgv(pid, row.args), pane.agentKind);
         if (!identity2) continue;
         const codexHome = pane.agentKind === "codex" ? readProcessEnv(pid)?.CODEX_HOME : void 0;
-        const entry = { ...identity2, ...codexHome ? { codexHome } : {} };
-        result.set(JSON.stringify(entry), entry);
+        const entry2 = { ...identity2, ...codexHome ? { codexHome } : {} };
+        result.set(JSON.stringify(entry2), entry2);
       }
       return result;
     };
@@ -23318,7 +23724,7 @@ function activeStructuredTmuxPane(socket, sessionName) {
 }
 function parseStructuredAgentArgv(argv, kind) {
   const normalized = argv.map((item) => item.trim()).filter(Boolean);
-  const executable = (arg) => basename8(arg).replace(/\.(?:cmd|exe|js|real)$/iu, "").toLowerCase();
+  const executable = (arg) => basename9(arg).replace(/\.(?:cmd|exe|js|real)$/iu, "").toLowerCase();
   const first = executable(normalized[0] ?? "");
   const agentIndex = first === kind ? 0 : /^(?:node|bun|bash|sh)$/u.test(first) && executable(normalized[1] ?? "") === kind ? 1 : -1;
   if (agentIndex < 0) return void 0;
@@ -23563,11 +23969,11 @@ async function resolveAppServerSocketPath2(candidate) {
   if (!candidate.startsWith("/") || candidate.includes("\0")) {
     throw new Error("App Server endpoint \u4E0D\u5B89\u5168");
   }
-  const requested = resolve10(candidate);
+  const requested = resolve11(candidate);
   const resolvedPath = await realpath15(requested);
   await assertOwnedParents2(resolvedPath);
   if (requested !== resolvedPath) {
-    const requestedParent = await realpath15(join43(requested, ".."));
+    const requestedParent = await realpath15(join46(requested, ".."));
     await assertOwnedParents2(requestedParent);
   }
   const info = await stat9(resolvedPath);
@@ -23578,15 +23984,15 @@ async function resolveAppServerSocketPath2(candidate) {
   return resolvedPath;
 }
 async function assertOwnedParents2(target) {
-  let current = join43(target, "..");
+  let current = join46(target, "..");
   for (let level = 0; level < MAX_SOCKET_PARENT_LEVELS2; level += 1) {
-    const directory = resolve10(current);
+    const directory = resolve11(current);
     if (directory === "/") return;
     if (trustedSocketParents2.has(directory)) return;
-    const info = await lstat7(directory);
+    const info = await lstat8(directory);
     if (!isSafeSocketParent2(info)) throw new Error("App Server socket \u4E0D\u5B89\u5168");
     trustedSocketParents2.add(directory);
-    current = join43(directory, "..");
+    current = join46(directory, "..");
   }
   throw new Error("App Server socket \u4E0D\u5B89\u5168");
 }
@@ -23602,10 +24008,10 @@ var StructuredAdapter = class {
     this.options = options;
     this.id = options.kind;
     this.displayName = options.kind === "codex" ? "Codex App Server" : options.kind === "dsh" ? "DeepSeek Harness" : "Claude Agent SDK";
-    this.bindingsFile = join43(options.profileDir, "structured", "tmux-bindings.json");
-    this.candidatesFile = join43(options.profileDir, "structured", "tmux-candidates.json");
-    this.sidesFile = join43(options.profileDir, "structured", "subagent-sides.json");
-    this.brokerThreadsFile = join43(options.profileDir, "structured", "broker-threads.json");
+    this.bindingsFile = join46(options.profileDir, "structured", "tmux-bindings.json");
+    this.candidatesFile = join46(options.profileDir, "structured", "tmux-candidates.json");
+    this.sidesFile = join46(options.profileDir, "structured", "subagent-sides.json");
+    this.brokerThreadsFile = join46(options.profileDir, "structured", "broker-threads.json");
     this.loadBindings();
     this.loadCandidates();
     this.loadMixagentsSides();
@@ -23882,11 +24288,11 @@ var StructuredAdapter = class {
     }
     const current = this.sessions.get(scope);
     if (current?.main instanceof CodexStructuredSession) threads.set(current.main.id, current.cwd);
-    const directory = join43(this.options.profileDir, "structured");
+    const directory = join46(this.options.profileDir, "structured");
     for (const name of await readdir9(directory).catch(() => [])) {
       if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
       try {
-        const saved = JSON.parse(await readFile29(join43(directory, name), "utf8"));
+        const saved = JSON.parse(await readFile30(join46(directory, name), "utf8"));
         if (saved.scope === scope && saved.kind === "codex" && saved.id && saved.cwd && (!binding || saved.id === binding.threadId && sameTmuxPath(saved.cwd, binding.cwd))) {
           threads.set(saved.id, saved.cwd);
           if (!binding && saved.endpoint) recoverable.set(saved.id, { cwd: saved.cwd, endpoint: saved.endpoint });
@@ -23897,10 +24303,10 @@ var StructuredAdapter = class {
     const env = this.options.env ?? process.env;
     for (const [threadId, cwd] of threads) {
       await bindThreadArtifactDelivery(threadId, artifact, [cwd], env);
-      const workerStateFile = join43(directory, `broker-workers-${createHash16("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
+      const workerStateFile = join46(directory, `broker-workers-${createHash17("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
       await bindArtifactWorkerState(workerStateFile, artifact, env);
       try {
-        const state = JSON.parse(await readFile29(workerStateFile, "utf8"));
+        const state = JSON.parse(await readFile30(workerStateFile, "utf8"));
         if (state.version === 1 && Array.isArray(state.workers)) {
           for (const worker of state.workers) {
             const workerThreadId = worker.agent && subagentThreadId(worker.agent);
@@ -23940,7 +24346,7 @@ var StructuredAdapter = class {
     }
   }
   async saveCandidates() {
-    await mkdir29(join43(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.candidatesFile, JSON.stringify({ version: 1, candidates: Object.fromEntries(this.candidates) }, null, 2) + "\n", { mode: 384 });
   }
   loadMixagentsSides() {
@@ -23966,7 +24372,7 @@ var StructuredAdapter = class {
     }
   }
   async saveMixagentsSides() {
-    await mkdir29(join43(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     const sides = Object.fromEntries(
       [...this.mixagentsSides.entries()].map(([key, side]) => [
         key,
@@ -23991,7 +24397,7 @@ var StructuredAdapter = class {
           scope: side.scope,
           socketPath: side.artifactSocketPath,
           token: side.artifactToken,
-          statePath: join43(this.options.profileDir, "artifact-grants.json")
+          statePath: join46(this.options.profileDir, "artifact-grants.json")
         }, [side.cwd], this.options.env ?? process.env);
       }
     }
@@ -24036,7 +24442,7 @@ var StructuredAdapter = class {
     }
   }
   async saveBrokerThreads() {
-    await mkdir29(join43(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(
       this.brokerThreadsFile,
       `${JSON.stringify({ version: 1, threads: Object.fromEntries(this.brokerThreads) }, null, 2)}
@@ -24065,10 +24471,10 @@ var StructuredAdapter = class {
       threadId,
       cwd,
       scope,
-      stateFile: join43(
+      stateFile: join46(
         this.options.profileDir,
         "structured",
-        `broker-workers-${createHash16("sha256").update(threadId).digest("hex").slice(0, 24)}.json`
+        `broker-workers-${createHash17("sha256").update(threadId).digest("hex").slice(0, 24)}.json`
       ),
       env: {
         ...this.options.env ?? process.env,
@@ -24094,7 +24500,7 @@ var StructuredAdapter = class {
       cwd,
       codexBin: this.id === "dsh" ? (this.options.env ?? process.env).CODEX_BINARY?.trim() || "codex" : this.options.binary,
       ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
-      stateDir: join43(this.options.profileDir, "structured"),
+      stateDir: join46(this.options.profileDir, "structured"),
       runtimePolicy: {
         role,
         webSearch: config.webSearch,
@@ -24751,7 +25157,7 @@ ${finalText}`));
     }
     const config = await this.currentRsiConfig();
     if (config.mode === "off") return { ok: true };
-    const taskHash = createHash16("sha256").update(input.prompt).digest("hex");
+    const taskHash = createHash17("sha256").update(input.prompt).digest("hex");
     const turnContext = {
       turnStartedAt: input.turnStartedAt,
       threadId: input.threadId,
@@ -24845,7 +25251,7 @@ ${finalText}`));
         subagents: reviewerConfig,
         env: this.options.env ?? process.env,
         cwd: projectRoot,
-        stateDir: join43(this.options.profileDir, "structured"),
+        stateDir: join46(this.options.profileDir, "structured"),
         codexBin: this.options.binary,
         ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
         ...this.runtimeIdentity?.ccSwitchProviderId ? { parentProviderId: this.runtimeIdentity.ccSwitchProviderId } : {},
@@ -24861,7 +25267,7 @@ ${finalText}`));
     if (resolved.kind !== "mixagents" || !resolved.backend || !resolved.route) {
       return { ok: false, reason: "\u6CA1\u6709\u53EF\u7528\u7684 MixAgents read route" };
     }
-    const manifest = await readFile29(join43(runDir, "manifest.json"), "utf8").catch(() => "{}");
+    const manifest = await readFile30(join46(runDir, "manifest.json"), "utf8").catch(() => "{}");
     const startedAt = Date.now();
     const task = [
       "Perform one bounded read-only Project RSI review.",
@@ -24970,7 +25376,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
       rounds.push({
         round,
         findings: truncateSnapshot(redactSecrets(reason), 8e3),
-        promptHash: createHash16("sha256").update(repairPrompt).digest("hex"),
+        promptHash: createHash17("sha256").update(repairPrompt).digest("hex"),
         startedAt: new Date(startedAt).toISOString(),
         completedAt: new Date(completedAt).toISOString()
       });
@@ -25002,7 +25408,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   }
   async writeRsiRepairEvidence(runDir, rounds, finalFailure) {
     await writeFileAtomic(
-      join43(runDir, "repair-loop.json"),
+      join46(runDir, "repair-loop.json"),
       `${JSON.stringify({
         version: 1,
         rounds,
@@ -25015,7 +25421,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     );
   }
   async saveBindings() {
-    await mkdir29(join43(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.bindingsFile, JSON.stringify({ version: 1, bindings: Object.fromEntries(this.bindings), disabled: [...this.autoDiscoveryDisabled] }, null, 2) + "\n", { mode: 384 });
   }
   async bindTmuxPane(scope, selector, replyAnchor) {
@@ -25369,11 +25775,11 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     const candidates = [];
     if (terminal && target instanceof CodexStructuredSession) candidates.push({ terminal, id: target.id, endpoint: target.endpoint });
     if (!current) {
-      const directory = join43(this.options.profileDir, "structured");
+      const directory = join46(this.options.profileDir, "structured");
       for (const name of await readdir9(directory).catch(() => [])) {
         if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
         try {
-          const saved = JSON.parse(await readFile29(join43(directory, name), "utf8"));
+          const saved = JSON.parse(await readFile30(join46(directory, name), "utf8"));
           if (saved.scope === scope && saved.kind === "codex" && saved.view?.terminal && saved.endpoint) {
             candidates.push({ terminal: saved.view.terminal, id: saved.id, endpoint: saved.endpoint });
           }
@@ -25477,7 +25883,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
         if (current.main instanceof CodexStructuredSession) {
           await bindThreadArtifactDelivery(current.main.id, options.artifactDelivery, [current.cwd], this.options.env ?? process.env);
           if (options.artifactDelivery) await bindArtifactWorkerState(
-            join43(this.options.profileDir, "structured", `broker-workers-${createHash16("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
+            join46(this.options.profileDir, "structured", `broker-workers-${createHash17("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
             options.artifactDelivery,
             this.options.env ?? process.env
           );
@@ -25568,7 +25974,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
             env: workerEnv,
             cwd: sideWorkspace,
             access: btw.access,
-            stateDir: join43(this.options.profileDir, "structured"),
+            stateDir: join46(this.options.profileDir, "structured"),
             codexBin: this.id === "dsh" ? workerEnv.CODEX_BINARY?.trim() || "codex" : this.options.binary,
             ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
             ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
@@ -25781,11 +26187,11 @@ ${prompt}
   }
   makeView(scope) {
     const key = `${this.options.profileDir}\0${scope}`;
-    const directory = join43(tmpdir5(), `ab-view-${process.getuid?.() ?? "user"}-${createHash16("sha256").update(key).digest("hex").slice(0, 12)}`);
+    const directory = join46(tmpdir5(), `ab-view-${process.getuid?.() ?? "user"}-${createHash17("sha256").update(key).digest("hex").slice(0, 12)}`);
     return new StructuredView(directory, key);
   }
   stateFile(scope, cwd) {
-    return join43(this.options.profileDir, "structured", `${createHash16("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
+    return join46(this.options.profileDir, "structured", `${createHash17("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
   }
   async structuredHistory(scope, cwd) {
     if (this.id !== "dsh") return [];
@@ -25827,7 +26233,7 @@ ${prompt}
   }
   async saved(scope, cwd) {
     try {
-      const value = JSON.parse(await readFile29(this.stateFile(scope, cwd), "utf8"));
+      const value = JSON.parse(await readFile30(this.stateFile(scope, cwd), "utf8"));
       return value.scope === scope && value.cwd === cwd && value.kind === this.id && typeof value.id === "string" ? value : void 0;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -25924,7 +26330,7 @@ ${prompt}
       this.recoveryObservers.delete(scope);
     }
     const cwd = options.cwd;
-    const directory = join43(this.options.profileDir, "structured");
+    const directory = join46(this.options.profileDir, "structured");
     const stateFile = this.stateFile(scope, cwd);
     const saved = await this.saved(scope, cwd);
     if (!saved && !bound2 && options.liveInputMode === "control") throw new Error("\u6CA1\u6709\u53EF\u6062\u590D\u7684\u7ED3\u6784\u5316\u4F1A\u8BDD\uFF1B\u9009\u62E9\u64CD\u4F5C\u672A\u542F\u52A8\u65B0\u4EFB\u52A1");
@@ -26182,7 +26588,7 @@ ${prompt}
       const modelFile2 = `${stateFile}.models.json`;
       const models = /* @__PURE__ */ new Map();
       try {
-        const stored = JSON.parse(await readFile29(modelFile2, "utf8"));
+        const stored = JSON.parse(await readFile30(modelFile2, "utf8"));
         if (stored && typeof stored === "object" && !Array.isArray(stored)) {
           for (const [provider, model] of Object.entries(stored)) {
             if (typeof model === "string") models.set(provider, model);
@@ -26205,7 +26611,7 @@ ${prompt}
         });
         return written;
       };
-      await mkdir29(directory, { recursive: true, mode: 448 });
+      await mkdir30(directory, { recursive: true, mode: 448 });
       let dshBroker;
       main = new DshStructuredSession({
         config,
@@ -26305,7 +26711,7 @@ ${prompt}
     const profile2 = this.options.profile ? root?.profiles[this.options.profile] : void 0;
     const policy = normalizeProviderRecovery(profile2?.codex?.providerRecovery ?? this.options.providerRecovery);
     const hosts = await readHostRegistry(this.options.profileDir);
-    const host = hosts.find((value) => endpoint === `unix://${join43(value.directory, "server.sock")}`);
+    const host = hosts.find((value) => endpoint === `unix://${join46(value.directory, "server.sock")}`);
     const providerIds = host?.runtimeIdentity ? [host.runtimeIdentity.ccSwitchProviderId, host.runtimeIdentity.codexProviderId].filter((value) => !!value) : [];
     if (!providerIds.length && policy.providers.length) {
       const config = await rpc.request("config/read", {}).catch(() => ({}));
@@ -26355,16 +26761,16 @@ ${prompt}
     return {
       credentials: fingerprintCredentialEnv(this.credentialResolution.env),
       networkMode: this.providerIsThirdParty ? "inherit:third-party-direct" : this.options.network?.mode ?? "inherit",
-      configStamp: home ? fileStamp(join43(home, "config.toml")) : void 0,
-      authStamp: home ? fileStamp(join43(home, "auth.json")) : void 0
+      configStamp: home ? fileStamp(join46(home, "config.toml")) : void 0,
+      authStamp: home ? fileStamp(join46(home, "auth.json")) : void 0
     };
   }
 };
 
 // src/agent/structured/preferred.ts
 import { readFileSync as readFileSync11 } from "fs";
-import { join as join44 } from "path";
-import { mkdir as mkdir30 } from "fs/promises";
+import { join as join47 } from "path";
+import { mkdir as mkdir31 } from "fs/promises";
 init_atomic_write();
 var PreferredStructuredAdapter = class {
   constructor(structured, live, directory) {
@@ -26373,13 +26779,13 @@ var PreferredStructuredAdapter = class {
     this.directory = directory;
     this.id = structured.id;
     this.displayName = `${structured.displayName} (live fallback)`;
-    this.file = join44(directory, "preferred-panes.json");
+    this.file = join47(directory, "preferred-panes.json");
     try {
       const data = JSON.parse(readFileSync11(this.file, "utf8"));
       if (data.version === 1) for (const [scope, target] of Object.entries(data.targets ?? {})) this.targets.set(scope, target);
     } catch {
       try {
-        const old = JSON.parse(readFileSync11(join44(directory, "structured", "tmux-bindings.json"), "utf8"));
+        const old = JSON.parse(readFileSync11(join47(directory, "structured", "tmux-bindings.json"), "utf8"));
         if (old.version === 1) for (const [scope, binding] of Object.entries(old.bindings ?? {})) {
           const target = binding.target;
           if (target?.paneId) this.targets.set(scope, target);
@@ -26457,7 +26863,7 @@ var PreferredStructuredAdapter = class {
   targets = /* @__PURE__ */ new Map();
   file;
   async save() {
-    await mkdir30(this.directory, { recursive: true, mode: 448 });
+    await mkdir31(this.directory, { recursive: true, mode: 448 });
     await writeFileAtomic(this.file, JSON.stringify({ version: 1, targets: Object.fromEntries(this.targets) }), { mode: 384 });
   }
   current(scope) {
@@ -26607,14 +27013,14 @@ init_host_registry();
 
 // src/bot/channel.ts
 import { createLarkChannel } from "@larksuite/channel";
-import { createHash as createHash22 } from "crypto";
+import { createHash as createHash23 } from "crypto";
 import { homedir as homedir18 } from "os";
 
 // src/agent/artifact-relay.ts
-import { createHmac, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "crypto";
-import { lstat as lstat8, mkdir as mkdir31, open as open6, readFile as readFile30, readdir as readdir10 } from "fs/promises";
+import { createHmac, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual2 } from "crypto";
+import { lstat as lstat9, mkdir as mkdir32, open as open7, readFile as readFile31, readdir as readdir10 } from "fs/promises";
 import { homedir as homedir15 } from "os";
-import { join as join45 } from "path";
+import { join as join48 } from "path";
 var PREFIX = "ARG_BRIDGE_FILE_REQUEST_V1:";
 var MAX_AGE_MS = 5 * 6e4;
 function artifactRelayRequest(artifact, path, caption) {
@@ -26625,7 +27031,7 @@ function artifactRelayRequest(artifact, path, caption) {
     cwd: process.cwd(),
     path,
     ...caption ? { caption } : {},
-    nonce: randomBytes5(24).toString("hex"),
+    nonce: randomBytes6(24).toString("hex"),
     createdAt: Date.now()
   };
   const payload = Buffer.from(JSON.stringify(request)).toString("base64url");
@@ -26652,12 +27058,12 @@ function signature(payload, token) {
 var ArtifactRelayReader = class {
   offsets = /* @__PURE__ */ new Map();
   async read(source) {
-    const info = await lstat8(source.path);
+    const info = await lstat9(source.path);
     if (!info.isFile() || info.isSymbolicLink() || process.getuid && info.uid !== process.getuid()) return "";
     const previous = this.offsets.get(source.path);
     const offset = previous && previous.offset <= info.size ? previous.offset : Math.max(0, info.size - 256 * 1024);
     if (offset === info.size) return "";
-    const file = await open6(source.path, "r");
+    const file = await open7(source.path, "r");
     try {
       const buffer = Buffer.alloc(Math.min(512 * 1024, info.size - offset));
       const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
@@ -26667,8 +27073,8 @@ var ArtifactRelayReader = class {
       if (end < 0) return "";
       return text2.slice(0, end).split("\n").flatMap((line) => {
         try {
-          const entry = JSON.parse(line);
-          return entry.type === "response_item" && ["function_call_output", "custom_tool_call_output"].includes(entry.payload?.type) && typeof entry.payload.output === "string" ? [entry.payload.output] : [];
+          const entry2 = JSON.parse(line);
+          return entry2.type === "response_item" && ["function_call_output", "custom_tool_call_output"].includes(entry2.payload?.type) && typeof entry2.payload.output === "string" ? [entry2.payload.output] : [];
         } catch {
           return [];
         }
@@ -26679,12 +27085,12 @@ var ArtifactRelayReader = class {
   }
 };
 async function claimArtifactRelayRequest(nonce, env = process.env) {
-  const directory = join45(artifactContextDirectory(env), "relay-receipts");
-  await mkdir31(directory, { recursive: true, mode: 448 });
-  const info = await lstat8(directory);
+  const directory = join48(artifactContextDirectory(env), "relay-receipts");
+  await mkdir32(directory, { recursive: true, mode: 448 });
+  const info = await lstat9(directory);
   if (!info.isDirectory() || info.isSymbolicLink() || process.getuid && info.uid !== process.getuid()) return false;
   try {
-    const file = await open6(join45(directory, `${nonce}.json`), "wx", 384);
+    const file = await open7(join48(directory, `${nonce}.json`), "wx", 384);
     await file.close();
     return true;
   } catch (err) {
@@ -26699,9 +27105,9 @@ async function findArtifactRelaySources(homes, threadIds) {
     const timestamp = Number.parseInt(threadId.replaceAll("-", "").slice(0, 12), 16);
     for (const home of homes) for (const offset of [-864e5, 0, 864e5]) {
       const day = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join45(home, "sessions", ...day);
+      const directory = join48(home, "sessions", ...day);
       for (const name of await readdir10(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join45(directory, name) });
+        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join48(directory, name) });
       }
     }
   }
@@ -26712,9 +27118,9 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
   let refreshedAt = 0;
   return async (socketPath, scopes) => {
     if (Date.now() - refreshedAt < 3e3) return cached;
-    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join45(homedir15(), ".codex")]);
+    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join48(homedir15(), ".codex")]);
     try {
-      const bindings = JSON.parse(await readFile30(join45(profileDir, "structured", "tmux-bindings.json"), "utf8"));
+      const bindings = JSON.parse(await readFile31(join48(profileDir, "structured", "tmux-bindings.json"), "utf8"));
       for (const binding of Object.values(bindings.bindings ?? {})) {
         const home = binding.target?.structured?.codexHome;
         if (home) homes.add(home);
@@ -26722,20 +27128,20 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
     } catch {
     }
     const dataDirs = /* @__PURE__ */ new Set();
-    const generated = join45(profileDir, "structured", "cc-switch", "mixagents-data");
+    const generated = join48(profileDir, "structured", "cc-switch", "mixagents-data");
     for (const name of await readdir10(generated).catch(() => [])) {
-      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join45(generated, name));
+      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join48(generated, name));
     }
     try {
-      const path = env.MIXAGENTS_BROKER_CONFIG || join45(env.XDG_CONFIG_HOME || join45(homedir15(), ".config"), "mixagents", "broker.json");
-      const config = JSON.parse(await readFile30(path, "utf8"));
+      const path = env.MIXAGENTS_BROKER_CONFIG || join48(env.XDG_CONFIG_HOME || join48(homedir15(), ".config"), "mixagents", "broker.json");
+      const config = JSON.parse(await readFile31(path, "utf8"));
       if (typeof config.dataDir === "string") dataDirs.add(config.dataDir);
     } catch {
     }
     for (const dataDir of dataDirs) {
-      const runtimes = join45(dataDir, "runtimes");
+      const runtimes = join48(dataDir, "runtimes");
       for (const name of await readdir10(runtimes).catch(() => [])) {
-        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join45(runtimes, name));
+        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join48(runtimes, name));
       }
     }
     cached = await findArtifactRelaySources([...homes], await artifactRelayThreadIds(socketPath, scopes, env));
@@ -26745,7 +27151,7 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
 }
 
 // src/bot/channel.ts
-import { dirname as dirname28, join as join49 } from "path";
+import { dirname as dirname28, join as join53 } from "path";
 
 // src/agent/bridge-system-prompt.ts
 var BRIDGE_SYSTEM_PROMPT = `# arg-bridge \u8FD0\u884C\u7EA6\u5B9A
@@ -26955,7 +27361,7 @@ function profileCapability(profile2) {
 }
 
 // src/bridge-agent/router.ts
-import { createHash as createHash17 } from "crypto";
+import { createHash as createHash18 } from "crypto";
 var OpenAiCompatibleBridgeClassifier = class {
   endpoint;
   model;
@@ -27048,7 +27454,7 @@ function looksLikeTerminalPicker(text2) {
   return isStructuredLiveInteraction(text2);
 }
 function sha256(value) {
-  return createHash17("sha256").update(value).digest("hex");
+  return createHash18("sha256").update(value).digest("hex");
 }
 
 // src/agent/models.ts
@@ -27145,10 +27551,11 @@ ${message2.content}`)
   return sections.filter(Boolean).join("\n\n");
 }
 function formatAttachment(attachment) {
+  const label = attachment.originalName ? `${attachment.kind} ${safeJsonStringify(attachment.originalName)}` : attachment.kind;
   if (attachment.decision && attachment.decision !== "accepted") {
-    return `- ${attachment.kind}: \u65E0\u6CD5\u8BFB\u53D6\uFF08${attachment.rejectionReason ?? attachment.decision}\uFF09`;
+    return `- ${label}: \u65E0\u6CD5\u8BFB\u53D6\uFF08${attachment.rejectionReason ?? attachment.decision}\uFF09`;
   }
-  return `- ${attachment.kind}: ${attachment.path}${attachment.mime ? ` (${attachment.mime})` : ""}`;
+  return `- ${label}: ${attachment.path}${attachment.mime ? ` (${attachment.mime})` : ""}`;
 }
 function safeJsonStringify(value) {
   return (JSON.stringify(value) ?? "null").replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
@@ -27156,9 +27563,9 @@ function safeJsonStringify(value) {
 
 // src/commands/index.ts
 import { randomUUID as randomUUID7 } from "crypto";
-import { lstat as lstat9, readFile as readFile31, realpath as realpath16 } from "fs/promises";
+import { lstat as lstat10, readFile as readFile32, realpath as realpath16 } from "fs/promises";
 import { homedir as homedir17 } from "os";
-import { basename as basename9, dirname as dirname25, isAbsolute as isAbsolute12, relative as relative6, sep as sep4 } from "path";
+import { basename as basename10, dirname as dirname26, isAbsolute as isAbsolute12, relative as relative6, sep as sep4 } from "path";
 
 // src/agent/model-catalog.ts
 var SOURCE_LABEL = {
@@ -27901,23 +28308,23 @@ async function sendManagedCard(channel, recipientId, card, opts = {}) {
   return { messageId, cardId };
 }
 async function updateManagedCard(channel, messageId, card) {
-  const entry = byMessageId.get(messageId);
-  if (!entry) {
+  const entry2 = byMessageId.get(messageId);
+  if (!entry2) {
     throw new Error(`no managed card registered for message ${messageId}`);
   }
-  entry.sequence += 1;
+  entry2.sequence += 1;
   try {
-    if (entry.kind === "card-id") {
-      await channel.updateCardById(entry.cardId, card, entry.sequence);
+    if (entry2.kind === "card-id") {
+      await channel.updateCardById(entry2.cardId, card, entry2.sequence);
     } else {
       await channel.updateCard(messageId, card);
     }
   } catch (err) {
     log.fail("card", err, {
       step: "managed-update",
-      kind: entry.kind,
-      cardId: entry.cardId,
-      seq: entry.sequence
+      kind: entry2.kind,
+      cardId: entry2.cardId,
+      seq: entry2.sequence
     });
     throw err;
   }
@@ -28168,7 +28575,7 @@ init_permissions();
 init_profile_store();
 
 // src/policy/fingerprint.ts
-import { createHash as createHash18 } from "crypto";
+import { createHash as createHash19 } from "crypto";
 
 // src/session/jcs.ts
 function canonicalizeJcs(value) {
@@ -28231,7 +28638,7 @@ function attachmentPolicyConfigDigest(input) {
   });
 }
 function digestCanonical(value) {
-  return createHash18("sha256").update(canonicalizeJcs(value)).digest().subarray(0, 16).toString("base64url");
+  return createHash19("sha256").update(canonicalizeJcs(value)).digest().subarray(0, 16).toString("base64url");
 }
 
 // src/policy/access.ts
@@ -28448,8 +28855,8 @@ function summarizeActivity(content) {
     tests: 0,
     errors: 0
   };
-  for (const entry of content.split(/\n{2,}/u)) {
-    const firstLine = entry.split("\n").find((line) => line.trim())?.trim() ?? "";
+  for (const entry2 of content.split(/\n{2,}/u)) {
+    const firstLine = entry2.split("\n").find((line) => line.trim())?.trim() ?? "";
     const normalized = firstLine.replace(/^(?:[•◦・⏺●]\s*)/u, "");
     if (/^(?:ran|run|running)\b/iu.test(normalized)) summary.commands += 1;
     if (/^(?:read|viewed|explored)\b/iu.test(normalized)) summary.reads += 1;
@@ -28457,10 +28864,10 @@ function summarizeActivity(content) {
     if (/^(?:edit|edited|add|added|create|created|remove|removed|write|wrote|apply|applied|patch|patched|delete|deleted)\b/iu.test(normalized)) {
       summary.changes += 1;
     }
-    if (/\b(?:test|tests|vitest|pytest|jest|npm\s+test|pnpm\s+test|cargo\s+test|go\s+test)\b/iu.test(entry)) {
+    if (/\b(?:test|tests|vitest|pytest|jest|npm\s+test|pnpm\s+test|cargo\s+test|go\s+test)\b/iu.test(entry2)) {
       summary.tests += 1;
     }
-    if (/^(?:⚠|✖|error:|fatal:)\b/iu.test(normalized) || /\b(?:failed|failure|error)\b/iu.test(entry)) {
+    if (/^(?:⚠|✖|error:|fatal:)\b/iu.test(normalized) || /\b(?:failed|failure|error)\b/iu.test(entry2)) {
       summary.errors += 1;
     }
   }
@@ -28468,7 +28875,7 @@ function summarizeActivity(content) {
 }
 function compactActivityContent(content, maxBytes) {
   if (!Number.isFinite(maxBytes)) return content;
-  const entries = content.split(/\n{2,}/u).filter((entry) => entry.trim());
+  const entries = content.split(/\n{2,}/u).filter((entry2) => entry2.trim());
   if (entries.length < 2) return content;
   const compacted = [];
   let previous;
@@ -28479,14 +28886,14 @@ function compactActivityContent(content, maxBytes) {
       repeats = 0;
     }
   };
-  for (const entry of entries) {
-    const key = entry.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "").replace(/\s+/gu, " ").trim();
+  for (const entry2 of entries) {
+    const key = entry2.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "").replace(/\s+/gu, " ").trim();
     if (previous !== void 0 && key === previous) {
       repeats += 1;
       continue;
     }
     flushRepeats();
-    compacted.push(entry);
+    compacted.push(entry2);
     previous = key;
   }
   flushRepeats();
@@ -29302,7 +29709,7 @@ function finalizeIfRunning(state) {
 import { createReadStream as createReadStream2 } from "fs";
 import { readdir as readdir11, stat as stat10 } from "fs/promises";
 import { homedir as homedir16 } from "os";
-import { join as join46 } from "path";
+import { join as join49 } from "path";
 import { createInterface as createInterface7 } from "readline";
 
 // src/session/preview.ts
@@ -29341,7 +29748,7 @@ function encodeCwd(cwd) {
   return cwd.replace(/[^A-Za-z0-9]/g, "-");
 }
 function claudeProjectDir(cwd) {
-  return join46(homedir16(), ".claude", "projects", encodeCwd(cwd));
+  return join49(homedir16(), ".claude", "projects", encodeCwd(cwd));
 }
 async function listRecentSessions(cwd, limit = 5) {
   const dir = claudeProjectDir(cwd);
@@ -29355,7 +29762,7 @@ async function listRecentSessions(cwd, limit = 5) {
   const jsonls = files.filter((f) => f.endsWith(".jsonl"));
   const withStats = await Promise.all(
     jsonls.map(async (f) => {
-      const path = join46(dir, f);
+      const path = join49(dir, f);
       try {
         const st = await stat10(path);
         return { file: f, path, mtime: st.mtimeMs };
@@ -29366,10 +29773,10 @@ async function listRecentSessions(cwd, limit = 5) {
   );
   const sorted = withStats.filter((x) => x !== null).sort((a, b) => b.mtime - a.mtime).slice(0, limit);
   return Promise.all(
-    sorted.map(async (entry) => {
-      const sessionId = entry.file.replace(/\.jsonl$/, "");
-      const { preview: preview2, lineCount } = await summarize(entry.path);
-      return { sessionId, mtime: entry.mtime, preview: preview2, lineCount };
+    sorted.map(async (entry2) => {
+      const sessionId = entry2.file.replace(/\.jsonl$/, "");
+      const { preview: preview2, lineCount } = await summarize(entry2.path);
+      return { sessionId, mtime: entry2.mtime, preview: preview2, lineCount };
     })
   );
 }
@@ -29426,7 +29833,7 @@ function formatRelTime(mtime) {
 
 // src/session/codex-history.ts
 import { createInterface as createInterface8 } from "readline";
-import { join as join47 } from "path";
+import { join as join50 } from "path";
 var CodexHistoryError = class extends Error {
   code;
   constructor(code, message2, options) {
@@ -29541,7 +29948,7 @@ function spawnCodexAppServer(options) {
   if (options.codexHome) {
     envOverrides.CODEX_HOME = options.codexHome;
   } else if (options.inheritCodexHome === false) {
-    envOverrides.CODEX_HOME = join47(options.profileStateDir, "codex-home");
+    envOverrides.CODEX_HOME = join50(options.profileStateDir, "codex-home");
   }
   return spawnProcess(options.binary, ["app-server", "--listen", "stdio://"], {
     env: mergeProcessEnv(process.env, envOverrides),
@@ -29587,7 +29994,7 @@ function parseThreadListResponse(input) {
   }
   return {
     ok: true,
-    entries: raw.data.map(normalizeThread).filter((entry) => Boolean(entry))
+    entries: raw.data.map(normalizeThread).filter((entry2) => Boolean(entry2))
   };
 }
 function normalizeThread(input) {
@@ -29907,18 +30314,18 @@ async function handleSendFile(args, ctx) {
     return;
   }
   const requestedPath = expandTilde(input);
-  let entry;
+  let entry2;
   try {
-    entry = await lstat9(requestedPath);
+    entry2 = await lstat10(requestedPath);
   } catch {
     await reply(ctx, "\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u8BBF\u95EE\u3002");
     return;
   }
-  if (entry.isSymbolicLink()) {
+  if (entry2.isSymbolicLink()) {
     await reply(ctx, "\u4E0D\u5141\u8BB8\u53D1\u9001\u7B26\u53F7\u94FE\u63A5\uFF0C\u8BF7\u6307\u5B9A\u5B9E\u9645\u6587\u4EF6\u3002");
     return;
   }
-  if (!entry.isFile()) {
+  if (!entry2.isFile()) {
     await reply(ctx, "\u53EA\u80FD\u53D1\u9001\u666E\u901A\u6587\u4EF6\u3002");
     return;
   }
@@ -29934,7 +30341,7 @@ async function handleSendFile(args, ctx) {
     return;
   }
   const maxFileBytes = ctx.controls.profileConfig.attachments.maxFileBytes;
-  if (entry.size > maxFileBytes) {
+  if (entry2.size > maxFileBytes) {
     await reply(ctx, `\u6587\u4EF6\u8D85\u8FC7\u53D1\u9001\u4E0A\u9650\uFF08${formatByteLimit(maxFileBytes)}\uFF09\u3002`);
     return;
   }
@@ -29945,13 +30352,13 @@ async function handleSendFile(args, ctx) {
   try {
     await ctx.channel.send(
       ctx.msg.chatId,
-      { file: { source: resolvedPath, fileName: basename9(resolvedPath) } },
+      { file: { source: resolvedPath, fileName: basename10(resolvedPath) } },
       commandReplyOptions(ctx)
     );
     log.info("command", "send-file", {
       profile: ctx.controls.profile,
-      size: entry.size,
-      fileName: basename9(resolvedPath)
+      size: entry2.size,
+      fileName: basename10(resolvedPath)
     });
   } catch (err) {
     log.fail("command", err, { step: "send-file" });
@@ -30209,7 +30616,7 @@ async function handleResume(args, ctx) {
   }
   if (ctx.controls.profileConfig.agentKind === "codex") {
     const identity3 = ctx.sessionCatalogIdentity;
-    const entry = ctx.sessionCatalog && identity3 ? ctx.sessionCatalog.activeFor(identity3) : void 0;
+    const entry2 = ctx.sessionCatalog && identity3 ? ctx.sessionCatalog.activeFor(identity3) : void 0;
     const history = identity3 ? await listCodexResumeHistory(ctx, cwd, limit) : [];
     if (history.length > 0 && identity3) {
       const entries2 = history.map((thread) => {
@@ -30219,15 +30626,15 @@ async function handleResume(args, ctx) {
           preview: thread.name || thread.preview,
           relTime: formatRelTime(thread.updatedAtMs),
           detail: `Codex \xB7 ${thread.source}`,
-          current: thread.threadId === entry?.threadId
+          current: thread.threadId === entry2?.threadId
         };
       });
       const card3 = resumeCard(cwd, entries2);
       await ctx.channel.send(ctx.msg.chatId, { card: card3 }, commandReplyOptions(ctx));
       return;
     }
-    if (entry?.threadId && identity3) {
-      const nonce = issueResumeCandidate(identity3, { threadId: entry.threadId });
+    if (entry2?.threadId && identity3) {
+      const nonce = issueResumeCandidate(identity3, { threadId: entry2.threadId });
       await reply(
         ctx,
         `\u5F53\u524D Codex thread \u53EF\u6062\u590D\u3002
@@ -30288,7 +30695,7 @@ async function applyResume(sessionId, ctx) {
     return;
   }
   if (ctx.sessionCatalog && ctx.sessionCatalogIdentity) {
-    const entry = ctx.sessionCatalog.activeFor(ctx.sessionCatalogIdentity);
+    const entry2 = ctx.sessionCatalog.activeFor(ctx.sessionCatalogIdentity);
     const resolved = consumeResumeCandidate(sessionId, ctx.sessionCatalogIdentity);
     if (resolved) {
       ctx.activeRuns.advanceStopGeneration(ctx.scope);
@@ -30318,7 +30725,7 @@ async function applyResume(sessionId, ctx) {
       await reply(ctx, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u53EF\u6062\u590D\u8FD9\u4E2A\u4F1A\u8BDD\uFF0C\u8BF7\u5148\u7528 `/resume` \u91CD\u65B0\u751F\u6210\u6062\u590D\u5019\u9009\u3002");
       return;
     }
-    const expected = entry?.sessionId;
+    const expected = entry2?.sessionId;
     if (expected !== sessionId) {
       await reply(ctx, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u53EF\u6062\u590D\u8FD9\u4E2A\u4F1A\u8BDD\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5F53\u524D\u5DE5\u4F5C\u533A\u548C\u6743\u9650\u7B56\u7565\u4E0B\u7684\u4F1A\u8BDD\u3002");
       return;
@@ -30423,7 +30830,7 @@ function runtimeAccessStatus(profileConfig) {
 async function larkCliStatus(ctx) {
   const appPaths2 = commandProfilePaths(ctx);
   try {
-    const raw = JSON.parse(await readFile31(appPaths2.larkCliTargetConfigFile, "utf8"));
+    const raw = JSON.parse(await readFile32(appPaths2.larkCliTargetConfigFile, "utf8"));
     const app = raw.apps?.find(
       (candidate) => candidate.appId === ctx.controls.profileConfig.accounts.app.id && candidate.brand === ctx.controls.profileConfig.accounts.app.tenant
     );
@@ -31103,14 +31510,14 @@ async function handleExit(args, ctx) {
     );
     return;
   }
-  const entry = resolveTarget(target);
-  if (!entry) {
+  const entry2 = resolveTarget(target);
+  if (!entry2) {
     await reply(ctx, `\u274C \u6CA1\u627E\u5230\u5339\u914D\u7684 bot:\`${target}\`\u3002\u53D1 \`/ps\` \u770B\u53EF\u9009\u76EE\u6807\u3002`);
     return;
   }
-  if (entry.id === ctx.controls.processId) {
-    log.info("command", "exit-self", { id: entry.id });
-    await reply(ctx, `\u{1F44B} \u5373\u5C06\u5173\u95ED\u5F53\u524D bot \`${entry.id}\`,\u518D\u89C1\u3002`);
+  if (entry2.id === ctx.controls.processId) {
+    log.info("command", "exit-self", { id: entry2.id });
+    await reply(ctx, `\u{1F44B} \u5373\u5C06\u5173\u95ED\u5F53\u524D bot \`${entry2.id}\`,\u518D\u89C1\u3002`);
     void (async () => {
       await new Promise((r) => setTimeout(r, 300));
       await ctx.controls.exit().catch(() => {
@@ -31118,22 +31525,22 @@ async function handleExit(args, ctx) {
     })();
     return;
   }
-  log.info("command", "exit-other", { id: entry.id, pid: entry.pid });
+  log.info("command", "exit-other", { id: entry2.id, pid: entry2.pid });
   try {
-    process.kill(entry.pid, "SIGTERM");
+    process.kill(entry2.pid, "SIGTERM");
   } catch (err) {
-    await reply(ctx, `\u274C \u5173\u6389 bot \`${entry.id}\` \u5931\u8D25:${err.message}`);
+    await reply(ctx, `\u274C \u5173\u6389 bot \`${entry2.id}\` \u5931\u8D25:${err.message}`);
     return;
   }
   await new Promise((r) => setTimeout(r, 500));
-  const stillAlive = isAlive(entry.pid);
+  const stillAlive = isAlive(entry2.pid);
   if (stillAlive) {
     await reply(
       ctx,
-      `\u{1F4E8} \u5DF2\u8BF7\u6C42\u5173\u95ED \`${entry.id}\`,\u4F46\u8FD8\u5728\u6536\u5C3E\u3002\u518D\u53D1 \`/ps\` \u590D\u67E5\u4E00\u4E0B\u3002`
+      `\u{1F4E8} \u5DF2\u8BF7\u6C42\u5173\u95ED \`${entry2.id}\`,\u4F46\u8FD8\u5728\u6536\u5C3E\u3002\u518D\u53D1 \`/ps\` \u590D\u67E5\u4E00\u4E0B\u3002`
     );
   } else {
-    await reply(ctx, `\u2713 \u5DF2\u5173\u95ED bot \`${entry.id}\`\u3002`);
+    await reply(ctx, `\u2713 \u5DF2\u5173\u95ED bot \`${entry2.id}\`\u3002`);
   }
 }
 function formatAgo2(ms) {
@@ -31918,26 +32325,26 @@ async function promptGroupMsgScopeIfMissing(ctx) {
   const has = await hasGroupMsgScope(ctx.channel, appId);
   if (has !== false) return;
   log.info("command", "group-msg-scope-missing", { appId });
-  let link;
+  let link2;
   try {
-    link = await requestScopeGrantLink({ appId, tenantScopes: [GROUP_MSG_SCOPE] });
+    link2 = await requestScopeGrantLink({ appId, tenantScopes: [GROUP_MSG_SCOPE] });
   } catch (err) {
     log.warn("command", "scope-grant-link-failed", { err: String(err) });
     return;
   }
-  const expireMins = Math.max(1, Math.round(link.expireIn / 60));
+  const expireMins = Math.max(1, Math.round(link2.expireIn / 60));
   let sent;
   try {
     sent = await sendManagedCard(
       ctx.channel,
       ctx.msg.chatId,
-      groupMsgScopeGrantCard(link.url, expireMins)
+      groupMsgScopeGrantCard(link2.url, expireMins)
     );
   } catch (err) {
     log.warn("command", "scope-grant-card-send-failed", { err: String(err) });
     return;
   }
-  void link.completion.then(
+  void link2.completion.then(
     async () => {
       log.info("command", "group-msg-scope-granted", { appId });
       await updateManagedCard(ctx.channel, sent.messageId, groupMsgScopeGrantedCard()).catch(
@@ -31966,7 +32373,7 @@ function configFailureMessage(step, rollbackFailed, larkCliPolicyApplied) {
 }
 function commandProfilePaths(ctx) {
   return resolveAppPaths({
-    rootDir: dirname25(ctx.controls.configPath),
+    rootDir: dirname26(ctx.controls.configPath),
     profile: ctx.controls.profile
   });
 }
@@ -32857,7 +33264,7 @@ function makeFakeMsg(evt, threadId) {
 }
 
 // src/card/callback-auth.ts
-import { createHmac as createHmac2, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "crypto";
+import { createHmac as createHmac2, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "crypto";
 var PREFIX2 = "bridge_cb.v1";
 var CallbackAuth = class {
   keys;
@@ -32869,7 +33276,7 @@ var CallbackAuth = class {
     if (this.keys.length === 0) throw new Error("at least one callback key is required");
     this.nonceStore = options.nonceStore;
     this.now = options.now ?? Date.now;
-    this.createNonce = options.createNonce ?? (() => randomBytes6(16).toString("base64url"));
+    this.createNonce = options.createNonce ?? (() => randomBytes7(16).toString("base64url"));
   }
   sign(input) {
     const key = this.signingKey();
@@ -32960,7 +33367,7 @@ function signatureMatches(actual, expected) {
 // src/card/callback-store.ts
 init_logger();
 init_atomic_write();
-import { readFile as readFile32 } from "fs/promises";
+import { readFile as readFile33 } from "fs/promises";
 var CallbackNonceStore = class {
   path;
   nonces = /* @__PURE__ */ new Map();
@@ -32970,7 +33377,7 @@ var CallbackNonceStore = class {
   }
   async load() {
     try {
-      const raw = JSON.parse(await readFile32(this.path, "utf8"));
+      const raw = JSON.parse(await readFile33(this.path, "utf8"));
       if (!raw || typeof raw !== "object") return;
       this.nonces.clear();
       for (const [nonce, state] of Object.entries(raw)) {
@@ -33525,14 +33932,16 @@ function footerLine(status) {
 init_logger();
 
 // src/media/cache.ts
-import { createHash as createHash19 } from "crypto";
-import { createReadStream as createReadStream3 } from "fs";
-import { mkdir as mkdir32, readdir as readdir12, rename as rename4, rm as rm17, stat as stat11 } from "fs/promises";
-import { join as join48 } from "path";
+import { createHash as createHash20, randomUUID as randomUUID8 } from "crypto";
+import { createWriteStream as createWriteStream2 } from "fs";
+import { chmod as chmod11, lstat as lstat11, mkdir as mkdir33, readdir as readdir12, rename as rename4, rm as rm18, stat as stat11 } from "fs/promises";
+import { basename as basename11, join as join51 } from "path";
+import { Transform } from "stream";
+import { pipeline } from "stream/promises";
 init_logger();
 
 // src/media/attachment.ts
-var DEFAULT_POLICY = {
+var DEFAULT_ATTACHMENT_POLICY = {
   maxCount: 10,
   maxBytes: 100 * 1024 * 1024,
   maxFileBytes: 25 * 1024 * 1024,
@@ -33553,7 +33962,7 @@ var MIME_EXT = {
   "application/json": "json"
 };
 function normalizeAttachments(candidates, options = {}) {
-  const policy = { ...DEFAULT_POLICY, ...options };
+  const policy = { ...DEFAULT_ATTACHMENT_POLICY, ...options };
   let acceptedCount = 0;
   let acceptedBytes = 0;
   return candidates.map((candidate) => {
@@ -33581,8 +33990,45 @@ function normalizeAttachments(candidates, options = {}) {
     return { ...base, decision: "accepted" };
   });
 }
-function safeExtensionForMime(mime) {
-  return MIME_EXT[mime.toLowerCase()] ?? "bin";
+var DOCUMENT_EXTENSIONS = /* @__PURE__ */ new Set(["pdf", "csv", "tsv", "txt", "md", "json", "jsonl", "yaml", "yml", "xml", "zip", "gz", "tar", "xlsx", "xls", "docx", "doc", "pptx", "ppt", "parquet", "ipynb"]);
+function safeExtensionForMime(mime, name) {
+  const normalizedMime = mime.toLowerCase();
+  const suffix = typeof name === "string" ? name.toLowerCase().match(/\.([a-z0-9]{1,8})$/u)?.[1] : void 0;
+  if (suffix && DOCUMENT_EXTENSIONS.has(suffix) && (!MIME_EXT[normalizedMime] || normalizedMime === "text/plain" || normalizedMime === "application/zip")) return suffix;
+  return MIME_EXT[normalizedMime] ?? "bin";
+}
+function attachmentDisplayName(name) {
+  return (name.split(/[/\\]/u).pop() ?? "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 160);
+}
+function attachmentReason(reason) {
+  switch (reason) {
+    case "file-too-large":
+    case "image-too-large":
+      return "\u8D85\u8FC7\u5355\u4E2A\u9644\u4EF6\u5927\u5C0F\u9650\u5236";
+    case "run-too-large":
+      return "\u8D85\u8FC7\u672C\u8F6E\u9644\u4EF6\u603B\u5927\u5C0F\u9650\u5236";
+    case "too-many-attachments":
+      return "\u8D85\u8FC7\u672C\u8F6E\u9644\u4EF6\u6570\u91CF\u9650\u5236";
+    case "unsupported-image-mime":
+      return "\u4E0D\u652F\u6301\u8BE5\u56FE\u7247\u683C\u5F0F";
+    case "forwarded-resource":
+      return "\u98DE\u4E66\u4E0D\u652F\u6301\u4E0B\u8F7D\u5408\u5E76\u8F6C\u53D1\u4E2D\u7684\u5B50\u6587\u4EF6\uFF0C\u8BF7\u76F4\u63A5\u53D1\u9001\u539F\u6587\u4EF6";
+    case "unsupported-kind":
+    case "sticker":
+      return "\u4E0D\u652F\u6301\u8BE5\u9644\u4EF6\u7C7B\u578B";
+    default:
+      return "\u4E0B\u8F7D\u6216\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u786E\u8BA4\u673A\u5668\u4EBA\u80FD\u8BFB\u53D6\u539F\u6D88\u606F\uFF0C\u518D\u76F4\u63A5\u53D1\u9001\u6587\u4EF6";
+  }
+}
+function stripAttachmentRefs(text2, fileKeys) {
+  if (!text2 || fileKeys.length === 0) return text2;
+  let output = text2;
+  for (const key of fileKeys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    output = output.replace(new RegExp(`!?\\[[^\\]]*\\]\\(${escaped}\\)`, "g"), "");
+    output = output.replace(new RegExp(`<\\s*(?:file|image|img|audio|video|media|folder)\\b[^>]*\\bkey\\s*=\\s*["']${escaped}["'][^>]*>`, "gi"), "");
+  }
+  return output.replace(/\n{3,}/g, "\n\n");
 }
 function toPolicyAttachment(attachment) {
   return {
@@ -33603,10 +34049,11 @@ function toPromptAttachment(attachment) {
     hash: attachment.hash,
     size: attachment.size,
     mime: attachment.mime,
+    ...attachment.originalName ? { originalName: attachmentDisplayName(attachment.originalName) } : {},
     sourceMessageId: attachment.sourceMessageId,
     requiredness: attachment.requiredness,
     decision: attachment.decision,
-    ...attachment.rejectionReason ? { rejectionReason: attachment.rejectionReason } : {}
+    ...attachment.rejectionReason ? { rejectionReason: attachmentReason(attachment.rejectionReason) } : {}
   };
 }
 function earlyDecision(candidate) {
@@ -33635,18 +34082,64 @@ var MediaCache = class {
   }
   async resolve(items, options = {}) {
     if (items.length === 0) return [];
-    await mkdir32(this.rootDir, { recursive: true });
-    const candidates = [];
+    await mkdir33(this.rootDir, { recursive: true, mode: 448 });
+    const info = await lstat11(this.rootDir);
+    if (!info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Bridge \u9644\u4EF6\u7F13\u5B58\u76EE\u5F55\u4E0D\u53EF\u7528");
+    if (process.getuid && (info.mode & 63) !== 0) await chmod11(this.rootDir, 448);
+    const policy = { ...DEFAULT_ATTACHMENT_POLICY, ...options };
+    const normalized = [];
+    let requestedCount = 0;
+    let acceptedBytes = 0;
+    const seen = /* @__PURE__ */ new Set();
     for (const item of items) {
+      const identity2 = JSON.stringify([item.messageId, item.resource.type, item.resource.fileKey]);
+      if (seen.has(identity2)) continue;
+      seen.add(identity2);
+      const { resource } = item;
+      const failure2 = (reason) => ({
+        kind: resource.type,
+        absPath: "",
+        path: "",
+        hash: "",
+        size: 0,
+        mime: defaultMime(resource.type),
+        source: "lark",
+        sourceMessageId: item.messageId,
+        sourceFileKey: resource.fileKey,
+        originalName: resource.fileName,
+        requiredness: "optional",
+        decision: "rejected",
+        rejectionReason: reason
+      });
+      if (item.forwarded) {
+        normalized.push(failure2("forwarded-resource"));
+        continue;
+      }
+      if (resource.type !== "file" && resource.type !== "image") {
+        normalized.push({ ...failure2("unsupported-kind"), decision: "skipped" });
+        continue;
+      }
+      if (requestedCount >= policy.maxCount) {
+        normalized.push(failure2("too-many-attachments"));
+        continue;
+      }
+      requestedCount++;
+      const maxBytes = Math.min(policy.maxFileBytes, policy.maxBytes - acceptedBytes, resource.type === "image" ? policy.imageMaxBytes : Infinity);
+      const limitReason = maxBytes === policy.maxFileBytes ? "file-too-large" : resource.type === "image" && maxBytes === policy.imageMaxBytes ? "image-too-large" : "run-too-large";
+      if (maxBytes <= 0) {
+        normalized.push(failure2(limitReason));
+        continue;
+      }
       try {
-        const file = await this.resolveOne(item);
-        if (file) candidates.push(file);
+        const file = await this.resolveOne(item, maxBytes);
+        normalized.push(file);
+        if (file.decision === "accepted") acceptedBytes += file.size;
       } catch (err) {
-        log.fail("media", err, { fileKey: item.resource.fileKey });
+        const reason = err instanceof AttachmentTooLarge ? limitReason : "download-failed";
+        log.warn("media", "download-rejected", { messageId: item.messageId, reason });
+        normalized.push(failure2(reason));
       }
     }
-    const normalized = normalizeAttachments(candidates, options);
-    await removeRejectedResolvedFiles(normalized);
     if (typeof options.cacheMaxBytes === "number") {
       await enforceCacheMaxBytes(
         this.rootDir,
@@ -33658,51 +34151,35 @@ var MediaCache = class {
     }
     return normalized;
   }
-  async resolveOne(item) {
+  async resolveOne(item, maxBytes) {
     const { messageId, resource: r } = item;
-    if (r.type === "sticker") {
-      log.info("media", "skip", { reason: "sticker", fileKey: r.fileKey });
-      return null;
-    }
     const kind = r.type;
-    const tmpPath = join48(
-      this.rootDir,
-      `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    );
-    const { contentType } = await this.channel.downloadResourceToFile(
-      messageId,
-      r.fileKey,
-      r.type === "image" ? "image" : "file",
-      tmpPath
-    );
-    const tmpStat = await stat11(tmpPath);
-    const hash = await hashFile(tmpPath);
-    const mime = contentType ?? defaultMime(kind);
-    const ext = safeExtensionForMime(mime);
-    const absPath = join48(this.rootDir, `${hash}.${ext}`);
+    const tmpPath = join51(this.rootDir, `.tmp-${randomUUID8()}`);
     try {
-      await stat11(absPath);
-      await rm17(tmpPath, { force: true });
-      log.info("media", "cache-hit", { path: absPath });
-    } catch {
-      await rename4(tmpPath, absPath);
+      const response = await this.channel.rawClient.im.v1.messageResource.get({ path: { message_id: messageId, file_key: r.fileKey }, params: { type: kind === "image" ? "image" : "file" } });
+      const digest2 = createHash20("sha256");
+      let size = 0;
+      const meter = new Transform({ transform(chunk, _encoding, done) {
+        size += chunk.length;
+        if (size > maxBytes) {
+          done(new AttachmentTooLarge());
+          return;
+        }
+        digest2.update(chunk);
+        done(null, chunk);
+      } });
+      await pipeline(response.getReadableStream(), meter, createWriteStream2(tmpPath, { flags: "wx", mode: 384 }), { signal: AbortSignal.timeout(6e4) });
+      const hash = digest2.digest("hex");
+      const rawMime = response.headers?.["content-type"] ?? response.headers?.["Content-Type"];
+      const mime = typeof rawMime === "string" && rawMime.split(";", 1)[0]?.trim().toLowerCase() || defaultMime(kind);
+      const absPath = join51(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
+      const candidate = { absPath, kind, size, mime, hash, source: "lark", sourceMessageId: messageId, sourceFileKey: r.fileKey, originalName: r.fileName };
+      const [result] = normalizeAttachments([candidate], { maxBytes, maxFileBytes: maxBytes, imageMaxBytes: maxBytes });
+      if (result.decision === "accepted") await rename4(tmpPath, absPath);
+      return result;
+    } finally {
+      await rm18(tmpPath, { force: true });
     }
-    const candidate = {
-      absPath,
-      kind,
-      size: tmpStat.size,
-      mime,
-      hash,
-      source: "lark",
-      sourceMessageId: messageId,
-      sourceFileKey: r.fileKey,
-      ...r.fileName ? { originalName: r.fileName } : {}
-    };
-    log.info("media", "downloaded", {
-      path: candidate.absPath,
-      size: candidate.size
-    });
-    return candidate;
   }
 };
 async function gcMediaCache(maxAgeMs, root = paths.mediaDir) {
@@ -33718,7 +34195,7 @@ async function gcMediaCache(maxAgeMs, root = paths.mediaDir) {
     try {
       const st = await stat11(p4);
       if (st.isFile() && st.mtimeMs < cutoff) {
-        await rm17(p4);
+        await rm18(p4);
         removed++;
       }
     } catch {
@@ -33741,42 +34218,63 @@ function defaultMime(kind) {
 async function listFiles(root) {
   const out = [];
   const entries = await readdir12(root, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    const full = join48(root, entry.name);
-    if (entry.isDirectory()) {
+  for (const entry2 of entries) {
+    const full = join51(root, entry2.name);
+    if (entry2.isDirectory()) {
       out.push(...await listFiles(full));
-    } else if (entry.isFile()) {
+    } else if (entry2.isFile()) {
       out.push(full);
     }
   }
   return out;
 }
-async function hashFile(path) {
-  const hash = createHash19("sha256");
-  for await (const chunk of createReadStream3(path)) {
-    hash.update(chunk);
-  }
-  return hash.digest("hex");
-}
+var AttachmentTooLarge = class extends Error {
+};
 async function enforceCacheMaxBytes(root, maxBytes, protectedPaths) {
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) return;
-  const files = await Promise.all(
-    (await listFiles(root)).map(async (path) => {
-      const fileStat = await stat11(path);
-      return { path, size: fileStat.size, mtimeMs: fileStat.mtimeMs };
-    })
-  );
+  const files = (await Promise.all((await listFiles(root)).filter((path) => !basename11(path).startsWith(".tmp-")).map(async (path) => {
+    const file = await stat11(path).catch(() => void 0);
+    return file ? [{ path, size: file.size, mtimeMs: file.mtimeMs }] : [];
+  }))).flat();
   let total = files.reduce((sum, file) => sum + file.size, 0);
   for (const file of files.filter((item) => !protectedPaths.has(item.path)).sort((a, b) => a.mtimeMs - b.mtimeMs)) {
     if (total <= maxBytes) break;
-    await rm17(file.path, { force: true });
+    await rm18(file.path, { force: true });
     total -= file.size;
   }
 }
-async function removeRejectedResolvedFiles(attachments) {
-  await Promise.all(
-    attachments.filter((attachment) => attachment.decision !== "accepted").map((attachment) => rm17(attachment.absPath, { force: true }))
-  );
+
+// src/media/workspace.ts
+import { constants as constants3 } from "fs";
+import { chmod as chmod12, copyFile as copyFile3, lstat as lstat12, mkdir as mkdir34, mkdtemp as mkdtemp3, realpath as realpath17, rm as rm19 } from "fs/promises";
+import { basename as basename12, join as join52 } from "path";
+async function stageWorkspaceFiles(cwdRealpath, attachments) {
+  if (!attachments.some((file) => file.kind === "file" && file.decision === "accepted")) return attachments;
+  const inbox = join52(cwdRealpath, ".arg-bridge-inbox");
+  await mkdir34(inbox, { recursive: true, mode: 448 });
+  const info = await lstat12(inbox);
+  if (!info.isDirectory() || await realpath17(inbox) !== inbox || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) {
+    throw new Error("\u5DE5\u4F5C\u533A\u9644\u4EF6\u76EE\u5F55\u5FC5\u987B\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u76EE\u5F55\uFF0C\u4E0D\u80FD\u662F\u94FE\u63A5");
+  }
+  const batch = await mkdtemp3(join52(inbox, "msg-"));
+  const staged = [];
+  try {
+    for (const file of attachments) {
+      if (file.kind !== "file" || file.decision !== "accepted") {
+        staged.push(file);
+        continue;
+      }
+      const name = `${staged.length + 1}-${basename12(file.absPath)}`;
+      const path = join52(batch, name);
+      await copyFile3(file.absPath, path, constants3.COPYFILE_EXCL);
+      await chmod12(path, 384);
+      staged.push({ ...file, absPath: path, path });
+    }
+    return staged;
+  } catch (error) {
+    await rm19(batch, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 // src/policy/owner.ts
@@ -33825,7 +34323,7 @@ async function fetchOwnerId(source) {
 }
 
 // src/runtime/run-executor.ts
-import { randomUUID as randomUUID8 } from "crypto";
+import { randomUUID as randomUUID9 } from "crypto";
 
 // src/bot/active-runs.ts
 function requestRunStop(handle, options = {}) {
@@ -34210,7 +34708,7 @@ var RunExecutor = class {
     this.agent = deps.agent;
     this.pool = deps.pool;
     this.activeRuns = deps.activeRuns;
-    this.createRunId = deps.createRunId ?? randomUUID8;
+    this.createRunId = deps.createRunId ?? randomUUID9;
     this.now = deps.now ?? Date.now;
     this.postDoneExitGraceMs = deps.postDoneExitGraceMs ?? DEFAULT_POST_DONE_EXIT_GRACE_MS;
   }
@@ -34642,9 +35140,9 @@ var ChatModeCache = class {
 };
 
 // src/bot/comments.ts
-import { randomUUID as randomUUID9 } from "crypto";
-import { mkdir as mkdir33 } from "fs/promises";
-import { dirname as dirname26 } from "path";
+import { randomUUID as randomUUID10 } from "crypto";
+import { mkdir as mkdir35 } from "fs/promises";
+import { dirname as dirname27 } from "path";
 init_app_paths();
 init_logger();
 
@@ -34661,6 +35159,9 @@ async function startRunFlow(input) {
       },
       workspace
     };
+  }
+  if (input.expectedWorkspace && input.expectedWorkspace !== workspace.cwdRealpath) {
+    return { ok: false, rejectReason: { code: "path-inaccessible", userVisible: "\u9644\u4EF6\u51C6\u5907\u671F\u95F4\u5DE5\u4F5C\u76EE\u5F55\u5DF2\u53D8\u66F4\uFF0C\u672A\u5411\u65B0\u76EE\u5F55\u7684\u4F1A\u8BDD\u53D1\u9001\u9644\u4EF6\u3002\u8BF7\u91CD\u65B0\u53D1\u9001\u3002" } };
   }
   const policy = evaluateRunPolicy({
     scope: input.scope,
@@ -34782,9 +35283,9 @@ function recordRunSessionEvent(input) {
 }
 
 // src/bot/comment-resource.ts
-import { createHash as createHash20 } from "crypto";
+import { createHash as createHash21 } from "crypto";
 function commentTokenDigest(token) {
-  return createHash20("sha256").update(token).digest("hex").slice(0, 16);
+  return createHash21("sha256").update(token).digest("hex").slice(0, 16);
 }
 function commentDocumentScopeId(fileToken) {
   return `comment-doc:${commentTokenDigest(fileToken)}`;
@@ -35160,7 +35661,7 @@ function commentRunRejectedReply(code) {
   }
 }
 function commentExecutionScopeId(commentThreadScopeId) {
-  return `${commentThreadScopeId}:${randomUUID9().slice(0, 12)}`;
+  return `${commentThreadScopeId}:${randomUUID10().slice(0, 12)}`;
 }
 function commentDocumentSessionScopeId(fileToken) {
   return `doc:${commentTokenDigest(fileToken)}`;
@@ -35229,7 +35730,7 @@ async function resolveCommentWorkingDirectory(configuredCwd, defaultCwd, managed
 }
 async function resolveManagedCommentWorkingDirectory(managedFallbackCwd, fallbackFrom, fallbackReason, failures) {
   try {
-    await mkdir33(managedFallbackCwd, { recursive: true, mode: 448 });
+    await mkdir35(managedFallbackCwd, { recursive: true, mode: 448 });
   } catch (err) {
     return {
       ok: false,
@@ -35263,7 +35764,7 @@ async function resolveManagedCommentWorkingDirectory(managedFallbackCwd, fallbac
 }
 function managedDefaultWorkspaceForComments(controls) {
   return resolveAppPaths({
-    rootDir: dirname26(controls.configPath),
+    rootDir: dirname27(controls.configPath),
     profile: controls.profile
   }).defaultWorkspaceDir;
 }
@@ -35516,9 +36017,9 @@ var PendingQueue = class {
     return deferred.length;
   }
   cancel(scope) {
-    const entry = this.map.get(scope);
+    const entry2 = this.map.get(scope);
     const deferred = this.deferredUntilFront.get(scope) ?? [];
-    if (entry?.timer) clearTimeout(entry.timer);
+    if (entry2?.timer) clearTimeout(entry2.timer);
     this.map.delete(scope);
     this.deferredUntilFront.delete(scope);
     this.flushImmediatelyOnUnblock.delete(scope);
@@ -35527,11 +36028,11 @@ var PendingQueue = class {
       this.blockDepth.delete(scope);
       this.busyAckedAt.delete(scope);
     }
-    return [...deferred, ...entry?.messages ?? []];
+    return [...deferred, ...entry2?.messages ?? []];
   }
   cancelAll() {
-    for (const entry of this.map.values()) {
-      if (entry.timer) clearTimeout(entry.timer);
+    for (const entry2 of this.map.values()) {
+      if (entry2.timer) clearTimeout(entry2.timer);
     }
     this.map.clear();
     this.deferredUntilFront.clear();
@@ -35576,12 +36077,12 @@ var PendingQueue = class {
     this.blockDepth.set(scope, depth + 1);
     if (depth > 0) return;
     this.blocked.add(scope);
-    const entry = this.map.get(scope);
-    if (entry?.timer) {
-      clearTimeout(entry.timer);
-      entry.timer = void 0;
+    const entry2 = this.map.get(scope);
+    if (entry2?.timer) {
+      clearTimeout(entry2.timer);
+      entry2.timer = void 0;
     }
-    log.info("queue", "blocked", { scope, queued: entry?.messages.length ?? 0 });
+    log.info("queue", "blocked", { scope, queued: entry2?.messages.length ?? 0 });
   }
   /** Resume the debounce timer; arms a fresh quiet window if anything queued. */
   unblock(scope) {
@@ -35599,24 +36100,24 @@ var PendingQueue = class {
     }
     this.blocked.delete(scope);
     this.busyAckedAt.delete(scope);
-    const entry = this.map.get(scope);
-    log.info("queue", "unblocked", { scope, queued: entry?.messages.length ?? 0 });
-    if (!entry || entry.messages.length === 0) return;
-    if (entry.timer) clearTimeout(entry.timer);
+    const entry2 = this.map.get(scope);
+    log.info("queue", "unblocked", { scope, queued: entry2?.messages.length ?? 0 });
+    if (!entry2 || entry2.messages.length === 0) return;
+    if (entry2.timer) clearTimeout(entry2.timer);
     const immediate = this.flushImmediatelyOnUnblock.delete(scope);
-    entry.timer = this.armTimer(scope, immediate ? 0 : void 0);
+    entry2.timer = this.armTimer(scope, immediate ? 0 : void 0);
   }
   armTimer(scope, delayMs = this.delayMs) {
     return setTimeout(() => this.flush(scope), delayMs);
   }
   flush(scope) {
-    const entry = this.map.get(scope);
-    if (!entry) return;
+    const entry2 = this.map.get(scope);
+    if (!entry2) return;
     this.map.delete(scope);
     try {
-      this.onFlush(scope, entry.messages);
+      this.onFlush(scope, entry2.messages);
     } catch (err) {
-      log.fail("queue", err, { scope, batchSize: entry.messages.length });
+      log.fail("queue", err, { scope, batchSize: entry2.messages.length });
     }
   }
 };
@@ -35665,7 +36166,7 @@ function preExpandInteractive(item) {
   const wrapper = JSON.stringify({ tag: "plain_text", content: expanded });
   return { ...item, body: { ...item.body, content: wrapper } };
 }
-async function fetchQuotedContext(channel, messageId) {
+async function fetchQuotedContext(channel, messageId, attachmentScope) {
   let items;
   try {
     items = await channel.fetchRawMessage(messageId, {
@@ -35679,7 +36180,7 @@ async function fetchQuotedContext(channel, messageId) {
     return void 0;
   }
   const parent = items[0];
-  if (!parent || !parent.message_id) return void 0;
+  if (!parent || parent.message_id !== messageId) return void 0;
   const fetchSubMessages = async (mid) => {
     if (mid === parent.message_id) return items.map(preExpandInteractive);
     try {
@@ -35691,14 +36192,16 @@ async function fetchQuotedContext(channel, messageId) {
       return [];
     }
   };
-  return normalizeItemToQuoted(channel, parent, fetchSubMessages);
+  const source = parent;
+  const includeResources = !!attachmentScope && source.chat_id === attachmentScope.chatId && (source.thread_id || void 0) === attachmentScope.threadId;
+  return normalizeItemToQuoted(channel, parent, fetchSubMessages, includeResources);
 }
 function mapSenderType(raw) {
   if (raw === "user") return "user";
   if (raw === "app" || raw === "bot") return "bot";
   return void 0;
 }
-async function normalizeItemToQuoted(channel, parent, fetchSubMessages) {
+async function normalizeItemToQuoted(channel, parent, fetchSubMessages, includeResources = false) {
   if (!parent.message_id) return void 0;
   const senderOpenId = parent.sender?.id;
   const fakeRaw = {
@@ -35732,8 +36235,9 @@ async function normalizeItemToQuoted(channel, parent, fetchSubMessages) {
       createdAt: Number.isFinite(createMs) && createMs > 0 ? new Date(createMs).toISOString() : "",
       // For zero-text interactive cards the SDK gave us "[interactive card]"
       // — substitute the raw JSON so Claude can still see what was quoted.
-      content: expandInteractiveCard(normalized.content, parent.body?.content),
-      rawContentType: parent.msg_type ?? "text"
+      content: stripAttachmentRefs(expandInteractiveCard(normalized.content, parent.body?.content), normalized.resources.map((resource) => resource.fileKey)),
+      rawContentType: parent.msg_type ?? "text",
+      ...includeResources && normalized.resources.length ? { resources: normalized.resources } : {}
     };
   } catch (err) {
     log.warn("quote", "normalize-failed", {
@@ -35823,56 +36327,108 @@ async function removeReaction(channel, messageId, reactionId) {
 // src/bot/artifact-broker.ts
 init_logger();
 init_atomic_write();
-import { createHash as createHash21, randomBytes as randomBytes7 } from "crypto";
-import { lstat as lstat10, mkdir as mkdir34, readFile as readFile33, realpath as realpath17, rm as rm18 } from "fs/promises";
-import { createServer as createServer3 } from "net";
-import { basename as basename10, dirname as dirname27, isAbsolute as isAbsolute13, relative as relative7, resolve as resolve11, sep as sep5 } from "path";
+import { randomBytes as randomBytes8 } from "crypto";
+import { constants as constants4 } from "fs";
+import { lstat as lstat13, open as open8, realpath as realpath18 } from "fs/promises";
+import { basename as basename13, isAbsolute as isAbsolute13, relative as relative7, resolve as resolve12, sep as sep5 } from "path";
+var ExpiredGrantError = class extends Error {
+};
 var ArtifactBroker = class {
-  constructor(socketPath, channel, allowLocalFileRoot, persistentStatePath, relaySources) {
-    this.channel = channel;
-    this.allowLocalFileRoot = allowLocalFileRoot;
+  constructor(socketPath, channel, allowLocalFileRoot, persistentStatePath, relaySources, account) {
     this.persistentStatePath = persistentStatePath;
-    this.relaySources = relaySources;
     this.socketPath = artifactBrokerSocketPath(socketPath);
+    this.socket = new ArtifactSocket(this.socketPath, (socket) => this.handle(socket));
+    this.target = { channel, allowLocalFileRoot, relaySources, account };
   }
-  channel;
-  allowLocalFileRoot;
   persistentStatePath;
-  relaySources;
   grants = /* @__PURE__ */ new Map();
   persistentTokensByScope = /* @__PURE__ */ new Map();
-  server;
+  socket;
+  lifecycle = Promise.resolve();
+  running = false;
+  epoch;
+  target;
   saving = Promise.resolve();
   relayTimer;
   relaying;
+  ensuring;
+  healthError;
+  switchingAccount = false;
   relayReader = new ArtifactRelayReader();
   socketPath;
   async start() {
-    await this.loadPersistentGrants();
-    if (process.platform !== "win32") {
-      await mkdir34(dirname27(this.socketPath), { recursive: true });
-      await rm18(this.socketPath, { force: true }).catch(() => {
+    const start = this.lifecycle.then(async () => {
+      if (this.running) return;
+      this.grants.clear();
+      this.persistentTokensByScope.clear();
+      this.epoch = void 0;
+      await this.socket.start(async () => {
+        const persistIdentity = await this.loadPersistentGrants();
+        if (this.target.account && !this.epoch) this.epoch = randomBytes8(16).toString("hex");
+        if (this.target.account && persistIdentity) await this.persist();
       });
-    }
-    this.server = createServer3((socket) => {
-      void this.handle(socket);
-    });
-    await new Promise((resolve14, reject4) => {
-      const server = this.server;
-      server.once("error", reject4);
-      server.listen(this.socketPath, () => {
-        server.off("error", reject4);
-        resolve14();
-      });
-    });
-    if (this.relaySources) {
+      this.running = true;
       this.relayTimer = setInterval(() => {
+        void this.ensureListening().catch((error) => {
+          const message2 = error instanceof Error ? error.message : String(error);
+          if (message2 !== this.healthError) log.warn("artifact", "socket-recovery-deferred", { message: message2 });
+          this.healthError = message2;
+        });
         void this.pollRelay();
       }, 1e3);
       this.relayTimer.unref();
-    }
+    });
+    this.lifecycle = start.catch(() => {
+    });
+    await start;
+  }
+  async adoptChannel(channel, allowLocalFileRoot, relaySources, account) {
+    const adopt = this.lifecycle.then(async () => {
+      if (!this.running) throw new Error("\u9644\u4EF6 broker \u5C1A\u672A\u542F\u52A8");
+      const target = { channel, allowLocalFileRoot, relaySources, account };
+      if (account === this.target.account) {
+        this.target = target;
+        return;
+      }
+      const epoch = randomBytes8(16).toString("hex");
+      this.switchingAccount = true;
+      try {
+        await this.flush();
+        await this.persist({ version: 1, ...account ? { account } : {}, epoch, grants: [] });
+        this.grants.clear();
+        this.persistentTokensByScope.clear();
+        this.epoch = epoch;
+        this.target = target;
+      } finally {
+        this.switchingAccount = false;
+      }
+    });
+    this.lifecycle = adopt.catch(() => {
+    });
+    await adopt;
+  }
+  ensureListening() {
+    if (!this.running) return Promise.reject(new Error("\u9644\u4EF6 broker \u672A\u8FD0\u884C"));
+    if (this.ensuring) return this.ensuring;
+    this.ensuring = (async () => {
+      await this.socket.ensureListening();
+      if (this.persistentStatePath && (this.target.account || this.persistentTokensByScope.size)) {
+        const persisted = await lstat13(this.persistentStatePath).catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+          return void 0;
+        });
+        if (!persisted) this.schedulePersist();
+      }
+      if (this.healthError) log.info("artifact", "socket-recovered");
+      this.healthError = void 0;
+    })().finally(() => {
+      this.ensuring = void 0;
+    });
+    return this.ensuring;
   }
   issue(input) {
+    const { account, ...grant } = input;
+    if (!this.running || this.switchingAccount || this.target.account !== void 0 && account !== this.target.account) throw new Error("\u9644\u4EF6\u6388\u6743\u4E0D\u5C5E\u4E8E\u5F53\u524D\u98DE\u4E66\u673A\u5668\u4EBA");
     if (input.persistent) {
       const existingToken = this.persistentTokensByScope.get(input.scope);
       const existing = existingToken ? this.grants.get(existingToken) : void 0;
@@ -35890,8 +36446,9 @@ var ArtifactBroker = class {
       }
       this.persistentTokensByScope.delete(input.scope);
     }
-    const token = randomBytes7(32).toString("base64url");
-    this.grants.set(token, { ...input, token, updatedAt: Date.now() });
+    const randomToken = randomBytes8(32).toString("base64url");
+    const token = this.epoch ? `ab1_${this.epoch}_${randomToken}` : randomToken;
+    this.grants.set(token, { ...grant, token, updatedAt: Date.now() });
     if (input.persistent) {
       this.persistentTokensByScope.set(input.scope, token);
       this.schedulePersist();
@@ -35908,6 +36465,10 @@ var ArtifactBroker = class {
   }
   revoke(token) {
     if (!token) return;
+    if (this.switchingAccount) {
+      void this.lifecycle.then(() => this.revoke(token));
+      return;
+    }
     const grant = this.grants.get(token);
     this.grants.delete(token);
     if (grant?.persistent) {
@@ -35918,6 +36479,7 @@ var ArtifactBroker = class {
     }
   }
   activate(token, allowedRoots) {
+    if (this.switchingAccount) return false;
     const grant = this.grants.get(token);
     if (!grant) return false;
     grant.allowedRoots = [
@@ -35935,36 +36497,44 @@ var ArtifactBroker = class {
     });
   }
   async close() {
-    if (this.relayTimer) clearInterval(this.relayTimer);
-    await this.relaying;
-    await this.flush();
-    const server = this.server;
-    this.server = void 0;
-    if (server) {
-      await new Promise((resolve14) => server.close(() => resolve14()));
-    }
-    if (process.platform !== "win32") await rm18(this.socketPath, { force: true }).catch(() => {
+    const close = this.lifecycle.then(async () => {
+      if (!this.running) return;
+      this.running = false;
+      if (this.relayTimer) clearInterval(this.relayTimer);
+      await this.ensuring?.catch(() => {
+      });
+      try {
+        await this.relaying;
+        await this.flush();
+      } finally {
+        await this.socket.close();
+      }
     });
+    this.lifecycle = close.catch(() => {
+    });
+    await close;
   }
   async flush() {
     await this.saving;
   }
   /** Signed tool-output relay keeps read-only/offline sandboxes intact. */
   async pollRelay() {
-    if (!this.relaySources || this.relaying) return;
+    const target = this.target;
+    if (!this.running || this.switchingAccount || !target.relaySources || this.relaying) return;
     this.relaying = (async () => {
       const tokens = new Map([...this.grants.values()].map((grant) => [grant.scope, grant]));
       if (!tokens.size) return;
-      for (const source of await this.relaySources(this.socketPath, new Set(tokens.keys()))) {
+      for (const source of await target.relaySources(this.socketPath, new Set(tokens.keys()))) {
         const output = await this.relayReader.read(source).catch(() => "");
         for (const request of verifiedArtifactRelayRequests(output, source.threadId, tokens)) {
           if (!await claimArtifactRelayRequest(request.nonce)) continue;
           const grant = tokens.get(request.scope);
           try {
-            await this.deliver({ token: grant.token, cwd: request.cwd, path: request.path, caption: request.caption });
+            if (target.account !== this.target.account) continue;
+            await this.deliver({ token: grant.token, cwd: request.cwd, path: request.path, caption: request.caption }, target);
           } catch (err) {
             const message2 = err instanceof Error ? err.message : "\u6587\u4EF6\u53D1\u9001\u5931\u8D25";
-            await this.channel.send(
+            await target.channel.send(
               grant.chatId,
               { markdown: `\u98DE\u4E66\u9644\u4EF6\u672A\u53D1\u9001\u6210\u529F\uFF1A${message2}` },
               { replyTo: grant.replyTo, ...grant.replyInThread ? { replyInThread: true } : {} }
@@ -35981,14 +36551,22 @@ var ArtifactBroker = class {
       this.relaying = void 0;
     }
   }
-  async handle(socket) {
+  handle(socket) {
     let input = "";
+    let received = false;
     socket.setEncoding("utf8");
     socket.setTimeout(15e3, () => socket.destroy());
+    socket.on("error", () => socket.destroy());
     socket.on("data", (chunk) => {
+      if (received) return;
       input += chunk;
-      if (input.length > 16384) socket.destroy();
+      if (input.length > 16384) {
+        socket.destroy();
+        return;
+      }
       if (input.includes("\n")) {
+        received = true;
+        socket.setTimeout(75e3);
         socket.pause();
         void this.dispatch(socket, input.slice(0, input.indexOf("\n")));
       }
@@ -35998,20 +36576,34 @@ var ArtifactBroker = class {
     let response;
     try {
       const request = JSON.parse(line);
+      if (request?.type === "ping" || request?.type === "repair") {
+        if (request.type === "repair") {
+          this.socket.verifyGeneration(request.generation);
+          await this.ensureListening();
+          this.socket.verifyGeneration(request.generation);
+        }
+        socket.end(`${JSON.stringify({ ok: true, type: "pong", version: 1, pid: process.pid })}
+`);
+        return;
+      }
       response = await this.deliver(request);
     } catch (err) {
       response = {
         ok: false,
+        ...err instanceof ExpiredGrantError ? { code: "expired-grant" } : {},
         message: err instanceof Error ? err.message : "\u6587\u4EF6\u53D1\u9001\u8BF7\u6C42\u65E0\u6548"
       };
     }
     socket.end(`${JSON.stringify(response)}
 `);
   }
-  async deliver(request) {
+  async deliver(request, target = this.target) {
+    if (!this.running || target.account !== this.target.account) throw new Error("\u9644\u4EF6 broker \u6B63\u5728\u5207\u6362");
     if (typeof request.token !== "string") throw new Error("\u65E0\u6548\u7684 bridge \u6587\u4EF6\u80FD\u529B\u4EE4\u724C");
-    const grant = this.grants.get(request.token);
-    if (!grant) throw new Error("\u6587\u4EF6\u80FD\u529B\u4EE4\u724C\u5DF2\u5931\u6548\uFF1B\u5BA2\u6237\u7AEF\u4F1A\u5C1D\u8BD5\u4ECE\u5F53\u524D profile \u7684\u6700\u65B0\u6388\u6743\u6062\u590D");
+    const active2 = this.grants.get(request.token);
+    if (!active2) throw new ExpiredGrantError("\u6587\u4EF6\u80FD\u529B\u4EE4\u724C\u5DF2\u5931\u6548\uFF1B\u5BA2\u6237\u7AEF\u4EC5\u53EF\u6062\u590D\u540C\u4E00\u6388\u6743\u6279\u6B21");
+    const grant = { ...active2, allowedRoots: [...active2.allowedRoots] };
+    const { chatId, replyTo, replyInThread } = grant;
     if (typeof request.path !== "string" || !request.path.trim()) {
       throw new Error("\u8BF7\u63D0\u4F9B\u8981\u53D1\u9001\u7684\u6587\u4EF6\u8DEF\u5F84");
     }
@@ -36025,98 +36617,126 @@ var ArtifactBroker = class {
     let roots = grant.allowedRoots;
     if (request.cwd !== void 0) {
       if (typeof request.cwd !== "string" || !isAbsolute13(request.cwd)) throw new Error("\u65E0\u6548\u7684\u6587\u4EF6\u53D1\u9001\u5DE5\u4F5C\u76EE\u5F55");
-      const cwd = await realpath17(request.cwd);
+      const cwd = await realpath18(request.cwd);
       if (!await findCanonicalAllowedRoot(cwd, grant.allowedRoots)) throw new Error("\u6587\u4EF6\u53D1\u9001\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5728\u5F53\u524D\u4EFB\u52A1\u5141\u8BB8\u7684\u76EE\u5F55\u5185");
       roots = [cwd];
     }
     let requested;
-    let entry;
+    let entry2;
     for (const root2 of roots) {
-      const candidate = resolve11(root2, request.path);
-      const candidateEntry = await lstat10(candidate).catch(() => void 0);
+      const candidate = resolve12(root2, request.path);
+      const candidateEntry = await lstat13(candidate).catch(() => void 0);
       if (!candidateEntry) continue;
       requested = candidate;
-      entry = candidateEntry;
+      entry2 = candidateEntry;
       break;
     }
-    if (!entry) throw new Error("\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u8BBF\u95EE");
-    if (entry.isSymbolicLink()) throw new Error("\u4E0D\u5141\u8BB8\u53D1\u9001\u7B26\u53F7\u94FE\u63A5");
-    if (!entry.isFile()) throw new Error("\u53EA\u80FD\u53D1\u9001\u666E\u901A\u6587\u4EF6");
-    if (entry.size > grant.maxFileBytes) throw new Error(`\u6587\u4EF6\u8D85\u8FC7\u53D1\u9001\u4E0A\u9650\uFF08${grant.maxFileBytes} B\uFF09`);
-    const resolved = await realpath17(requested);
+    if (!entry2) throw new Error("\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u8BBF\u95EE");
+    if (entry2.isSymbolicLink()) throw new Error("\u4E0D\u5141\u8BB8\u53D1\u9001\u7B26\u53F7\u94FE\u63A5");
+    if (!entry2.isFile()) throw new Error("\u53EA\u80FD\u53D1\u9001\u666E\u901A\u6587\u4EF6");
+    if (entry2.size > grant.maxFileBytes) throw new Error(`\u6587\u4EF6\u8D85\u8FC7\u53D1\u9001\u4E0A\u9650\uFF08${grant.maxFileBytes} B\uFF09`);
+    const resolved = await realpath18(requested);
     const root = await findCanonicalAllowedRoot(resolved, grant.allowedRoots);
     if (!root) throw new Error("\u6587\u4EF6\u4E0D\u5728\u5F53\u524D\u4EFB\u52A1\u5141\u8BB8\u7684\u76EE\u5F55\u5185");
-    if (!await this.allowLocalFileRoot(root)) throw new Error("bridge \u672A\u5141\u8BB8\u8BE5\u6587\u4EF6\u76EE\u5F55");
+    if (!await target.allowLocalFileRoot(root)) throw new Error("bridge \u672A\u5141\u8BB8\u8BE5\u6587\u4EF6\u76EE\u5F55");
     const caption = normalizeCaption(request.caption);
-    await this.channel.send(
-      grant.chatId,
-      { file: { source: resolved, fileName: basename10(resolved) } },
-      { replyTo: grant.replyTo, ...grant.replyInThread ? { replyInThread: true } : {} }
+    await target.channel.send(
+      chatId,
+      { file: { source: resolved, fileName: basename13(resolved) } },
+      { replyTo, ...replyInThread ? { replyInThread: true } : {} }
     );
     if (caption) {
-      await this.channel.send(
-        grant.chatId,
-        { markdown: caption },
-        { replyTo: grant.replyTo, ...grant.replyInThread ? { replyInThread: true } : {} }
-      );
+      try {
+        await target.channel.send(chatId, { markdown: caption }, { replyTo, ...replyInThread ? { replyInThread: true } : {} });
+      } catch {
+        log.warn("artifact", "caption-send-failed", { scope: grant.scope });
+        return { ok: true, message: `\u5DF2\u53D1\u9001 ${basename13(resolved)}\uFF0C\u4F46\u8BF4\u660E\u6587\u5B57\u672A\u53D1\u51FA\uFF1B\u8BF7\u52FF\u91CD\u590D\u4E0A\u4F20\u9644\u4EF6\u3002` };
+      }
     }
     log.info("artifact", "delivered", {
       scope: grant.scope,
-      name: basename10(resolved),
-      size: entry.size
+      name: basename13(resolved),
+      size: entry2.size
     });
-    return { ok: true, message: `\u5DF2\u53D1\u9001 ${basename10(resolved)}` };
+    return { ok: true, message: `\u5DF2\u53D1\u9001 ${basename13(resolved)}` };
   }
   async loadPersistentGrants() {
-    if (!this.persistentStatePath) return;
+    if (!this.persistentStatePath) return false;
     try {
-      const raw = JSON.parse(await readFile33(this.persistentStatePath, "utf8"));
-      if (raw.version !== 1 || !Array.isArray(raw.grants)) return;
+      const state = await lstat13(this.persistentStatePath);
+      if (!state.isFile() || state.nlink !== 1 || process.getuid && (state.uid !== process.getuid() || (state.mode & 63) !== 0)) {
+        throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u6587\u4EF6");
+      }
+      const handle = await open8(this.persistentStatePath, constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0));
+      let raw;
+      try {
+        const opened = await handle.stat();
+        if (opened.dev !== state.dev || opened.ino !== state.ino || opened.size > 8 * 1024 * 1024) throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u5DF2\u53D8\u5316\u6216\u8FC7\u5927");
+        raw = JSON.parse(await handle.readFile("utf8"));
+      } finally {
+        await handle.close();
+      }
+      if (!raw || raw.version !== 1 || !Array.isArray(raw.grants) || raw.account !== void 0 && (typeof raw.account !== "string" || !raw.account) || raw.epoch !== void 0 && (typeof raw.epoch !== "string" || !/^[a-f0-9]{32}$/u.test(raw.epoch)) || raw.account !== void 0 && !raw.epoch || !raw.grants.every(isPersistentGrant)) {
+        throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u683C\u5F0F\u672A\u77E5\uFF1B\u5DF2\u4FDD\u7559\u539F\u6587\u4EF6");
+      }
+      if (new Set(raw.grants.map((grant) => grant.scope)).size !== raw.grants.length || new Set(raw.grants.map((grant) => grant.token)).size !== raw.grants.length || raw.grants.some((grant) => {
+        const epoch = artifactGrantEpoch(grant.token);
+        return epoch !== void 0 && epoch !== raw.epoch;
+      })) {
+        throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u5B58\u5728\u91CD\u590D\u6216\u4E0D\u5339\u914D\u7684\u80FD\u529B\u4EE4\u724C\uFF1B\u5DF2\u4FDD\u7559\u539F\u6587\u4EF6");
+      }
+      if (raw.account !== void 0 && raw.account !== this.target.account) return true;
+      this.epoch = raw.epoch;
       for (const item of raw.grants) {
-        if (!isPersistentGrant(item)) continue;
         this.grants.set(item.token, item);
         this.persistentTokensByScope.set(item.scope, item.token);
       }
       log.info("artifact", "persistent-grants-restored", { count: this.persistentTokensByScope.size });
+      return this.target.account !== raw.account || !this.epoch;
     } catch (err) {
       if (err.code !== "ENOENT") {
         log.warn("artifact", "persistent-grants-load-failed", {
           message: err instanceof Error ? err.message : String(err)
         });
+        throw err;
       }
+      return true;
     }
   }
   schedulePersist() {
-    if (!this.persistentStatePath) return;
-    this.saving = this.saving.then(async () => {
-      const content = {
-        version: 1,
-        grants: [...this.grants.values()].filter((grant) => grant.persistent)
-      };
-      await writeFileAtomic(this.persistentStatePath, `${JSON.stringify(content, null, 2)}
-`, {
-        mode: 384
-      });
-    }).catch((err) => {
+    if (!this.persistentStatePath || this.switchingAccount) return;
+    this.saving = this.saving.then(() => this.persist()).catch((err) => {
       log.warn("artifact", "persistent-grants-save-failed", {
         message: err instanceof Error ? err.message : String(err)
       });
     });
+  }
+  async persist(snapshot) {
+    if (!this.persistentStatePath) return;
+    const state = await lstat13(this.persistentStatePath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return void 0;
+    });
+    if (state && (!state.isFile() || state.nlink !== 1 || process.getuid && (state.uid !== process.getuid() || (state.mode & 63) !== 0))) {
+      throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u6587\u4EF6");
+    }
+    const content = snapshot ?? {
+      version: 1,
+      ...this.target.account ? { account: this.target.account } : {},
+      ...this.epoch ? { epoch: this.epoch } : {},
+      grants: [...this.grants.values()].filter((grant) => grant.persistent)
+    };
+    await writeFileAtomic(this.persistentStatePath, `${JSON.stringify(content, null, 2)}
+`, { mode: 384 });
   }
 };
 function isPathWithinRoot2(path, root) {
   const pathRelative = relative7(root, path);
   return pathRelative === "" || pathRelative !== ".." && !pathRelative.startsWith(`..${sep5}`) && !isAbsolute13(pathRelative);
 }
-function artifactBrokerSocketPath(socketPath) {
-  if (process.platform !== "win32") return socketPath;
-  if (socketPath.startsWith("\\\\.\\pipe\\arg-bridge-artifact-")) return socketPath;
-  const digest2 = createHash21("sha256").update(resolve11(socketPath)).digest("hex").slice(0, 32);
-  return `\\\\.\\pipe\\arg-bridge-artifact-${digest2}`;
-}
 async function findCanonicalAllowedRoot(path, roots) {
   for (const root of roots) {
-    const canonicalRoot = await realpath17(root).catch(() => void 0);
+    const canonicalRoot = await realpath18(root).catch(() => void 0);
     if (canonicalRoot && isPathWithinRoot2(path, canonicalRoot)) return root;
   }
   return void 0;
@@ -36134,6 +36754,55 @@ function normalizeCaption(value) {
   if (caption.length > 1e3) throw new Error("\u6587\u4EF6\u8BF4\u660E\u4E0D\u80FD\u8D85\u8FC7 1000 \u4E2A\u5B57\u7B26");
   return caption;
 }
+
+// src/bot/artifact-lifecycle.ts
+var ArtifactLifecycle = class {
+  constructor(socketPath, statePath) {
+    this.socketPath = socketPath;
+    this.statePath = statePath;
+  }
+  socketPath;
+  statePath;
+  broker;
+  leases = /* @__PURE__ */ new Set();
+  pending = Promise.resolve();
+  async acquire(channel, allow2, sources, account) {
+    const token = /* @__PURE__ */ Symbol();
+    const broker = await this.serialize(async () => {
+      if (!this.broker) {
+        const created = new ArtifactBroker(this.socketPath, channel, allow2, this.statePath, sources, account);
+        try {
+          await created.start();
+        } catch (error) {
+          await created.close();
+          throw error;
+        }
+        this.broker = created;
+      }
+      this.leases.add(token);
+      return this.broker;
+    });
+    return {
+      broker,
+      commit: () => this.serialize(async () => {
+        if (!this.leases.has(token)) throw new Error("\u9644\u4EF6\u8FDE\u63A5\u51C6\u5907\u5DF2\u53D6\u6D88");
+        await broker.adoptChannel(channel, allow2, sources, account);
+      }),
+      release: () => this.serialize(async () => {
+        if (!this.leases.delete(token) || this.leases.size) return;
+        this.broker = void 0;
+        await broker.close();
+      })
+    };
+  }
+  serialize(action) {
+    const operation = this.pending.then(action);
+    this.pending = operation.then(() => {
+    }, () => {
+    });
+    return operation;
+  }
+};
 
 // src/bot/inbound-message-ledger.ts
 init_atomic_write();
@@ -36177,7 +36846,7 @@ var InboundMessageLedger = class {
     if (!messageId) return true;
     const now = this.now();
     this.prune(now);
-    if (this.entries.has(messageId)) return false;
+    if (this.entries.has(messageId) || options.legacyMessageId && this.entries.has(options.legacyMessageId)) return false;
     this.entries.set(messageId, now);
     this.prune(now);
     this.schedulePersist();
@@ -36220,6 +36889,83 @@ var InboundMessageLedger = class {
     });
   }
 };
+
+// src/bot/channel-startup-inbox.ts
+init_logger();
+import { createHash as createHash22 } from "crypto";
+var MAX_EVENTS = 32;
+var MAX_BYTES = 512 * 1024;
+var MAX_AGE_MS2 = 3e4;
+var ChannelStartupInbox = class {
+  state = "starting";
+  queue = /* @__PURE__ */ new Map();
+  bytes = 0;
+  dropped = 0;
+  get ready() {
+    return this.state === "ready";
+  }
+  async receive(key, event, run) {
+    if (this.state === "closed") return;
+    if (this.ready) {
+      await run();
+      return;
+    }
+    if (key && this.queue.has(key)) return;
+    if (!key || this.queue.size >= MAX_EVENTS) {
+      this.dropped++;
+      return;
+    }
+    let bytes;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(event));
+    } catch {
+      this.dropped++;
+      return;
+    }
+    if (bytes + this.bytes > MAX_BYTES) {
+      this.dropped++;
+      return;
+    }
+    this.bytes += bytes;
+    this.queue.set(key, { receivedAt: Date.now(), run });
+  }
+  open() {
+    if (this.state !== "starting") return;
+    this.state = "ready";
+    const queued = this.queue;
+    this.queue = /* @__PURE__ */ new Map();
+    this.bytes = 0;
+    for (const entry2 of queued.values()) {
+      if (Date.now() - entry2.receivedAt > MAX_AGE_MS2) {
+        this.dropped++;
+        continue;
+      }
+      void entry2.run().catch((error) => log.fail("intake", error, { step: "startup-inbox" }));
+    }
+    if (this.dropped) log.warn("intake", "startup-inbox-dropped", { count: this.dropped });
+  }
+  close() {
+    this.state = "closed";
+    this.queue.clear();
+    this.bytes = 0;
+  }
+};
+function inboundEventKey(account, kind, id) {
+  return `${kind}:${createHash22("sha256").update(JSON.stringify([account, id])).digest("hex")}`;
+}
+function commentEventKey(account, event) {
+  if (!event.mentionedBot || !event.fileToken || !event.commentId) return;
+  const raw = event.raw;
+  const eventId = raw?.event_id ?? raw?.header?.event_id;
+  const rawTimestamp = raw?.create_time ?? raw?.notice_meta?.timestamp ?? raw?.action_time;
+  if (!event.replyId && typeof eventId !== "string" && typeof rawTimestamp !== "string" && typeof rawTimestamp !== "number") return;
+  return inboundEventKey(account, "comment", JSON.stringify([
+    event.fileType,
+    event.fileToken,
+    event.commentId,
+    event.replyId ? ["reply", event.replyId] : typeof eventId === "string" ? ["event", eventId] : ["comment", event.operator.openId, String(rawTimestamp)]
+  ]));
+}
 
 // src/bot/run-delivery.ts
 var LIVE_TRANSCRIPT_WINDOW = 256e3;
@@ -36823,7 +37569,7 @@ function stringifyArgs(args) {
 }
 function expandHomeDirectory(path) {
   if (path === "~") return homedir18();
-  return path.startsWith("~/") ? join49(homedir18(), path.slice(2)) : path;
+  return path.startsWith("~/") ? join53(homedir18(), path.slice(2)) : path;
 }
 async function startChannel(deps) {
   const { cfg, agent, sessions, sessionCatalog, workspaces, controls } = deps;
@@ -36833,12 +37579,12 @@ async function startChannel(deps) {
   const pool = new ProcessPool(() => getMaxConcurrentRuns(controls.cfg));
   const executor = new RunExecutor({ agent, pool, activeRuns });
   const appSecret = await resolveAppSecret(cfg, deps.appPaths);
-  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join49(dirname28(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
+  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join53(dirname28(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
   await callbackNonceStore?.load();
-  const inboundMessages = new InboundMessageLedger(
-    deps.appPaths?.mediaDir ? join49(dirname28(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
+  const inboundMessages = deps.inboundMessages ?? new InboundMessageLedger(
+    deps.appPaths?.mediaDir ? join53(dirname28(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
   );
-  await inboundMessages.load();
+  if (!deps.inboundMessages) await inboundMessages.load();
   const callbackAuth = callbackNonceStore ? new CallbackAuth({
     keys: [{ version: 1, secret: appSecret }],
     nonceStore: callbackNonceStore
@@ -36926,27 +37672,17 @@ async function startChannel(deps) {
   const channel = createLarkChannel(opts);
   const media = new MediaCache(channel, deps.appPaths?.mediaDir);
   const artifactStateDir = deps.appPaths?.mediaDir ? dirname28(deps.appPaths.mediaDir) : void 0;
-  const artifactBroker = new ArtifactBroker(
-    join49(artifactStateDir ?? join49(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
-    channel,
-    allowLocalFileRoot,
-    artifactStateDir ? join49(artifactStateDir, "artifact-grants.json") : void 0,
-    artifactStateDir && controls.profileConfig.agentKind === "codex" ? createArtifactRelaySourceResolver(
-      artifactStateDir,
-      controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join49(artifactStateDir, "codex-home") : void 0)
-    ) : void 0
+  const artifacts = deps.artifacts ?? new ArtifactLifecycle(
+    join53(artifactStateDir ?? join53(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
+    artifactStateDir ? join53(artifactStateDir, "artifact-grants.json") : void 0
   );
-  await artifactBroker.start();
-  if (agent.tmux?.restoreArtifactDelivery) {
-    const restored = await Promise.all(
-      artifactBroker.persistentDeliveries().map(async (grant) => ({
-        scope: grant.scope,
-        restored: await agent.tmux.restoreArtifactDelivery(grant.scope, grant).catch(() => false)
-      }))
-    );
-    const count = restored.filter((item) => item.restored).length;
-    if (count > 0) log.info("artifact", "managed-tmux-capabilities-restored", { count });
-  }
+  const artifactSources = artifactStateDir && controls.profileConfig.agentKind === "codex" ? createArtifactRelaySourceResolver(
+    artifactStateDir,
+    controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join53(artifactStateDir, "codex-home") : void 0)
+  ) : void 0;
+  let artifactBroker;
+  const startupInbox = new ChannelStartupInbox();
+  const artifactAccount = `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`;
   const pending = new PendingQueue(DEBOUNCE_MS, (scope, batch) => {
     const firstMsg = batch[0];
     if (!firstMsg) return;
@@ -37005,6 +37741,7 @@ async function startChannel(deps) {
             liveInteractionByScope,
             sideConversationByScope,
             artifactBroker,
+            artifactAccount,
             pending,
             scope,
             mode,
@@ -37021,36 +37758,45 @@ async function startChannel(deps) {
     });
   });
   let consecutiveReconnects = 0;
+  const receiveMessage = async (msg) => {
+    await withTrace(
+      { chatId: msg.chatId, msgId: msg.messageId },
+      () => intakeMessage({
+        channel,
+        agent,
+        sessions,
+        sessionCatalog,
+        workspaces,
+        activeRuns,
+        pending,
+        msg,
+        controls,
+        chatModeCache,
+        logThreadModeOverride,
+        executor,
+        pool,
+        liveInteractionByScope,
+        sideConversationByScope,
+        allowLocalFileRoot,
+        inboundMessages,
+        inboundAccount: artifactAccount,
+        callbackAuth
+      })
+    ).catch((err) => log.fail("intake", err));
+  };
+  const receiveComment = async (evt, key) => {
+    await withTrace({ chatId: "comment" }, async () => {
+      if (key && !await inboundMessages.claim(key)) return;
+      await handleCommentMention({ channel, evt, agent, sessions, sessionCatalog, workspaces, activeRuns, executor, controls });
+    }).catch((err) => log.fail("comment", err));
+  };
   channel.on({
-    message: async (msg) => {
-      await withTrace(
-        { chatId: msg.chatId, msgId: msg.messageId },
-        () => intakeMessage({
-          channel,
-          agent,
-          sessions,
-          sessionCatalog,
-          workspaces,
-          activeRuns,
-          pending,
-          msg,
-          controls,
-          chatModeCache,
-          logThreadModeOverride,
-          executor,
-          pool,
-          liveInteractionByScope,
-          sideConversationByScope,
-          allowLocalFileRoot,
-          inboundMessages,
-          callbackAuth
-        })
-      ).catch((err) => log.fail("intake", err));
-    },
+    message: (msg) => startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : void 0, msg, () => receiveMessage(msg)),
     reject: (evt) => {
       log.info("intake", "reject", { chatId: evt.chatId, reason: evt.reason });
     },
     cardAction: async (evt) => {
+      if (!startupInbox.ready) return { toast: { type: "info", content: "\u8FDE\u63A5\u6B63\u5728\u5207\u6362\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" } };
       return withTrace({ chatId: evt.chatId, msgId: evt.messageId }, async () => {
         return handleCardAction({
           channel,
@@ -37094,20 +37840,9 @@ async function startChannel(deps) {
         };
       });
     },
-    comment: async (evt) => {
-      await withTrace({ chatId: "comment" }, async () => {
-        await handleCommentMention({
-          channel,
-          evt,
-          agent,
-          sessions,
-          sessionCatalog,
-          workspaces,
-          activeRuns,
-          executor,
-          controls
-        }).catch((err) => log.fail("comment", err));
-      }).catch((err) => log.fail("comment", err));
+    comment: (evt) => {
+      const key = commentEventKey(artifactAccount, evt);
+      return startupInbox.receive(key, evt, () => receiveComment(evt, key));
     },
     reconnecting: () => {
       consecutiveReconnects++;
@@ -37142,17 +37877,38 @@ async function startChannel(deps) {
       }
     }
   });
-  await channel.connect();
-  const stopTerminalRelay = agent.tmux?.relayTerminalReplies?.(async (reply2) => {
-    if (sessions.getOutputMode(reply2.scope) === "off") return "muted";
-    await deliverTerminalReply(channel, reply2);
-  }, `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`);
+  let artifactLease;
+  let stopTerminalRelay;
   const ownerRefresh = createOwnerRefreshController({
     controls,
     source: channel,
     appId: cfg.accounts.app.id
   });
-  await ownerRefresh.start();
+  try {
+    await channel.connect();
+    artifactLease = await artifacts.acquire(channel, allowLocalFileRoot, artifactSources, artifactAccount);
+    artifactBroker = artifactLease.broker;
+    await ownerRefresh.start();
+    stopTerminalRelay = agent.tmux?.relayTerminalReplies?.(async (reply2) => {
+      if (sessions.getOutputMode(reply2.scope) === "off") return "muted";
+      await deliverTerminalReply(channel, reply2);
+    }, artifactAccount);
+    await artifactLease.commit();
+    if (agent.tmux?.restoreArtifactDelivery) {
+      const restored = await Promise.all(artifactBroker.persistentDeliveries().map(async (grant) => ({
+        scope: grant.scope,
+        restored: await agent.tmux.restoreArtifactDelivery(grant.scope, grant).catch(() => false)
+      })));
+      const count = restored.filter((item) => item.restored).length;
+      if (count) log.info("artifact", "managed-tmux-capabilities-restored", { count });
+    }
+  } catch (error) {
+    startupInbox.close();
+    ownerRefresh.stop();
+    pending.cancelAll();
+    await Promise.allSettled([channel.disconnect(), stopTerminalRelay?.(), artifactLease?.release(), agent.shutdown?.()]);
+    throw error;
+  }
   const knownChatsRefresh = startKnownChatsRefreshTimer(channel, controls);
   const identity2 = channel.botIdentity;
   if (identity2?.openId) {
@@ -37175,9 +37931,13 @@ async function startChannel(deps) {
     domain: probeDomain,
     forceReconnect: () => controls.restart()
   });
+  startupInbox.open();
   return {
     channel,
+    artifacts,
+    inboundMessages,
     disconnect: async () => {
+      startupInbox.close();
       activeRuns.pauseNewRuns("bridge-disconnect");
       const terminalRelayStopped = stopTerminalRelay?.();
       ownerRefresh.stop();
@@ -37188,7 +37948,7 @@ async function startChannel(deps) {
         channel.disconnect(),
         activeRuns.detachAll(),
         agent.shutdown?.(),
-        artifactBroker.close(),
+        artifactLease?.release(),
         sessions.flush(),
         sessionCatalog?.flush(),
         callbackNonceStore?.flush(),
@@ -37253,13 +38013,15 @@ async function intakeMessage(deps) {
     liveInteractionByScope,
     sideConversationByScope,
     allowLocalFileRoot,
-    inboundMessages
+    inboundMessages,
+    inboundAccount
   } = deps;
   const normalizedContent = contentWithoutLeadingMention(rawMsg.content, rawMsg.mentionedBot);
   const msg = normalizedContent === rawMsg.content ? rawMsg : { ...rawMsg, content: normalizedContent };
   const earlyRoute = rewriteAgentCommandMessage(msg, controls.profileConfig.agentKind);
   const isImmediateStop = /^\/stop(?:\s|$)/iu.test(earlyRoute.msg.content.trim());
-  if (!await inboundMessages.claim(msg.messageId, { waitForPersist: !isImmediateStop })) {
+  const receiptKey = msg.messageId ? inboundEventKey(inboundAccount, "message", msg.messageId) : "";
+  if (!await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId })) {
     log.info("intake", "duplicate-message-suppressed", { msgId: msg.messageId, chatId: msg.chatId });
     return;
   }
@@ -37400,7 +38162,7 @@ async function intakeMessage(deps) {
     return;
   }
   const structuredQuestion = agent.structuredQuestion?.(scope);
-  if (structuredQuestion && !route.forceNative && !route.msg.content.trimStart().startsWith("/")) {
+  if (structuredQuestion && !emsg.resources.length && !route.forceNative && !route.msg.content.trimStart().startsWith("/")) {
     route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
     route.forceNative = true;
     route.nativeMode = "control";
@@ -37491,7 +38253,7 @@ async function intakeMessage(deps) {
     workspaces,
     controls
   );
-  const pickerFollowup = pickerActive ? normalizeLivePickerFollowup(route.msg.content) : void 0;
+  const pickerFollowup = pickerActive && !emsg.resources.length ? normalizeLivePickerFollowup(route.msg.content) : void 0;
   const sideCommandRequested = route.nativeMode === "side";
   if (sideCommandRequested) {
     saveSideConversationState(sideConversationByScope, scope, "opening");
@@ -37608,11 +38370,15 @@ async function intakeMessage(deps) {
   const agentMsg = forceNative ? markNativeAgentCommand(
     routedMsg,
     explicitLiveControl ? "control" : pickerFollowup ? "control" : nativeModelCommand ? "command" : route.nativeMode ?? routedInputMode ?? "command"
-  ) : nativeInputActive && isNativeAgentInputText(routedMsg.content, pickerActive) ? markNativeAgentCommand(
+  ) : nativeInputActive && !emsg.resources.length && isNativeAgentInputText(routedMsg.content, pickerActive) ? markNativeAgentCommand(
     routedMsg,
     routedMsg.content.trimStart().startsWith("/") ? "command" : pickerActive ? "control" : void 0
   ) : routedMsg;
   const nativeInputMode = liveInputModeForMessage(agentMsg);
+  if (nativeInputMode && nativeInputMode !== "side" && agentMsg.resources.length) {
+    await channel.send(msg.chatId, { markdown: "\u26A0\uFE0F \u6B64\u63A7\u5236\u6307\u4EE4\u4E0D\u63A5\u6536\u9644\u4EF6\u3002\u8BF7\u5C06\u6307\u4EE4\u548C\u9644\u4EF6\u5206\u5F00\u53D1\u9001\u3002" }, { replyTo: msg.messageId, ...threadId ? { replyInThread: true } : {} });
+    return;
+  }
   if (agent.structuredControl && activeRuns.hasAny(scope) && (nativeInputMode === "command" || nativeInputMode === "control")) {
     const sendOpts = { replyTo: msg.messageId, ...threadId ? { replyInThread: true } : {} };
     try {
@@ -37973,11 +38739,11 @@ async function recoverSideConversationScope(input) {
       cwdByScope.set(scopeId, cwd);
     }
   }
-  for (const entry of input.sessionCatalog?.entries() ?? []) {
-    if (entry.status !== "active" || entry.agentId !== input.controls.profileConfig.agentKind) continue;
-    if (entry.scopeId !== input.chatId && !entry.scopeId.startsWith(prefix)) continue;
-    candidates.add(entry.scopeId);
-    cwdByScope.set(entry.scopeId, entry.cwdRealpath);
+  for (const entry2 of input.sessionCatalog?.entries() ?? []) {
+    if (entry2.status !== "active" || entry2.agentId !== input.controls.profileConfig.agentKind) continue;
+    if (entry2.scopeId !== input.chatId && !entry2.scopeId.startsWith(prefix)) continue;
+    candidates.add(entry2.scopeId);
+    cwdByScope.set(entry2.scopeId, entry2.cwdRealpath);
   }
   try {
     const managedScopes = await input.agent.tmux?.managedScopesForChat?.(input.chatId);
@@ -38177,6 +38943,7 @@ async function runAgentBatch(deps) {
     liveInteractionByScope,
     sideConversationByScope,
     artifactBroker,
+    artifactAccount,
     pending,
     scope,
     mode,
@@ -38232,24 +38999,9 @@ async function runAgentBatch(deps) {
   }
   const chatId = firstMsg.chatId;
   const threadId = firstMsg.threadId;
-  const resourceItems = batch.flatMap(
-    (m) => m.resources.map((r) => ({ messageId: m.messageId, resource: r }))
-  );
-  const attachments = await media.resolve(resourceItems, controls.profileConfig.attachments);
-  if (stopRequested("media")) return;
-  if (attachments.length > 0) {
-    log.info("media", "resolved", { count: attachments.length });
-    for (const attachment of attachments) {
-      log.info("attachment", "decision", {
-        decision: attachment.decision,
-        kind: attachment.kind,
-        hash: attachment.hash,
-        size: attachment.size,
-        sourceMessageId: attachment.sourceMessageId,
-        reason: attachment.rejectionReason
-      });
-    }
-  }
+  const sendOpts = { replyTo: lastMsg.messageId, ...mode === "topic" && threadId ? { replyInThread: true } : {} };
+  const checkAccess = (message2) => message2.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, message2.senderId) : canUseGroup(controls.profileConfig, controls, message2.chatId, message2.senderId);
+  if (batch.some((message2) => message2.chatId !== chatId || message2.threadId !== threadId || !checkAccess(message2).ok)) return;
   const batchIds = new Set(batch.map((m) => m.messageId));
   const quoteTargets = [
     ...new Set(
@@ -38258,7 +39010,7 @@ async function runAgentBatch(deps) {
   ];
   const quotes = [];
   for (const targetId of quoteTargets) {
-    const q = await fetchQuotedContext(channel, targetId);
+    const q = await fetchQuotedContext(channel, targetId, { chatId, threadId });
     if (q) {
       quotes.push(q);
       log.info("quote", "fetched", {
@@ -38268,6 +39020,47 @@ async function runAgentBatch(deps) {
       });
     }
     if (stopRequested("quote")) return;
+  }
+  const resources = [...batch, ...quotes].flatMap((message2) => (message2.resources ?? []).map((resource) => ({
+    messageId: message2.messageId,
+    resource,
+    forwarded: message2.rawContentType === "merge_forward"
+  })));
+  const nativeCommand = nativeAgentCommandForBatch(batch);
+  const nativeInputMode = nativeCommand ? liveInputModeForBatch(batch, nativeCommand) : void 0;
+  let attachments = [];
+  let attachmentWorkspace;
+  if (resources.length) {
+    if (nativeInputMode && nativeInputMode !== "side") {
+      await channel.send(chatId, { markdown: "\u26A0\uFE0F \u6B64\u63A7\u5236\u6307\u4EE4\u4E0D\u63A5\u6536\u9644\u4EF6\u3002\u8BF7\u5C06\u6307\u4EE4\u548C\u9644\u4EF6\u5206\u5F00\u53D1\u9001\u3002" }, sendOpts);
+      return;
+    }
+    const workspace = await resolveWorkingDirectory(workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default ?? "");
+    if (!workspace.ok) {
+      await channel.send(chatId, { markdown: workspace.userVisible }, sendOpts);
+      return;
+    }
+    attachmentWorkspace = workspace.cwdRealpath;
+    try {
+      attachments = await media.resolve(resources, controls.profileConfig.attachments);
+    } catch {
+      await channel.send(chatId, { markdown: "\u26A0\uFE0F \u65E0\u6CD5\u51C6\u5907\u9644\u4EF6\u3002\u8BF7\u68C0\u67E5 Bridge \u7684\u9644\u4EF6\u7F13\u5B58\u76EE\u5F55\u3001\u78C1\u76D8\u7A7A\u95F4\u548C\u6743\u9650\u3002\u672A\u542F\u52A8\u4EFB\u52A1\u3002" }, sendOpts);
+      return;
+    }
+    if (stopRequested("media")) return;
+    const failures = attachments.filter((file) => file.decision !== "accepted");
+    if (failures.length) {
+      const reasons = [...new Set(failures.map((file) => attachmentReason(file.rejectionReason)))];
+      await channel.send(chatId, { markdown: `\u26A0\uFE0F ${failures.length} \u4E2A\u9644\u4EF6\u672A\u4EA4\u7ED9 agent\uFF1A${reasons.join("\uFF1B")}\u3002` }, sendOpts);
+      if (failures.length === attachments.length) return;
+    }
+    try {
+      attachments = await stageWorkspaceFiles(attachmentWorkspace, attachments);
+    } catch {
+      await channel.send(chatId, { markdown: "\u26A0\uFE0F \u65E0\u6CD5\u628A\u9644\u4EF6\u4FDD\u5B58\u5230\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55\u3002\u8BF7\u68C0\u67E5\u78C1\u76D8\u7A7A\u95F4\u548C `.arg-bridge-inbox` \u7684\u5199\u5165\u6743\u9650\u3002\u672A\u542F\u52A8\u4EFB\u52A1\u3002" }, sendOpts);
+      return;
+    }
+    for (const attachment of attachments) log.info("attachment", "decision", { decision: attachment.decision, kind: attachment.kind, size: attachment.size, sourceMessageId: attachment.sourceMessageId, reason: attachment.rejectionReason });
   }
   let topicContext = [];
   if (mode === "topic" && threadId && !sessions.getRaw(scope)) {
@@ -38289,10 +39082,8 @@ async function runAgentBatch(deps) {
     controls.profileConfig.agentKind,
     controls.profileConfig.preferences.model
   );
-  const nativeCommand = nativeAgentCommandForBatch(batch);
   const forceLiveSession = batch.some(isForceLiveAgentCommandMessage);
   const useLiveSession = forceLiveSession || getAgentSessionMode(controls.cfg) === "live";
-  const nativeInputMode = nativeCommand ? liveInputModeForBatch(batch, nativeCommand) : void 0;
   const sideInputMode = nativeInputMode === "side" || nativeInputMode === "side-exit";
   const sideStateBeforeRun = sideConversationState(sideConversationByScope, scope);
   const sideConversationConfirmed = sideInputMode && Boolean(
@@ -38311,7 +39102,7 @@ async function runAgentBatch(deps) {
     topicContext
   );
   const bridgeRoute = useLiveSession ? await bridgeAgent.route({
-    userInput: nativeCommand ?? structuredPrompt,
+    userInput: nativeCommand && nativeInputMode === "side" && attachments.length ? structuredPrompt : nativeCommand ?? structuredPrompt,
     ...nativeCommand && nativeInputMode ? { inputMode: nativeInputMode } : {}
   }) : void 0;
   if (stopRequested("route")) return;
@@ -38324,10 +39115,6 @@ async function runAgentBatch(deps) {
     quotes: quotes.length,
     topicContext: topicContext.length
   });
-  const sendOpts = {
-    replyTo: lastMsg.messageId,
-    ...mode === "topic" && threadId ? { replyInThread: true } : {}
-  };
   log.info("flush", "reply-target", {
     scope,
     mode,
@@ -38336,7 +39123,7 @@ async function runAgentBatch(deps) {
     replyTo: sendOpts.replyTo,
     replyInThread: sendOpts.replyInThread === true
   });
-  const accessDecision = firstMsg.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, firstMsg.senderId) : canUseGroup(controls.profileConfig, controls, firstMsg.chatId, firstMsg.senderId);
+  const accessDecision = checkAccess(firstMsg);
   const scopeContext = {
     source: "im",
     chatId,
@@ -38345,6 +39132,7 @@ async function runAgentBatch(deps) {
   };
   const capability = profileCapability(controls.profileConfig);
   const artifactGrant = artifactBroker.issue({
+    account: artifactAccount,
     scope,
     chatId,
     replyTo: lastMsg.messageId,
@@ -38358,6 +39146,7 @@ async function runAgentBatch(deps) {
     stopGeneration,
     scope: scopeContext,
     prompt,
+    expectedWorkspace: attachmentWorkspace,
     sessionMode: useLiveSession ? "live" : "turn",
     stopGenerationTarget,
     liveInputMode,
@@ -39579,7 +40368,7 @@ async function processAgentStream(handle, events, scope, idleTimeoutMs, progress
     interrupted: handle.interrupted,
     sourceChars: finalSourceText.length,
     sourceBytes: Buffer.byteLength(finalSourceText, "utf8"),
-    sourceSha256: createHash22("sha256").update(finalSourceText).digest("hex"),
+    sourceSha256: createHash23("sha256").update(finalSourceText).digest("hex"),
     renderedMarkdownBytes: Buffer.byteLength(finalMarkdown, "utf8"),
     renderedCardBytes: Buffer.byteLength(finalCard, "utf8")
   });
@@ -39863,7 +40652,7 @@ function detectLiveInteraction(text2, allowBareConfirmation = false, autoConfirm
     // A prefix signature made two long menus look identical whenever they
     // shared their title and early choices. Hash the complete current surface
     // so repeated redraws dedupe, while every genuinely nested menu is sent.
-    signature: createHash22("sha256").update(prompt).update("\0").update(buttons.map((button2) => button2.input).join("|")).digest("hex"),
+    signature: createHash23("sha256").update(prompt).update("\0").update(buttons.map((button2) => button2.input).join("|")).digest("hex"),
     prompt: displayPrompt.slice(0, isCodexModelPickerPrompt(prompt) ? 4e3 : 1200),
     buttons
   };
@@ -40232,8 +41021,8 @@ async function ensureDeliveredTail(input) {
   });
   log.info("outbound", "delivery-integrity", {
     scope: input.scope,
-    sourceSha256: createHash22("sha256").update(input.source).digest("hex"),
-    deliveredSha256: createHash22("sha256").update(input.delivered).digest("hex"),
+    sourceSha256: createHash23("sha256").update(input.source).digest("hex"),
+    deliveredSha256: createHash23("sha256").update(input.delivered).digest("hex"),
     sourceBytes: Buffer.byteLength(input.source, "utf8"),
     deliveredBytes: Buffer.byteLength(input.delivered, "utf8"),
     tailCovered: covered
@@ -40311,22 +41100,6 @@ function replyQuoteTargetForMessage(msg, mode) {
   }
   return replyTo;
 }
-function stripAttachmentRefs(text2, fileKeys) {
-  if (!text2 || fileKeys.length === 0) return text2;
-  let out = text2;
-  for (const key of fileKeys) {
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = out.replace(new RegExp(`!?\\[[^\\]]*\\]\\(${escaped}\\)`, "g"), "");
-    out = out.replace(
-      new RegExp(
-        `<\\s*(?:file|image|img|audio|video|media|folder)\\b[^>]*\\bkey\\s*=\\s*["']${escaped}["'][^>]*>`,
-        "gi"
-      ),
-      ""
-    );
-  }
-  return out.replace(/\n{3,}/g, "\n\n");
-}
 function toPromptQuote(q) {
   return {
     messageId: q.messageId,
@@ -40389,19 +41162,19 @@ var SessionStore = class {
       const text2 = await readFile35(this.path, "utf8");
       const raw = JSON.parse(text2);
       this.data = {};
-      for (const [chatId, entry] of Object.entries(raw)) {
-        if (!entry || typeof entry.updatedAt !== "number") continue;
-        const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : void 0;
-        const cwd = typeof entry.cwd === "string" ? entry.cwd : void 0;
-        const idleTimeoutMinutes = typeof entry.idleTimeoutMinutes === "number" ? entry.idleTimeoutMinutes : void 0;
-        const outputMode = isOutputMode(entry.outputMode) ? entry.outputMode : void 0;
-        const liveInteraction = isPersistedLiveInteraction(entry.liveInteraction) ? entry.liveInteraction : void 0;
+      for (const [chatId, entry2] of Object.entries(raw)) {
+        if (!entry2 || typeof entry2.updatedAt !== "number") continue;
+        const sessionId = typeof entry2.sessionId === "string" ? entry2.sessionId : void 0;
+        const cwd = typeof entry2.cwd === "string" ? entry2.cwd : void 0;
+        const idleTimeoutMinutes = typeof entry2.idleTimeoutMinutes === "number" ? entry2.idleTimeoutMinutes : void 0;
+        const outputMode = isOutputMode(entry2.outputMode) ? entry2.outputMode : void 0;
+        const liveInteraction = isPersistedLiveInteraction(entry2.liveInteraction) ? entry2.liveInteraction : void 0;
         const hasSession = sessionId !== void 0 && cwd !== void 0;
         if (!hasSession && idleTimeoutMinutes === void 0 && outputMode === void 0 && liveInteraction === void 0) continue;
         this.data[chatId] = {
           ...sessionId !== void 0 ? { sessionId } : {},
           ...cwd !== void 0 ? { cwd } : {},
-          updatedAt: entry.updatedAt,
+          updatedAt: entry2.updatedAt,
           ...idleTimeoutMinutes !== void 0 ? { idleTimeoutMinutes } : {},
           ...outputMode !== void 0 ? { outputMode } : {},
           ...liveInteraction !== void 0 ? { liveInteraction } : {}
@@ -40418,10 +41191,10 @@ var SessionStore = class {
    * them from a different working directory.
    */
   resumeFor(chatId, cwd) {
-    const entry = this.data[chatId];
-    if (!entry) return void 0;
-    if (entry.cwd !== cwd) return void 0;
-    return entry.sessionId;
+    const entry2 = this.data[chatId];
+    if (!entry2) return void 0;
+    if (entry2.cwd !== cwd) return void 0;
+    return entry2.sessionId;
   }
   getRaw(chatId) {
     return this.data[chatId];
@@ -40429,7 +41202,7 @@ var SessionStore = class {
   liveInteractionEntries() {
     const now = Date.now();
     return Object.entries(this.data).flatMap(
-      ([scope, entry]) => entry.liveInteraction && entry.liveInteraction.expiresAt > now ? [[scope, { ...entry.liveInteraction }]] : []
+      ([scope, entry2]) => entry2.liveInteraction && entry2.liveInteraction.expiresAt > now ? [[scope, { ...entry2.liveInteraction }]] : []
     );
   }
   getLiveInteraction(chatId) {
@@ -40550,8 +41323,8 @@ function isPersistedLiveInteraction(value) {
 }
 
 // src/session/catalog.ts
-import { randomUUID as randomUUID10 } from "crypto";
-import { open as open7, readFile as readFile36, rename as rename5, mkdir as mkdir35 } from "fs/promises";
+import { randomUUID as randomUUID11 } from "crypto";
+import { open as open9, readFile as readFile36, rename as rename5, mkdir as mkdir36 } from "fs/promises";
 import { dirname as dirname29 } from "path";
 init_logger();
 var DEFAULT_MAX_ARCHIVED_AGE_MS = 90 * 24 * 60 * 60 * 1e3;
@@ -40582,9 +41355,9 @@ var SessionCatalog = class {
       }
       this.data.clear();
       for (const item of raw) {
-        const entry = normalizeEntry(item);
-        if (!entry) continue;
-        this.data.set(entry.key, entry);
+        const entry2 = normalizeEntry(item);
+        if (!entry2) continue;
+        this.data.set(entry2.key, entry2);
       }
     } catch (err) {
       if (err.code === "ENOENT") return;
@@ -40593,22 +41366,22 @@ var SessionCatalog = class {
     }
   }
   activeFor(input) {
-    const entry = this.data.get(sessionCatalogKey(input));
-    if (!entry || entry.status !== "active") return void 0;
-    if (!matchesIdentity(entry, input)) return void 0;
-    if (!isValidAgentEntry(entry)) {
+    const entry2 = this.data.get(sessionCatalogKey(input));
+    if (!entry2 || entry2.status !== "active") return void 0;
+    if (!matchesIdentity(entry2, input)) return void 0;
+    if (!isValidAgentEntry(entry2)) {
       log.warn("session-catalog", "damaged-entry", {
-        key: entry.key,
-        agentId: entry.agentId
+        key: entry2.key,
+        agentId: entry2.agentId
       });
       return void 0;
     }
-    return { ...entry };
+    return { ...entry2 };
   }
   upsertActive(input) {
     assertAgentIdentity(input);
     const key = sessionCatalogKey(input);
-    const entry = {
+    const entry2 = {
       key,
       scopeId: input.scopeId,
       agentId: input.agentId,
@@ -40620,16 +41393,16 @@ var SessionCatalog = class {
       ...input.threadId ? { threadId: input.threadId } : {},
       ...input.lastSummary ? { lastSummary: input.lastSummary } : {}
     };
-    this.data.set(key, entry);
+    this.data.set(key, entry2);
     this.schedulePersist();
-    return { ...entry };
+    return { ...entry2 };
   }
   archiveActive(input) {
     const key = sessionCatalogKey(input);
-    const entry = this.data.get(key);
-    if (!entry || entry.status !== "active") return false;
+    const entry2 = this.data.get(key);
+    if (!entry2 || entry2.status !== "active") return false;
     this.data.set(key, {
-      ...entry,
+      ...entry2,
       status: "archived",
       updatedAt: input.now ?? Date.now()
     });
@@ -40637,27 +41410,27 @@ var SessionCatalog = class {
     return true;
   }
   entries() {
-    return [...this.data.values()].map((entry) => ({ ...entry }));
+    return [...this.data.values()].map((entry2) => ({ ...entry2 }));
   }
   gc(options = {}) {
     const now = options.now ?? Date.now();
     const maxArchivedAgeMs = options.maxArchivedAgeMs ?? DEFAULT_MAX_ARCHIVED_AGE_MS;
     const maxEntriesPerScope = options.maxEntriesPerScope ?? DEFAULT_MAX_ENTRIES_PER_SCOPE;
     const maxEntriesPerProfile = options.maxEntriesPerProfile ?? DEFAULT_MAX_ENTRIES_PER_PROFILE;
-    for (const [key, entry] of this.data.entries()) {
-      if (entry.status === "archived" && now - entry.updatedAt > maxArchivedAgeMs) {
+    for (const [key, entry2] of this.data.entries()) {
+      if (entry2.status === "archived" && now - entry2.updatedAt > maxArchivedAgeMs) {
         this.data.delete(key);
       }
     }
-    for (const scopeId of new Set([...this.data.values()].map((entry) => entry.scopeId))) {
-      const scoped = [...this.data.values()].filter((entry) => entry.scopeId === scopeId).sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const entry of scoped.slice(maxEntriesPerScope)) {
-        this.data.delete(entry.key);
+    for (const scopeId of new Set([...this.data.values()].map((entry2) => entry2.scopeId))) {
+      const scoped = [...this.data.values()].filter((entry2) => entry2.scopeId === scopeId).sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const entry2 of scoped.slice(maxEntriesPerScope)) {
+        this.data.delete(entry2.key);
       }
     }
     const all = [...this.data.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-    for (const entry of all.slice(maxEntriesPerProfile)) {
-      this.data.delete(entry.key);
+    for (const entry2 of all.slice(maxEntriesPerProfile)) {
+      this.data.delete(entry2.key);
     }
     this.schedulePersist();
   }
@@ -40666,7 +41439,7 @@ var SessionCatalog = class {
   }
   async replaceForTest(entries) {
     await this.saving;
-    this.data = new Map(entries.map((entry) => [entry.key, { ...entry }]));
+    this.data = new Map(entries.map((entry2) => [entry2.key, { ...entry2 }]));
     await this.persist();
   }
   schedulePersist() {
@@ -40675,11 +41448,11 @@ var SessionCatalog = class {
     });
   }
   async persist() {
-    await mkdir35(dirname29(this.path), { recursive: true });
-    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID10()}.tmp`;
+    await mkdir36(dirname29(this.path), { recursive: true });
+    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID11()}.tmp`;
     const payload = `${JSON.stringify(this.entries(), null, 2)}
 `;
-    const fh = await open7(tmp, "w", 384);
+    const fh = await open9(tmp, "w", 384);
     try {
       await fh.writeFile(payload, "utf8");
       await fh.sync();
@@ -40688,7 +41461,7 @@ var SessionCatalog = class {
     }
     await rename5(tmp, this.path);
     try {
-      const dir = await open7(dirname29(this.path), "r");
+      const dir = await open9(dirname29(this.path), "r");
       try {
         await dir.sync();
       } finally {
@@ -40717,12 +41490,12 @@ function normalizeEntry(input) {
     ...typeof raw.lastSummary === "string" ? { lastSummary: raw.lastSummary } : {}
   };
 }
-function matchesIdentity(entry, input) {
-  return entry.scopeId === input.scopeId && entry.agentId === input.agentId && entry.cwdRealpath === input.cwdRealpath && entry.policyFingerprint === input.policyFingerprint && entry.key === sessionCatalogKey(input);
+function matchesIdentity(entry2, input) {
+  return entry2.scopeId === input.scopeId && entry2.agentId === input.agentId && entry2.cwdRealpath === input.cwdRealpath && entry2.policyFingerprint === input.policyFingerprint && entry2.key === sessionCatalogKey(input);
 }
-function isValidAgentEntry(entry) {
-  if (entry.agentId !== "codex") return Boolean(entry.sessionId) && !entry.threadId;
-  return Boolean(entry.threadId) && !entry.sessionId;
+function isValidAgentEntry(entry2) {
+  if (entry2.agentId !== "codex") return Boolean(entry2.sessionId) && !entry2.threadId;
+  return Boolean(entry2.threadId) && !entry2.sessionId;
 }
 function assertAgentIdentity(input) {
   if (input.agentId !== "codex") {
@@ -40913,7 +41686,7 @@ async function runStart(opts) {
               process.exit(0);
             }
           }
-          const entry = await register({
+          const entry2 = await register({
             appId: cfg.accounts.app.id,
             tenant: cfg.accounts.app.tenant,
             profileName: appPaths2.profile,
@@ -40922,7 +41695,7 @@ async function runStart(opts) {
             version: package_default.version,
             registryFile: appPaths2.userRegistryFile
           });
-          log.info("registry", "registered", { id: entry.id, pid: process.pid });
+          log.info("registry", "registered", { id: entry2.id, pid: process.pid });
           let bridge;
           let restarting = false;
           let stopping = false;
@@ -40936,7 +41709,7 @@ async function runStart(opts) {
             } catch (err) {
               console.error("[disconnect-failed]", err);
             }
-            unregisterSync(entry.id, appPaths2.userRegistryFile);
+            unregisterSync(entry2.id, appPaths2.userRegistryFile);
             await releaseRuntimeLocks(runtimeLocks);
             await flushTelemetry();
             process.exit(0);
@@ -40959,7 +41732,7 @@ async function runStart(opts) {
               },
               configPath,
               cfg: currentCfg,
-              processId: entry.id,
+              processId: entry2.id,
               async exit() {
                 await stop2("exit-command");
               },
@@ -41003,7 +41776,9 @@ async function runStart(opts) {
                     sessionCatalog,
                     workspaces,
                     controls: nextControls,
-                    appPaths: nextRuntime.appPaths
+                    appPaths: nextRuntime.appPaths,
+                    artifacts: bridge.artifacts,
+                    inboundMessages: bridge.inboundMessages
                   });
                   console.log("[restart] disconnecting old bridge...");
                   try {
@@ -41012,7 +41787,7 @@ async function runStart(opts) {
                     console.warn("[restart] old disconnect failed:", err);
                   }
                   bridge = next_bridge;
-                  await updateEntry(entry.id, {
+                  await updateEntry(entry2.id, {
                     appId: next.accounts.app.id,
                     tenant: next.accounts.app.tenant,
                     configPath,
@@ -41021,9 +41796,9 @@ async function runStart(opts) {
                     (err) => log.warn("registry", "update-failed", { err: String(err) })
                   );
                   if (nextAppLock) {
-                    const oldAppLock = runtimeLocks.find((lock4) => lock4.kind === "app");
+                    const oldAppLock = runtimeLocks.find((lock5) => lock5.kind === "app");
                     runtimeLocks = [
-                      ...runtimeLocks.filter((lock4) => lock4.kind !== "app"),
+                      ...runtimeLocks.filter((lock5) => lock5.kind !== "app"),
                       nextAppLock
                     ];
                     nextAppLock = void 0;
@@ -41060,7 +41835,7 @@ async function runStart(opts) {
           });
           const botName = bridge.channel.botIdentity?.name;
           if (botName) {
-            await updateEntry(entry.id, { botName }, appPaths2.userRegistryFile).catch(
+            await updateEntry(entry2.id, { botName }, appPaths2.userRegistryFile).catch(
               (err) => log.warn("registry", "update-failed", { step: "botName", err: String(err) })
             );
           }
@@ -41070,7 +41845,7 @@ async function runStart(opts) {
             void flushTelemetry();
           });
           process.on("exit", () => {
-            unregisterSync(entry.id, appPaths2.userRegistryFile);
+            unregisterSync(entry2.id, appPaths2.userRegistryFile);
             cleanupTmpFiles(appPaths2.userRegistryFile);
           });
           await new Promise(() => {
@@ -41266,10 +42041,10 @@ async function confirmStopRuntimeLockProcess2(err) {
   }
 }
 async function releaseRuntimeLocks(locks) {
-  for (const lock4 of [...locks].reverse()) {
-    await lock4.release().catch(
+  for (const lock5 of [...locks].reverse()) {
+    await lock5.release().catch(
       (err) => log.warn("runtime-lock", "release-failed", {
-        kind: lock4.kind,
+        kind: lock5.kind,
         err: err instanceof Error ? err.message : String(err)
       })
     );
@@ -41290,9 +42065,10 @@ function formatAgo3(ms) {
 
 // src/cli/commands/agent-sendfile.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import { readFile as readFile38 } from "fs/promises";
-import { connect as connect3 } from "net";
-import { dirname as dirname30, isAbsolute as isAbsolute14, join as join50, relative as relative8, resolve as resolve12, sep as sep6 } from "path";
+import { constants as constants5 } from "fs";
+import { lstat as lstat14, open as open10, realpath as realpath19 } from "fs/promises";
+import { connect as connect4 } from "net";
+import { dirname as dirname30, isAbsolute as isAbsolute14, join as join54, relative as relative8, sep as sep6 } from "path";
 function resolveAgentArtifactDelivery(env = process.env, readTmuxEnvironment = readTmuxSessionEnvironment) {
   const scope = env.ARG_BRIDGE_ARTIFACT_SCOPE;
   const socketPath = env.ARG_BRIDGE_ARTIFACT_SOCKET;
@@ -41328,9 +42104,25 @@ async function runAgentSendFile(path, caption) {
   }
   let response;
   try {
-    response = await requestArtifactDelivery(artifact, path, caption);
+    const deadline = Date.now() + 3e3;
+    for (; ; ) {
+      try {
+        response = await requestArtifactDelivery(artifact, path, caption);
+        break;
+      } catch (error) {
+        const failure2 = error;
+        if (!failure2.beforeConnect || !["ENOENT", "ECONNREFUSED"].includes(failure2.code ?? "") || Date.now() >= deadline) throw error;
+        await new Promise((resolve14) => setTimeout(resolve14, Math.min(250, deadline - Date.now())));
+      }
+    }
   } catch (err) {
-    if (!["EPERM", "EACCES"].includes(err.code ?? "")) throw err;
+    const failure2 = err;
+    if (!failure2.beforeConnect || !["EPERM", "EACCES"].includes(failure2.code ?? "")) {
+      if (failure2.beforeConnect && ["ENOENT", "ECONNREFUSED"].includes(failure2.code ?? "")) {
+        throw new Error(`\u9644\u4EF6\u901A\u9053\u5F53\u524D\u65E0\u6CD5\u8FDE\u63A5\uFF08${failure2.code}\uFF09\uFF1B\u6587\u4EF6\u5C1A\u672A\u63D0\u4EA4\u3002\u53EF\u8FD0\u884C arg-bridge attachments status \u6216 attachments repair --profile <\u540D\u79F0>\uFF0C\u65E0\u9700\u505C\u6B62\u7EC8\u7AEF\u4EFB\u52A1\u3002`);
+      }
+      throw err;
+    }
     const renewed = await recoverArtifactDelivery(artifact) ?? artifact;
     process.stdout.write(`${artifactRelayRequest(renewed, path, caption)}
 \u6587\u4EF6\u53D1\u9001\u8BF7\u6C42\u5DF2\u63D0\u4EA4\u5230 Bridge\uFF1B\u4EE5\u98DE\u4E66\u9644\u4EF6\u6216\u5931\u8D25\u56DE\u6267\u4E3A\u51C6\u3002
@@ -41338,7 +42130,7 @@ async function runAgentSendFile(path, caption) {
     return;
   }
   const message2 = typeof response.message === "string" ? response.message : "";
-  if (response.ok !== true && /令牌已失效|capability.*expired/iu.test(message2)) {
+  if (response.ok !== true && (response.code === "expired-grant" || message2 === "\u6587\u4EF6\u80FD\u529B\u4EE4\u724C\u5DF2\u5931\u6548\uFF1B\u5BA2\u6237\u7AEF\u4F1A\u5C1D\u8BD5\u4ECE\u5F53\u524D profile \u7684\u6700\u65B0\u6388\u6743\u6062\u590D")) {
     const renewed = await recoverArtifactDelivery(artifact);
     if (renewed && renewed.token !== artifact.token) {
       response = await requestArtifactDelivery(renewed, path, caption);
@@ -41350,22 +42142,40 @@ async function runAgentSendFile(path, caption) {
 }
 function requestArtifactDelivery(artifact, path, caption) {
   return new Promise((resolve14, reject4) => {
-    const socket = connect3(artifact.socketPath);
+    const socket = connect4(artifact.socketPath);
     let data = "";
+    let connected = false;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject4(Object.assign(error, { beforeConnect: !connected }));
+      socket.destroy();
+    };
     socket.setEncoding("utf8");
-    socket.setTimeout(2e4, () => socket.destroy(new Error("\u7B49\u5F85 bridge \u6587\u4EF6\u53D1\u9001\u8D85\u65F6")));
-    socket.once("error", reject4);
+    socket.setTimeout(75e3, () => fail(new Error("\u7B49\u5F85\u9644\u4EF6\u53D1\u9001\u56DE\u6267\u8D85\u65F6\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002\u8BF7\u5148\u5728\u539F\u98DE\u4E66\u8BDD\u9898\u786E\u8BA4\u662F\u5426\u5DF2\u9001\u8FBE\u3002")));
+    socket.once("error", (error) => fail(connected ? new Error("\u9644\u4EF6\u8FDE\u63A5\u5728\u8FD4\u56DE\u56DE\u6267\u524D\u4E2D\u65AD\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002\u8BF7\u5148\u5728\u539F\u98DE\u4E66\u8BDD\u9898\u786E\u8BA4\u662F\u5426\u5DF2\u9001\u8FBE\u3002", { cause: error }) : error));
+    socket.once("close", () => fail(new Error("\u9644\u4EF6\u901A\u9053\u5728\u8FD4\u56DE\u53D1\u9001\u56DE\u6267\u524D\u5173\u95ED\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002\u8BF7\u5148\u5728\u539F\u98DE\u4E66\u8BDD\u9898\u786E\u8BA4\u662F\u5426\u5DF2\u9001\u8FBE\u3002")));
     socket.on("data", (chunk) => {
+      if (settled) return;
       data += chunk;
+      if (data.length > 32768) {
+        fail(new Error("\u9644\u4EF6\u901A\u9053\u8FD4\u56DE\u65E0\u6548\u56DE\u6267\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002"));
+        return;
+      }
       if (!data.includes("\n")) return;
       try {
-        resolve14(JSON.parse(data.slice(0, data.indexOf("\n"))));
-      } catch (err) {
-        reject4(err);
+        const response = JSON.parse(data.slice(0, data.indexOf("\n")));
+        if (!response || typeof response !== "object" || typeof response.ok !== "boolean") throw new Error("Invalid attachment response");
+        settled = true;
+        resolve14(response);
+      } catch {
+        fail(new Error("\u9644\u4EF6\u901A\u9053\u8FD4\u56DE\u65E0\u6548\u56DE\u6267\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002"));
       }
-      socket.end();
+      socket.destroy();
     });
     socket.on("connect", () => {
+      connected = true;
       socket.write(`${JSON.stringify({ token: artifact.token, cwd: process.cwd(), path, ...caption ? { caption } : {} })}
 `);
     });
@@ -41373,29 +42183,43 @@ function requestArtifactDelivery(artifact, path, caption) {
 }
 async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   if (!stale.scope) return void 0;
-  const statePath = stale.statePath ?? join50(dirname30(stale.socketPath), "artifact-grants.json");
+  const statePath = stale.statePath ?? join54(dirname30(stale.socketPath), "artifact-grants.json");
   let parsed;
   try {
-    parsed = JSON.parse(await readFile38(statePath, "utf8"));
+    const info = await lstat14(statePath);
+    if (!info.isFile() || info.nlink !== 1 || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) return void 0;
+    const file = await open10(statePath, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
+    try {
+      const actual = await file.stat();
+      if (actual.dev !== info.dev || actual.ino !== info.ino || actual.size > 8 * 1024 * 1024) return void 0;
+      parsed = JSON.parse(await file.readFile("utf8"));
+    } finally {
+      await file.close();
+    }
   } catch {
     return void 0;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
   const root = parsed;
   if (root.version !== 1 || !Array.isArray(root.grants)) return void 0;
-  const currentCwd = resolve12(cwd);
-  const candidates = root.grants.flatMap((entry) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-    const grant = entry;
-    if (grant.persistent !== true || grant.scope !== stale.scope || typeof grant.token !== "string" || !/^[A-Za-z0-9_-]{16,200}$/u.test(grant.token) || !Array.isArray(grant.allowedRoots)) return [];
-    const allowed = grant.allowedRoots.some(
-      (value) => typeof value === "string" && isAbsolute14(value) && isWithin2(currentCwd, resolve12(value))
-    );
-    return allowed ? [{
-      token: grant.token,
-      updatedAt: typeof grant.updatedAt === "number" && Number.isFinite(grant.updatedAt) ? grant.updatedAt : 0
-    }] : [];
-  }).sort((left, right) => right.updatedAt - left.updatedAt);
+  const previousEpoch = artifactGrantEpoch(stale.token);
+  if (root.epoch !== previousEpoch) return void 0;
+  const currentCwd = await realpath19(cwd).catch(() => void 0);
+  if (!currentCwd) return void 0;
+  const candidates = [];
+  for (const entry2 of root.grants) {
+    if (!entry2 || typeof entry2 !== "object" || Array.isArray(entry2)) continue;
+    const grant = entry2;
+    if (grant.persistent !== true || grant.scope !== stale.scope || typeof grant.token !== "string" || !/^[A-Za-z0-9_-]{16,200}$/u.test(grant.token) || previousEpoch !== void 0 && artifactGrantEpoch(grant.token) !== previousEpoch || !Array.isArray(grant.allowedRoots)) continue;
+    for (const path of grant.allowedRoots) {
+      if (typeof path !== "string" || !isAbsolute14(path)) continue;
+      const rootPath = await realpath19(path).catch(() => void 0);
+      if (!rootPath || !isWithin2(currentCwd, rootPath)) continue;
+      candidates.push({ token: grant.token, updatedAt: typeof grant.updatedAt === "number" && Number.isFinite(grant.updatedAt) ? grant.updatedAt : 0 });
+      break;
+    }
+  }
+  candidates.sort((left, right) => right.updatedAt - left.updatedAt);
   const token = candidates[0]?.token;
   return token ? { scope: stale.scope, ...stale.statePath ? { statePath: stale.statePath } : {}, socketPath: stale.socketPath, token } : void 0;
 }
@@ -41419,12 +42243,12 @@ function isWithin2(path, root) {
 
 // src/cli/commands/native.ts
 init_app_paths();
-import { readFile as readFile39 } from "fs/promises";
-import { join as join51 } from "path";
+import { readFile as readFile38 } from "fs/promises";
+import { join as join55 } from "path";
 
 // src/cli/commands/dsh-native.ts
 import { createInterface as createInterface10 } from "readline";
-import { randomUUID as randomUUID11 } from "crypto";
+import { randomUUID as randomUUID12 } from "crypto";
 async function runDshNative(input) {
   const config = input.profile.dsh ?? { binaryPath: "dsh" };
   const models = /* @__PURE__ */ new Map();
@@ -41506,7 +42330,7 @@ ${interaction.choices.map(
         continue;
       }
       operation = session.submit(
-        { runId: randomUUID11(), prompt: text2 },
+        { runId: randomUUID12(), prompt: text2 },
         emit2,
         new AbortController().signal
       ).catch(report).finally(() => {
@@ -41532,7 +42356,7 @@ init_host_registry();
 async function runNative(thread, opts) {
   validateNativeControlOptions(thread, opts);
   const rootPaths = resolveAppPaths();
-  const root = JSON.parse(await readFile39(rootPaths.configFile, "utf8"));
+  const root = JSON.parse(await readFile38(rootPaths.configFile, "utf8"));
   const profileName = opts.profile ?? root.activeProfile;
   const paths2 = resolveAppPaths({ profile: profileName });
   if (!root.profiles?.[profileName]) throw new Error(`Unknown profile: ${profileName}`);
@@ -41664,11 +42488,11 @@ async function runNative(thread, opts) {
       }
     }
   }
-  for (const file of [join51(paths2.profileDir, "structured", "tmux-bindings.json"), join51(paths2.profileDir, "preferred-panes.json")]) {
+  for (const file of [join55(paths2.profileDir, "structured", "tmux-bindings.json"), join55(paths2.profileDir, "preferred-panes.json")]) {
     try {
-      const stored = JSON.parse(await readFile39(file, "utf8"));
-      for (const entry of Object.values(stored.bindings ?? stored.targets ?? {})) {
-        const identity2 = entry.structured ?? entry;
+      const stored = JSON.parse(await readFile38(file, "utf8"));
+      for (const entry2 of Object.values(stored.bindings ?? stored.targets ?? {})) {
+        const identity2 = entry2.structured ?? entry2;
         if (identity2.threadId === thread && identity2.endpoint) candidates.add(identity2.endpoint);
       }
     } catch {
@@ -41717,8 +42541,8 @@ async function runNative(thread, opts) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join51(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join51(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join55(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join55(env.CODEX_HOME, "auth.json")) : void 0
     },
     ...runtimeIdentity ? { runtimeIdentity } : {}
   }));
@@ -41771,15 +42595,15 @@ async function waitChild(child) {
 
 // src/cli/commands/settings.ts
 init_provider_recovery();
-import { realpath as realpath18 } from "fs/promises";
+import { realpath as realpath20 } from "fs/promises";
 import { homedir as homedir20 } from "os";
-import { dirname as dirname32, join as join53, parse as parse4, resolve as resolve13 } from "path";
+import { dirname as dirname32, join as join57, parse as parse4, resolve as resolve13 } from "path";
 import * as p3 from "@clack/prompts";
 
 // src/agent/subagents/diagnostics.ts
 import { homedir as homedir19 } from "os";
-import { basename as basename11, dirname as dirname31, join as join52 } from "path";
-import { readFile as readFile40 } from "fs/promises";
+import { basename as basename14, dirname as dirname31, join as join56 } from "path";
+import { readFile as readFile39 } from "fs/promises";
 init_host_registry();
 async function collectSubagentDiagnostics(input) {
   const env = input.env ?? process.env;
@@ -41887,7 +42711,7 @@ async function collectSubagentDiagnostics(input) {
       loaded: Boolean(routeMapState.config),
       ...routeMapState.error ? { error: redactSecrets(routeMapState.error) } : {}
     },
-    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join52(env.XDG_CONFIG_HOME?.trim() || join52(homedir19(), ".config"), "mixagents", "broker.json"),
+    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join56(env.XDG_CONFIG_HOME?.trim() || join56(homedir19(), ".config"), "mixagents", "broker.json"),
     selectedRoute: { id: null },
     selectedWriteRoute: { id: null },
     readRoutes: [],
@@ -41926,7 +42750,7 @@ async function collectSubagentDiagnostics(input) {
     if ("error" in providerResolution && !input.config.providerPriority?.length) {
       return {
         ...base,
-        launchCommand: basename11(launch.command),
+        launchCommand: basename14(launch.command),
         mcpStart: "not-configured",
         mcp: {
           status: "unavailable",
@@ -41938,7 +42762,7 @@ async function collectSubagentDiagnostics(input) {
     if (!input.stateDir) {
       return {
         ...base,
-        launchCommand: basename11(launch.command),
+        launchCommand: basename14(launch.command),
         mcpStart: "not-configured",
         mcp: {
           status: "unavailable",
@@ -41976,7 +42800,7 @@ async function collectSubagentDiagnostics(input) {
     } catch (error) {
       return {
         ...base,
-        launchCommand: basename11(launch.command),
+        launchCommand: basename14(launch.command),
         mcpStart: "not-configured",
         mcp: {
           status: "unavailable",
@@ -42009,7 +42833,7 @@ async function collectSubagentDiagnostics(input) {
       ...brokerRuntime?.webSearch ? {
         webSearch: brokerRuntime.webSearch
       } : {},
-      launchCommand: basename11(launch.command),
+      launchCommand: basename14(launch.command),
       ...backend.serverVersion ? { packageVersion: backend.serverVersion } : {},
       progress: backend.progressEventsEnabled ? { mode: "events-v1", tool: "read_agent_events" } : { mode: "heartbeat-only" },
       toolContract: "compatible",
@@ -42057,7 +42881,7 @@ async function collectSubagentDiagnostics(input) {
   } catch (error) {
     return {
       ...base,
-      launchCommand: basename11(launch.command),
+      launchCommand: basename14(launch.command),
       ...backend.serverVersion ? { packageVersion: backend.serverVersion } : {},
       toolContract: error instanceof SubagentUnavailableError && error.code === "mixagents-incompatible" ? "incompatible" : "unknown",
       mcpStart: error instanceof SubagentUnavailableError && error.code === "mixagents-incompatible" ? "started" : error instanceof SubagentUnavailableError && error.code === "mixagents-start-failed" ? "failed" : "not-configured",
@@ -42125,7 +42949,7 @@ async function inspectStructuredRuntime(stateDir, _namespace) {
   }
   let markers = [];
   try {
-    const parsed = JSON.parse(await readFile40(join52(stateDir, "broker-threads.json"), "utf8"));
+    const parsed = JSON.parse(await readFile39(join56(stateDir, "broker-threads.json"), "utf8"));
     if (isRecord6(parsed) && parsed.version === 1 && isRecord6(parsed.threads)) {
       markers = Object.entries(parsed.threads).flatMap(([threadId, value]) => {
         if (!isRecord6(value)) return [];
@@ -42997,7 +43821,7 @@ async function loadSettingsSnapshot(options = {}) {
       dsh: profile2.dsh,
       cwd,
       env,
-      stateDir: join53(paths2.profileDir, "structured"),
+      stateDir: join57(paths2.profileDir, "structured"),
       codexHome,
       codexBin: profile2.codex?.binaryPath ?? "codex"
     }),
@@ -43156,7 +43980,7 @@ function boundedNumberInput(value, minimum, maximum, label) {
 }
 async function validatedRsiRoot(input) {
   if (!input || input.includes("\0")) throw new Error("Project RSI root \u65E0\u6548");
-  const candidate = await realpath18(resolve13(input)).catch(() => void 0);
+  const candidate = await realpath20(resolve13(input)).catch(() => void 0);
   if (!candidate) throw new Error(`Project RSI root \u4E0D\u5B58\u5728\uFF1A${input}`);
   if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname32(candidate) === parse4(candidate).root) {
     throw new Error("Project RSI root \u4E0D\u80FD\u662F /\u3001home \u6216\u5BBD\u6CDB\u7236\u76EE\u5F55");
@@ -43227,8 +44051,8 @@ function providerSwitchState(running, configuredCcSwitchProviderId, configured, 
 init_profile_schema();
 init_app_paths();
 init_profile_store();
-import { createHash as createHash23 } from "crypto";
-import { join as join54 } from "path";
+import { createHash as createHash24 } from "crypto";
+import { join as join58 } from "path";
 async function runDoctor(options = {}) {
   const report = await loadDoctorReport(options);
   if (options.json || !process.stdout.isTTY) {
@@ -43258,6 +44082,9 @@ async function loadDoctorReport(options = {}) {
     status: "pass",
     message: `profile=${snapshot.profile} agentKind=${snapshot.agentKind}`
   });
+  const appPaths2 = resolveAppPaths({ rootDir: (options.env ?? process.env).LARK_CHANNEL_HOME, profile: snapshot.profile });
+  const artifactBroker = await inspectArtifactBrokerSocket(join58(appPaths2.profileDir, "artifact-broker.sock"));
+  checks.push({ id: "artifact-broker", status: artifactBroker.state === "ready" ? "pass" : "warn", message: formatArtifactStatus(artifactBroker) });
   checks.push({
     id: "broker-model-tools",
     status: brokerToolsDisabled ? "pass" : diagnostics.modelTools.brokerWired ? "pass" : "fail",
@@ -43379,18 +44206,18 @@ async function loadDoctorReport(options = {}) {
     status: snapshot.rsi.config.mode === "off" ? "pass" : snapshot.rsi.status.error ? "fail" : !snapshot.rsi.status.initialized ? "warn" : snapshot.rsi.status.validator === "missing" && snapshot.rsi.status.runner === "missing" ? "fail" : snapshot.rsi.status.validator !== "available" ? "warn" : "pass",
     message: snapshot.rsi.status.error ?? (snapshot.rsi.status.initialized ? `initialized root=${snapshot.rsi.status.projectRoot} runner=${snapshot.rsi.status.runner} validator=${snapshot.rsi.status.validator}` : snapshot.rsi.config.mode === "off" ? "disabled" : "\u672A\u53D1\u73B0\u5DF2\u521D\u59CB\u5316\u9879\u76EE\uFF1B\u4E0D\u4F1A\u81EA\u52A8 init")
   });
-  let probe;
+  let probe2;
   if (options.probeRoute) {
-    probe = await probeSubagentRoute(options, options.probeRoute);
+    probe2 = await probeSubagentRoute(options, options.probeRoute);
     const probeCheck = {
       id: "route-generation",
-      status: probe.status === "pass" ? "pass" : "fail",
-      message: probe.status === "pass" ? `explicit probe route=${probe.route} provider=${probe.provider} model=${probe.model} access=read-only` : `explicit probe failed (${probe.errorClass ?? "unknown"}): ${probe.error}`
+      status: probe2.status === "pass" ? "pass" : "fail",
+      message: probe2.status === "pass" ? `explicit probe route=${probe2.route} provider=${probe2.provider} model=${probe2.model} access=read-only` : `explicit probe failed (${probe2.errorClass ?? "unknown"}): ${probe2.error}`
     };
     const index = checks.findIndex((check2) => check2.id === "route-generation");
     if (index >= 0) checks[index] = probeCheck;
     else checks.push(probeCheck);
-    if (probe.status === "pass" && diagnostics.credentials.status === "delegated-unverified") {
+    if (probe2.status === "pass" && diagnostics.credentials.status === "delegated-unverified") {
       const credentialIndex = checks.findIndex((check2) => check2.id === "credential-delegation");
       if (credentialIndex >= 0) {
         checks[credentialIndex] = {
@@ -43410,6 +44237,7 @@ async function loadDoctorReport(options = {}) {
     ccSwitchProvider: snapshot.ccSwitch.currentProviderCodex,
     ccSwitchProviderDetails: diagnostics.ccSwitch.provider ?? null,
     mainProvider: snapshot.mainProvider,
+    artifactBroker,
     mixagents: {
       configuredMode: snapshot.subagents.config.mode,
       mcpStatus: diagnostics.mcp.status,
@@ -43461,7 +44289,7 @@ async function loadDoctorReport(options = {}) {
       reviewerRequired: true
     },
     rsi: snapshot.rsi.status,
-    ...probe ? { probe } : {},
+    ...probe2 ? { probe: probe2 } : {},
     checks
   };
 }
@@ -43498,9 +44326,9 @@ async function probeSubagentRoute(options, requestedRoute) {
       },
       env,
       cwd: options.cwd ?? profile2.workspaces.default ?? process.cwd(),
-      stateDir: join54(paths2.profileDir, "structured"),
+      stateDir: join58(paths2.profileDir, "structured"),
       codexBin: profile2.codex?.binaryPath ?? "codex",
-      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join54(paths2.profileDir, "codex-home") } : {},
+      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join58(paths2.profileDir, "codex-home") } : {},
       requestedRoute,
       signal: controller.signal
     });
@@ -43528,7 +44356,7 @@ async function probeSubagentRoute(options, requestedRoute) {
         provider: resolved.route.provider,
         model: resolved.route.model,
         access: "read-only",
-        ...result.text ? { outputHash: createHash23("sha256").update(result.text).digest("hex") } : {},
+        ...result.text ? { outputHash: createHash24("sha256").update(result.text).digest("hex") } : {},
         note: "explicit-paid-request; no fallback or replay"
       };
     } finally {
@@ -43563,16 +44391,16 @@ function classifyProbeError(message2, aborted) {
 init_app_paths();
 init_profile_store();
 init_atomic_write();
-import { createHash as createHash24 } from "crypto";
+import { createHash as createHash25 } from "crypto";
 import {
-  copyFile as copyFile3,
-  lstat as lstat11,
-  mkdir as mkdir36,
-  readFile as readFile41,
+  copyFile as copyFile4,
+  lstat as lstat15,
+  mkdir as mkdir37,
+  readFile as readFile40,
   readdir as readdir13,
   writeFile as writeFile11
 } from "fs/promises";
-import { basename as basename12, dirname as dirname33, join as join55 } from "path";
+import { basename as basename15, dirname as dirname33, join as join59 } from "path";
 import { fileURLToPath as fileURLToPath3 } from "url";
 var POC_MARKERS = [
   "ARG_BRIDGE_LOCAL_POC_MANAGED",
@@ -43621,11 +44449,11 @@ async function migrateLocalPoc(options = {}) {
     rollback: []
   };
   for (const relative9 of ["dist/cli.js", "dist/broker-side.js"]) {
-    const path = join55(packageDir, relative9);
-    const body = await readFile41(path, "utf8").catch(() => void 0);
+    const path = join59(packageDir, relative9);
+    const body = await readFile40(path, "utf8").catch(() => void 0);
     if (body === void 0) continue;
     const marker = POC_MARKERS.some((item) => body.includes(item));
-    const sha2562 = createHash24("sha256").update(body).digest("hex");
+    const sha2562 = createHash25("sha256").update(body).digest("hex");
     const expectedHash = packageVersion ? KNOWN_CLEAN_HASHES[packageVersion]?.[relative9] : void 0;
     const unknownOneVersionSevenFile = packageVersion === "1.6.7" && !expectedHash;
     const unknownModifiedKnownVersion = Boolean(expectedHash && expectedHash !== sha2562);
@@ -43665,7 +44493,7 @@ async function migrateLocalPoc(options = {}) {
       action: "restore-backup"
     });
   }
-  const sideMapPath = join55(paths2.profileDir, "structured", "subagent-sides.json");
+  const sideMapPath = join59(paths2.profileDir, "structured", "subagent-sides.json");
   let sideMap = await migrateSideMap(sideMapPath, false, timestamp);
   if (sideMap) {
     report.sideMap = sideMap;
@@ -43675,18 +44503,18 @@ async function migrateLocalPoc(options = {}) {
   }
   const changes = report.package.patchedFiles.some((file) => file.action === "restore-backup") || report.sideMap?.action === "upgrade";
   if (apply && report.conflicts.length === 0 && changes) {
-    const hasConfig = await lstat11(rootPaths.configFile).then((info) => info.isFile()).catch(() => false);
+    const hasConfig = await lstat15(rootPaths.configFile).then((info) => info.isFile()).catch(() => false);
     if (hasConfig) {
       const backup = `${rootPaths.configFile}.local-poc-${timestamp}`;
-      await copyFile3(rootPaths.configFile, backup);
+      await copyFile4(rootPaths.configFile, backup);
       report.configBackup = backup;
       report.rollback.push(`cp ${backup} ${rootPaths.configFile}`);
     }
     for (const file of report.package.patchedFiles) {
       if (file.action !== "restore-backup" || !file.originalBackup) continue;
       const backup = `${file.path}.local-poc-${timestamp}`;
-      await copyFile3(file.path, backup);
-      await copyFile3(file.originalBackup, file.path);
+      await copyFile4(file.path, backup);
+      await copyFile4(file.originalBackup, file.path);
       report.rollback.push(`cp ${backup} ${file.path}`);
     }
     if (sideMap?.action === "upgrade") {
@@ -43696,8 +44524,8 @@ async function migrateLocalPoc(options = {}) {
     }
   }
   if (apply && report.conflicts.length === 0 && changes) {
-    const markerFile = join55(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
-    await mkdir36(dirname33(markerFile), { recursive: true, mode: 448 });
+    const markerFile = join59(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
+    await mkdir37(dirname33(markerFile), { recursive: true, mode: 448 });
     await writeFile11(markerFile, `${JSON.stringify({
       version: 1,
       appliedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -43711,7 +44539,7 @@ async function migrateLocalPoc(options = {}) {
   return report;
 }
 async function migrateSideMap(path, apply, timestamp) {
-  const raw = await readFile41(path, "utf8").catch(() => void 0);
+  const raw = await readFile40(path, "utf8").catch(() => void 0);
   if (raw === void 0) return void 0;
   let parsed;
   try {
@@ -43724,7 +44552,7 @@ async function migrateSideMap(path, apply, timestamp) {
   if (normalized.unchanged) return { path, action: "unchanged" };
   if (!apply) return { path, action: "upgrade" };
   const backup = `${path}.local-poc-${timestamp}`;
-  await copyFile3(path, backup);
+  await copyFile4(path, backup);
   await writeFileAtomic(path, `${JSON.stringify(normalized.value, null, 2)}
 `, { mode: 384 });
   return { path, action: "upgrade", backup };
@@ -43778,7 +44606,7 @@ function normalizeSideMap(input) {
 }
 async function findOriginalBackup(path) {
   const names = await readdir13(dirname33(path)).catch(() => []);
-  const stem = basename12(path);
+  const stem = basename15(path);
   const candidates = names.filter(
     (name) => [
       `${stem}.orig`,
@@ -43786,13 +44614,13 @@ async function findOriginalBackup(path) {
       `${stem}.arg-bridge-original`,
       `${stem}.bak`
     ].includes(name)
-  ).map((name) => join55(dirname33(path), name));
+  ).map((name) => join59(dirname33(path), name));
   return candidates.length === 1 ? candidates[0] : void 0;
 }
 async function locatePackageDir() {
   let current = dirname33(fileURLToPath3(import.meta.url));
   for (; ; ) {
-    const packageFile = await readFile41(join55(current, "package.json"), "utf8").catch(() => void 0);
+    const packageFile = await readFile40(join59(current, "package.json"), "utf8").catch(() => void 0);
     if (packageFile) {
       try {
         const parsed = JSON.parse(packageFile);
@@ -43807,7 +44635,7 @@ async function locatePackageDir() {
 }
 async function readPackageVersion(packageDir) {
   try {
-    const parsed = JSON.parse(await readFile41(join55(packageDir, "package.json"), "utf8"));
+    const parsed = JSON.parse(await readFile40(join59(packageDir, "package.json"), "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.version === "string" ? parsed.version : void 0;
   } catch {
     return void 0;
@@ -43892,6 +44720,9 @@ program.command("kill <target>").description("Kill a running bridge process by s
 });
 program.command("sendfile <path>").description("Ask the active bridge run to send one workspace-relative file").option("--caption <text>", "optional delivery note").action(async (path, opts) => {
   await runAgentSendFile(path, opts.caption);
+});
+program.command("attachments").description("Check or repair the local attachment channel without restarting the bot or sending a file").argument("[action]", "status or repair", "status").option("--profile <name>", "profile to inspect (defaults to active profile)").option("--json", "print a secret-free machine-readable result").action(async (action, options) => {
+  await runAttachments(action, options);
 });
 program.command("start").description("Install (if needed) and start the bridge as an OS-managed daemon").option("--profile <name>", "profile name (defaults to active profile)").option("--agent <kind>", "agent kind for first-run profile bootstrap (claude, codex, or dsh)").option("--workspace <path>", "initial working directory for first-run profile bootstrap").option("--app-id <id>", "use an existing Lark/Feishu app instead of QR app creation").option("--app-secret <secret>", "App Secret for --app-id; prefer interactive input on shared machines").option("--tenant <tenant>", "tenant for --app-id (feishu or lark; default feishu)").option("--skip-check-lark-cli", "skip lark-cli pre-flight check (auto-install + bind)").action(async (opts) => {
   await runServiceStart(opts);

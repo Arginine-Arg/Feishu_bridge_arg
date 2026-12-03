@@ -280,6 +280,7 @@ async function createHarness(options: { sessionMode?: 'turn' | 'live' } = {}): P
 }
 
 async function startTestBridge(h: {
+  tmp: TmpProfile;
   profileConfig: ReturnType<typeof createDefaultProfileConfig>;
   agent: FakeAgentAdapter;
   sessions: SessionStore;
@@ -292,6 +293,11 @@ async function startTestBridge(h: {
     sessions: h.sessions,
     workspaces: h.workspaces,
     controls: h.controls,
+    appPaths: {
+      mediaDir: join(h.tmp.profile, 'media'),
+      secretsFile: join(h.tmp.profile, 'secrets.enc'),
+      keystoreSaltFile: join(h.tmp.profile, '.keystore-salt'),
+    },
   });
   cleanups.push(() => bridge.disconnect());
 }

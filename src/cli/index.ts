@@ -26,6 +26,7 @@ import {
 } from './commands/service';
 import { runStart } from './commands/start';
 import { runAgentSendFile } from './commands/agent-sendfile';
+import { runAttachments } from './commands/attachments';
 import { runNative } from './commands/native';
 import { runSettings } from './commands/settings';
 import { runDoctor } from './commands/doctor';
@@ -242,6 +243,15 @@ program
   .option('--caption <text>', 'optional delivery note')
   .action(async (path: string, opts: { caption?: string }) => {
     await runAgentSendFile(path, opts.caption);
+  });
+
+program.command('attachments')
+  .description('Check or repair the local attachment channel without restarting the bot or sending a file')
+  .argument('[action]', 'status or repair', 'status')
+  .option('--profile <name>', 'profile to inspect (defaults to active profile)')
+  .option('--json', 'print a secret-free machine-readable result')
+  .action(async (action: string, options: { profile?: string; json?: boolean }) => {
+    await runAttachments(action, options);
   });
 
 // === service-level commands (OS-managed daemon: launchd/systemd/schtasks) ===

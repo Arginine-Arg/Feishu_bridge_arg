@@ -30,7 +30,7 @@ export interface AttachmentPolicyOptions {
   imageMaxBytes: number;
 }
 
-const DEFAULT_POLICY: AttachmentPolicyOptions = {
+export const DEFAULT_ATTACHMENT_POLICY: AttachmentPolicyOptions = {
   maxCount: 10,
   maxBytes: 100 * 1024 * 1024,
   maxFileBytes: 25 * 1024 * 1024,
@@ -57,7 +57,7 @@ export function normalizeAttachments(
   candidates: readonly AttachmentCandidate[],
   options: Partial<AttachmentPolicyOptions> = {},
 ): NormalizedAttachment[] {
-  const policy = { ...DEFAULT_POLICY, ...options };
+  const policy = { ...DEFAULT_ATTACHMENT_POLICY, ...options };
   let acceptedCount = 0;
   let acceptedBytes = 0;
 
@@ -89,8 +89,40 @@ export function normalizeAttachments(
   });
 }
 
-export function safeExtensionForMime(mime: string): string {
-  return MIME_EXT[mime.toLowerCase()] ?? 'bin';
+const DOCUMENT_EXTENSIONS = new Set(['pdf', 'csv', 'tsv', 'txt', 'md', 'json', 'jsonl', 'yaml', 'yml', 'xml', 'zip', 'gz', 'tar', 'xlsx', 'xls', 'docx', 'doc', 'pptx', 'ppt', 'parquet', 'ipynb']);
+
+export function safeExtensionForMime(mime: string, name?: string): string {
+  const normalizedMime = mime.toLowerCase();
+  const suffix = typeof name === 'string' ? name.toLowerCase().match(/\.([a-z0-9]{1,8})$/u)?.[1] : undefined;
+  if (suffix && DOCUMENT_EXTENSIONS.has(suffix) && (!MIME_EXT[normalizedMime] || normalizedMime === 'text/plain' || normalizedMime === 'application/zip')) return suffix;
+  return MIME_EXT[normalizedMime] ?? 'bin';
+}
+
+export function attachmentDisplayName(name: string): string {
+  return (name.split(/[/\\]/u).pop() ?? '').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 160);
+}
+
+export function attachmentReason(reason: string | undefined): string {
+  switch (reason) {
+    case 'file-too-large': case 'image-too-large': return '超过单个附件大小限制';
+    case 'run-too-large': return '超过本轮附件总大小限制';
+    case 'too-many-attachments': return '超过本轮附件数量限制';
+    case 'unsupported-image-mime': return '不支持该图片格式';
+    case 'forwarded-resource': return '飞书不支持下载合并转发中的子文件，请直接发送原文件';
+    case 'unsupported-kind': case 'sticker': return '不支持该附件类型';
+    default: return '下载或保存失败，请确认机器人能读取原消息，再直接发送文件';
+  }
+}
+
+export function stripAttachmentRefs(text: string, fileKeys: string[]): string {
+  if (!text || fileKeys.length === 0) return text;
+  let output = text;
+  for (const key of fileKeys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    output = output.replace(new RegExp(`!?\\[[^\\]]*\\]\\(${escaped}\\)`, 'g'), '');
+    output = output.replace(new RegExp(`<\\s*(?:file|image|img|audio|video|media|folder)\\b[^>]*\\bkey\\s*=\\s*["']${escaped}["'][^>]*>`, 'gi'), '');
+  }
+  return output.replace(/\n{3,}/g, '\n\n');
 }
 
 export function toPolicyAttachment(attachment: NormalizedAttachment): PolicyAttachment {
@@ -113,10 +145,11 @@ export function toPromptAttachment(attachment: NormalizedAttachment): BridgeProm
     hash: attachment.hash,
     size: attachment.size,
     mime: attachment.mime,
+    ...(attachment.originalName ? { originalName: attachmentDisplayName(attachment.originalName) } : {}),
     sourceMessageId: attachment.sourceMessageId,
     requiredness: attachment.requiredness,
     decision: attachment.decision,
-    ...(attachment.rejectionReason ? { rejectionReason: attachment.rejectionReason } : {}),
+    ...(attachment.rejectionReason ? { rejectionReason: attachmentReason(attachment.rejectionReason) } : {}),
   };
 }
 

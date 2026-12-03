@@ -1,5 +1,6 @@
 import type { LarkChannelOptions, NormalizedMessage } from '@larksuite/channel';
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema.js';
@@ -38,6 +39,7 @@ interface FakeLarkChannel {
     request: ReturnType<typeof vi.fn>;
     im: {
       v1: {
+        messageResource: { get: ReturnType<typeof vi.fn> };
         message: {
           list: ReturnType<typeof vi.fn>;
         };
@@ -70,6 +72,45 @@ afterEach(async () => {
 });
 
 describe('topic message quote handling', () => {
+  it.each(['direct', 'quoted', 'other-topic', 'other-chat', 'forwarded', 'no-mention', 'oversize'] as const)('routes attachment requests with their original message ID and scope: %s', async source => {
+    const harness = await createHarness();
+    if (source === 'oversize') harness.profileConfig.attachments.maxFileBytes = 4;
+    await startTestBridge(harness, join(harness.tmp.profile, 'media'));
+    const channel = harness.channel;
+    const getResource = channel.rawClient.im.v1.messageResource.get;
+    const raw = { file_key: 'file-original', file_name: '报告.csv' };
+    const quoted = source === 'quoted' || source === 'other-topic' || source === 'other-chat';
+    const messageId = quoted ? 'om_at_bot' : 'om_file';
+    const inbound = message({ messageId, rootId: 'om_root', parentId: quoted ? 'om_file' : 'om_root', threadId: 'omt_topic', content: '请核对这份报告' });
+    if (quoted) channel.fetchRawMessage.mockResolvedValue([{ message_id: 'om_file', msg_type: 'file', chat_id: source === 'other-chat' ? 'oc_other' : inbound.chatId,
+      thread_id: source === 'other-topic' ? 'omt_other' : inbound.threadId, body: { content: JSON.stringify(raw) } }]);
+    else {
+      inbound.rawContentType = source === 'forwarded' ? 'merge_forward' : 'file';
+      inbound.content += '\n<file key="file-original" name="报告.csv"/>';
+      inbound.resources = [{ type: 'file', fileName: '报告.csv', fileKey: 'file-original' }];
+    }
+    if (source === 'no-mention') inbound.mentionedBot = false;
+    await channel.handlers.message?.(inbound);
+    if (source === 'no-mention') { expect(getResource).not.toHaveBeenCalled(); expect(harness.agent.runOptions).toEqual([]); return; }
+    if (source === 'forwarded') {
+      await waitFor(() => channel.sent.some(entry => JSON.stringify(entry.content).includes('请直接发送原文件')));
+      expect(getResource).not.toHaveBeenCalled(); expect(harness.agent.runOptions).toEqual([]); return;
+    }
+    if (source === 'oversize') {
+      await waitFor(() => channel.sent.some(entry => JSON.stringify(entry.content).includes('超过单个附件大小限制')));
+      expect(getResource).toHaveBeenCalledOnce(); expect(harness.agent.runOptions).toEqual([]); return;
+    }
+    await waitFor(() => harness.agent.runOptions.length === 1);
+    const prompt = harness.agent.runOptions[0]!.prompt;
+    if (source === 'other-topic' || source === 'other-chat') { expect(getResource).not.toHaveBeenCalled(); expect(prompt).not.toContain('.arg-bridge-inbox'); expect(prompt).not.toContain('file-original'); return; }
+    expect(getResource.mock.calls).toEqual([[{ path: { message_id: 'om_file', file_key: 'file-original' }, params: { type: 'file' } }]]);
+    expect(prompt).toContain('请核对这份报告'); expect(prompt).toContain('报告.csv'); expect(prompt).not.toContain('file-original');
+    const file = prompt.match(/file "报告\.csv": (.*?) \(application\/octet-stream\)/u)?.[1];
+    expect(file?.startsWith(join(await realpath(harness.tmp.workspace), '.arg-bridge-inbox', 'msg-'))).toBe(true);
+    expect(await readFile(file!, 'utf8')).toBe('name,value\nexample,42');
+    expect(harness.agent.runOptions[0]?.scopeId).toBe(`${inbound.chatId}:${inbound.threadId}`);
+  });
+
   it('passes safe configured and stored workspace roots to local file uploads', async () => {
     const h = await createHarness();
     const configured = join(h.tmp.root, 'configured-exports');
@@ -459,15 +500,11 @@ async function startTestBridge(h: {
     sessions: h.sessions,
     workspaces: h.workspaces,
     controls: h.controls,
-    ...(mediaDir
-      ? {
-          appPaths: {
-            mediaDir,
-            secretsFile: join(h.tmp.profile, 'secrets.json'),
-            keystoreSaltFile: join(h.tmp.profile, 'keystore-salt'),
-          },
-        }
-      : {}),
+    appPaths: {
+      mediaDir: mediaDir ?? join(h.tmp.profile, 'media'),
+      secretsFile: join(h.tmp.profile, 'secrets.json'),
+      keystoreSaltFile: join(h.tmp.profile, 'keystore-salt'),
+    },
   });
   cleanups.push(() => bridge.disconnect());
 }
@@ -496,6 +533,7 @@ function createFakeLarkChannel(options: {
       request: vi.fn(async () => ({ data: { items: [] } })),
       im: {
         v1: {
+          messageResource: { get: vi.fn(async () => ({ headers: { 'content-type': 'application/octet-stream' }, getReadableStream: () => Readable.from([Buffer.from('name,value\nexample,42')]) })) },
           message: {
             list: vi.fn(async () => ({ data: { items: threadMessages, has_more: false } })),
           },

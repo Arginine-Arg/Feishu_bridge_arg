@@ -515,6 +515,10 @@ This is a profile-field snippet. Do not replace the whole `config.json` with it;
 
 The bridge checks that a selected directory exists, is a directory, and is not an overly broad location such as `/`, the home root, a system directory, or a temp root. The working directory is only the current directory for an agent run. It is not a filesystem sandbox; actual file access still depends on the local agent process and its permission mode.
 
+### Files from Feishu or Lark
+
+Send a file as an attachment in the bot's direct chat. In groups that require mentions, send the file, then reply to that **file message** with `@bot` and what you want done; keep both messages in the same topic. Bridge saves ordinary files (PDF, Office files, Markdown, CSV, JSON, ZIP, and other formats within the configured limits) to `.arg-bridge-inbox/` in that conversation's workspace and tells the agent which path to read. Images still use the existing image input. Bridge does not run, unpack, or convert incoming files. Feishu does not let bots download files inside a merged forward; send the original file directly instead. If a file cannot be accepted, Bridge tells you why.
+
 ### Local file uploads
 
 `/sendfile` automatically allows the current/default/named workspaces and the profile media cache. Additional narrow directories can be added to the matching profile; explicit entries are merged with those automatic roots:
@@ -529,7 +533,9 @@ The bridge checks that a selected directory exists, is a directory, and is not a
 
 Every directory is resolved through the same broad-root policy as a workspace. Files remain subject to regular-file, symlink, realpath containment, and `attachments.maxFileBytes` checks in both the bridge and channel SDK. Do not add `/`, the home root, or an entire shared volume.
 
-When an agent produces a file during a task, it uses the bridge capability rather than a direct Lark upload: `arg-bridge sendfile <cwd-relative-path> [--caption "..."]`. The bridge binds that request to the current scope, reply target, allowed workspace roots, and file-size policy. Every chat scope now keeps a stable profile-local opaque capability across turns, bridge restarts, structured main sessions, reusable `/btw` workers, model-visible subagents, and bridge-managed tmux panes. Active main and side workspaces are merged into the broker grant. If a long-lived process still holds a stale token, the CLI retries once with the newest matching 0600 profile grant for its current cwd; this is renewal through the existing broker, not a direct upload or sandbox bypass.
+When an agent produces a file during a task, it uses `arg-bridge sendfile <cwd-relative-path> [--caption "..."]`. The bridge keeps the original conversation, reply target, allowed workspace roots, and size limit. The same bot account keeps its scoped grants across connection changes and process restarts. A change of bot account revokes the old grants; the CLI cannot renew them across accounts. If a connection drops after the file request may have been accepted, check the original chat before resending. A failed caption does not mean the file failed.
+
+`arg-bridge status --profile codex` and `arg-bridge doctor --profile codex --json` report the local attachment connection separately from text messaging. `arg-bridge attachments repair --profile codex` can restore a missing attachment entry while the upgraded bot and terminal tasks keep running. It neither uploads a test file nor calls a model. An already-running older daemon must load the upgraded code once; until then, the administrator's Feishu `/sendfile <absolute-path>` uses a separate upload path.
 
 ### Bundled Codex skill
 

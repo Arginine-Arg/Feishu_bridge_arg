@@ -17,7 +17,7 @@ Use the bridge-owned command only after the file has been written and verified. 
 arg-bridge sendfile relative/path/to/artifact.ext --caption "Short description"
 ```
 
-4. Report only the meaningful outcome. If the command fails, fix the path or file before retrying; never bypass the bridge capability.
+4. Report only the confirmed outcome. If the local attachment channel is unreachable, use `arg-bridge attachments status` or tell the user; do not upload through another route. If the outcome is unknown, check the original conversation before retrying. A caption warning means the attachment itself was sent.
 
 ## Constraints
 

@@ -11,6 +11,15 @@ afterEach(async () => {
 });
 
 describe('InboundMessageLedger', () => {
+  it('rejects legacy bare receipt IDs after an upgrade before accepting new account-specific IDs', async () => {
+    const ledger = new InboundMessageLedger();
+    await ledger.claim('om_legacy');
+    expect(await ledger.claim('message:current-account-legacy', { legacyMessageId: 'om_legacy' })).toBe(false);
+    expect(await ledger.claim('message:current-account-new', { legacyMessageId: 'om_new' })).toBe(true);
+    expect(await ledger.claim('message:current-account-new', { legacyMessageId: 'om_new' })).toBe(false);
+    expect(await ledger.claim('message:another-account-new', { legacyMessageId: 'om_new' })).toBe(true);
+  });
+
   it('claims an inbound message exactly once across a process restart', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'arg-bridge-inbound-ledger-'));
     const path = join(dir, 'inbound-message-ledger.json');

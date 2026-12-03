@@ -1,12 +1,14 @@
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { LarkChannel, ResourceDescriptor } from '@larksuite/channel';
 import { paths } from '../config/paths';
 import { log } from '../core/logger';
 import {
-  normalizeAttachments,
+  DEFAULT_ATTACHMENT_POLICY, normalizeAttachments,
   safeExtensionForMime,
   type AttachmentCandidate,
   type AttachmentKind,
@@ -23,6 +25,7 @@ export interface MediaResolveOptions extends Partial<AttachmentPolicyOptions> {
 export interface ResourceRequest {
   messageId: string;
   resource: ResourceDescriptor;
+  forwarded?: boolean;
 }
 
 export class MediaCache {
@@ -39,19 +42,42 @@ export class MediaCache {
     options: MediaResolveOptions = {},
   ): Promise<LocalAttachment[]> {
     if (items.length === 0) return [];
-    await mkdir(this.rootDir, { recursive: true });
-
-    const candidates: AttachmentCandidate[] = [];
+    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+    const info = await lstat(this.rootDir);
+    if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) throw new Error('Bridge 附件缓存目录不可用');
+    if (process.getuid && (info.mode & 0o077) !== 0) await chmod(this.rootDir, 0o700);
+    const policy = { ...DEFAULT_ATTACHMENT_POLICY, ...options };
+    const normalized: NormalizedAttachment[] = [];
+    let requestedCount = 0;
+    let acceptedBytes = 0;
+    const seen = new Set<string>();
     for (const item of items) {
+      const identity = JSON.stringify([item.messageId, item.resource.type, item.resource.fileKey]);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      const { resource } = item;
+      const failure = (reason: string): NormalizedAttachment => ({
+        kind: resource.type, absPath: '', path: '', hash: '', size: 0, mime: defaultMime(resource.type), source: 'lark',
+        sourceMessageId: item.messageId, sourceFileKey: resource.fileKey, originalName: resource.fileName,
+        requiredness: 'optional', decision: 'rejected', rejectionReason: reason,
+      });
+      if (item.forwarded) { normalized.push(failure('forwarded-resource')); continue; }
+      if (resource.type !== 'file' && resource.type !== 'image') { normalized.push({ ...failure('unsupported-kind'), decision: 'skipped' }); continue; }
+      if (requestedCount >= policy.maxCount) { normalized.push(failure('too-many-attachments')); continue; }
+      requestedCount++;
+      const maxBytes = Math.min(policy.maxFileBytes, policy.maxBytes - acceptedBytes, resource.type === 'image' ? policy.imageMaxBytes : Infinity);
+      const limitReason = maxBytes === policy.maxFileBytes ? 'file-too-large' : resource.type === 'image' && maxBytes === policy.imageMaxBytes ? 'image-too-large' : 'run-too-large';
+      if (maxBytes <= 0) { normalized.push(failure(limitReason)); continue; }
       try {
-        const file = await this.resolveOne(item);
-        if (file) candidates.push(file);
+        const file = await this.resolveOne(item, maxBytes);
+        normalized.push(file);
+        if (file.decision === 'accepted') acceptedBytes += file.size;
       } catch (err) {
-        log.fail('media', err, { fileKey: item.resource.fileKey });
+        const reason = err instanceof AttachmentTooLarge ? limitReason : 'download-failed';
+        log.warn('media', 'download-rejected', { messageId: item.messageId, reason });
+        normalized.push(failure(reason));
       }
     }
-    const normalized = normalizeAttachments(candidates, options);
-    await removeRejectedResolvedFiles(normalized);
     if (typeof options.cacheMaxBytes === 'number') {
       await enforceCacheMaxBytes(
         this.rootDir,
@@ -66,61 +92,29 @@ export class MediaCache {
     return normalized;
   }
 
-  private async resolveOne(item: ResourceRequest): Promise<AttachmentCandidate | null> {
+  private async resolveOne(item: ResourceRequest, maxBytes: number): Promise<NormalizedAttachment> {
     const { messageId, resource: r } = item;
-    if (r.type === 'sticker') {
-      log.info('media', 'skip', { reason: 'sticker', fileKey: r.fileKey });
-      return null;
-    }
     const kind: AttachmentKind = r.type;
-    const tmpPath = join(
-      this.rootDir,
-      `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    );
-
-    // downloadResourceToFile hits im.v1.messageResource.get under the hood —
-    // the endpoint required for resources that arrived in user messages. It
-    // maps image resources to 'image' and everything else (file/audio/video)
-    // to 'file'. We stream straight to disk (not via a full Buffer) because the
-    // size limit is only enforced after download: a large attachment would
-    // otherwise sit entirely in the JS heap before being rejected. It returns
-    // the server content-type so we can pick an accurate extension, falling
-    // back to defaultMime(kind) when absent.
-    const { contentType } = await this.channel.downloadResourceToFile(
-      messageId,
-      r.fileKey,
-      r.type === 'image' ? 'image' : 'file',
-      tmpPath,
-    );
-
-    const tmpStat = await stat(tmpPath);
-    const hash = await hashFile(tmpPath);
-    const mime = contentType ?? defaultMime(kind);
-    const ext = safeExtensionForMime(mime);
-    const absPath = join(this.rootDir, `${hash}.${ext}`);
+    const tmpPath = join(this.rootDir, `.tmp-${randomUUID()}`);
     try {
-      await stat(absPath);
-      await rm(tmpPath, { force: true });
-      log.info('media', 'cache-hit', { path: absPath });
-    } catch {
-      await rename(tmpPath, absPath);
-    }
-    const candidate: AttachmentCandidate = {
-      absPath,
-      kind,
-      size: tmpStat.size,
-      mime,
-      hash,
-      source: 'lark',
-      sourceMessageId: messageId,
-      sourceFileKey: r.fileKey,
-      ...(r.fileName ? { originalName: r.fileName } : {}),
-    };
-    log.info('media', 'downloaded', {
-      path: candidate.absPath,
-      size: candidate.size,
-    });
-    return candidate;
+      const response = await this.channel.rawClient.im.v1.messageResource.get({ path: { message_id: messageId, file_key: r.fileKey }, params: { type: kind === 'image' ? 'image' : 'file' } });
+      const digest = createHash('sha256');
+      let size = 0;
+      const meter = new Transform({ transform(chunk: Buffer, _encoding, done) {
+        size += chunk.length;
+        if (size > maxBytes) { done(new AttachmentTooLarge()); return; }
+        digest.update(chunk); done(null, chunk);
+      } });
+      await pipeline(response.getReadableStream(), meter, createWriteStream(tmpPath, { flags: 'wx', mode: 0o600 }), { signal: AbortSignal.timeout(60_000) });
+      const hash = digest.digest('hex');
+      const rawMime = response.headers?.['content-type'] ?? response.headers?.['Content-Type'];
+      const mime = (typeof rawMime === 'string' && rawMime.split(';', 1)[0]?.trim().toLowerCase()) || defaultMime(kind);
+      const absPath = join(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === 'file' ? r.fileName : undefined)}`);
+      const candidate: AttachmentCandidate = { absPath, kind, size, mime, hash, source: 'lark', sourceMessageId: messageId, sourceFileKey: r.fileKey, originalName: r.fileName };
+      const [result] = normalizeAttachments([candidate], { maxBytes, maxFileBytes: maxBytes, imageMaxBytes: maxBytes });
+      if (result!.decision === 'accepted') await rename(tmpPath, absPath);
+      return result!;
+    } finally { await rm(tmpPath, { force: true }); }
   }
 }
 
@@ -178,13 +172,7 @@ async function listFiles(root: string): Promise<string[]> {
   return out;
 }
 
-async function hashFile(path: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) {
-    hash.update(chunk);
-  }
-  return hash.digest('hex');
-}
+class AttachmentTooLarge extends Error {}
 
 async function enforceCacheMaxBytes(
   root: string,
@@ -192,12 +180,10 @@ async function enforceCacheMaxBytes(
   protectedPaths: ReadonlySet<string>,
 ): Promise<void> {
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) return;
-  const files = await Promise.all(
-    (await listFiles(root)).map(async (path) => {
-      const fileStat = await stat(path);
-      return { path, size: fileStat.size, mtimeMs: fileStat.mtimeMs };
-    }),
-  );
+  const files = (await Promise.all((await listFiles(root)).filter(path => !basename(path).startsWith('.tmp-')).map(async path => {
+    const file = await stat(path).catch(() => undefined);
+    return file ? [{ path, size: file.size, mtimeMs: file.mtimeMs }] : [];
+  }))).flat();
   let total = files.reduce((sum, file) => sum + file.size, 0);
   for (const file of files
     .filter((item) => !protectedPaths.has(item.path))
@@ -206,12 +192,4 @@ async function enforceCacheMaxBytes(
     await rm(file.path, { force: true });
     total -= file.size;
   }
-}
-
-async function removeRejectedResolvedFiles(attachments: readonly NormalizedAttachment[]): Promise<void> {
-  await Promise.all(
-    attachments
-      .filter((attachment) => attachment.decision !== 'accepted')
-      .map((attachment) => rm(attachment.absPath, { force: true })),
-  );
 }
