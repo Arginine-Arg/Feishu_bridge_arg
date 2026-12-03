@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.2
+
+- Treat a Codex thread whose last turn ended in a system error as an idle boundary once no turn is in progress. Provider handoff, model-catalog refresh, host reclaim and Bot subscriber release no longer refuse such a thread forever.
+- Keep the conservative answer when an older App Server cannot list turns, and keep `notLoaded` non-idle for host reclaim.
+
 ## 1.25.1
 
 - Use a stable, owner-private short socket address when a Linux or macOS profile path would exceed the operating system's limit. `attachments status` and `attachments repair` resolve the same address; the agent's grants remain in the profile.

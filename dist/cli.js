@@ -1967,6 +1967,39 @@ var init_rpc = __esm({
   }
 });
 
+// src/agent/structured/thread-idle.ts
+var thread_idle_exports = {};
+__export(thread_idle_exports, {
+  threadIsIdle: () => threadIsIdle
+});
+async function threadIsIdle(request, threadId, timeoutMs = 1e4) {
+  const result = await request("thread/read", { threadId, includeTurns: false }, timeoutMs);
+  const thread = result.thread ?? result;
+  const status = typeof thread?.status?.type === "string" ? thread.status.type : void 0;
+  const id = typeof thread?.id === "string" ? thread.id : void 0;
+  if (status === "active") return { idle: false, status, id, thread };
+  if (status === "idle" || status === "notLoaded") return { idle: true, status, id, thread };
+  if (status !== "systemError") return { idle: false, status, id, thread };
+  let latest;
+  try {
+    const turns = await request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "notLoaded"
+    }, timeoutMs);
+    latest = Array.isArray(turns.data) ? turns.data[0] : void 0;
+  } catch {
+    return { idle: false, status, id, thread };
+  }
+  return { idle: latest?.status !== "inProgress", status, id, thread };
+}
+var init_thread_idle = __esm({
+  "src/agent/structured/thread-idle.ts"() {
+    "use strict";
+  }
+});
+
 // src/agent/structured/host-registry.ts
 import { createHash as createHash2 } from "crypto";
 import { readFileSync as readFileSync2, readdirSync, readlinkSync, realpathSync, statSync } from "fs";
@@ -2255,13 +2288,19 @@ async function hostIsIdle(host, allowEmpty = false) {
     rpc = await RpcClient3.connect(`ws+unix://${endpoint}:/`);
     const deadline = Date.now() + 5e3;
     await rpc.initialize(deadline - Date.now());
+    const client = rpc;
     const loaded = await rpc.request("thread/loaded/list", { limit: 50 }, deadline - Date.now());
     if (!Array.isArray(loaded.data) || !allowEmpty && !loaded.data.length || loaded.nextCursor || loaded.data.some((id) => typeof id !== "string" || !id)) return false;
     for (const threadId of new Set(loaded.data)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
-      const result = await rpc.request("thread/read", { threadId, includeTurns: false }, remaining);
-      if (result.thread?.id !== threadId || result.thread?.status?.type !== "idle") return false;
+      const { threadIsIdle: threadIsIdle2 } = await Promise.resolve().then(() => (init_thread_idle(), thread_idle_exports));
+      const state = await threadIsIdle2(
+        (method, params, timeout) => client.request(method, params, timeout),
+        threadId,
+        Math.max(1, remaining)
+      );
+      if (state.id !== threadId || !state.idle || state.status === "notLoaded") return false;
     }
     return true;
   } catch {
@@ -2292,7 +2331,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.25.1",
+  version: "1.25.2",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -7020,6 +7059,7 @@ function isSafeSocketParent(info) {
 }
 
 // src/agent/structured/magpie-catalog-refresh.ts
+init_thread_idle();
 function sameCatalog(left, right) {
   return left.size === right.size && [...left].every(([id, name]) => right.has(id) && (!name || right.get(id) === name));
 }
@@ -7062,10 +7102,10 @@ async function refreshMagpieCatalog(rpc, catalog, binding) {
   const loaded = await request("thread/loaded/list", { limit: 100 });
   if (!Array.isArray(loaded.data) || loaded.nextCursor || loaded.data.some((id) => typeof id !== "string" || !id) || binding && !loaded.data.includes(binding.threadId)) return "unconfirmed";
   for (const threadId of new Set(loaded.data)) {
-    const { thread } = await request("thread/read", { threadId, includeTurns: false });
-    if (thread?.id !== threadId) return "unconfirmed";
-    if (thread.status?.type !== "idle") return "busy";
-    if (threadId === binding?.threadId && (!thread.cwd || await realpath7(thread.cwd) !== await realpath7(binding.cwd))) return "unconfirmed";
+    const state = await threadIsIdle(request, threadId, Math.max(1, deadline - Date.now()));
+    if (state.id !== threadId) return "unconfirmed";
+    if (!state.idle) return "busy";
+    if (threadId === binding?.threadId && (!state.thread?.cwd || await realpath7(state.thread.cwd) !== await realpath7(binding.cwd))) return "unconfirmed";
   }
   const providers = await request("modelProvider/list", {});
   if (providers.defaultProviderId !== "magpie" || !Array.isArray(providers.data) || !providers.data.some((provider) => provider?.id === "magpie" && provider.settings?.type === "customGateway")) return "unconfirmed";
@@ -19337,6 +19377,7 @@ var RecoveryLedger = class {
 
 // src/agent/structured/codex.ts
 init_thread_handoff();
+init_thread_idle();
 var toolItems = /* @__PURE__ */ new Set(["commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall", "webSearch", "imageGeneration", "dynamicToolCall"]);
 var FINAL_PROVIDER_ERROR_CHECK_MS = 1e3;
 var CodexStructuredSession = class _CodexStructuredSession {
@@ -19442,15 +19483,15 @@ var CodexStructuredSession = class _CodexStructuredSession {
         if (options.keepNativeAttached) throw new Error("native \u63A7\u5236\u8FDE\u63A5\u4ECD\u5728\u4F7F\u7528\u8BE5 thread");
         options.canRelease?.();
         if (this.emit || this.turnId || this.goalActive || this.pending.size || this.activeTools.size || this.recoveryStarting || this.recoveryChecking || this.manualRecovery) throw new Error("Bot/relay \u4ECD\u6709\u4EFB\u52A1\u3001\u76EE\u6807\u6216\u4EA4\u4E92");
-        const result = await this.rpc.request("thread/read", { threadId: this.id, includeTurns: false }, 1e4);
-        if (result.thread?.status?.type !== "idle") throw new Error(`\u7EBF\u7A0B\u72B6\u6001\u672A\u786E\u8BA4\u7A7A\u95F2\uFF1A${result.thread?.status?.type ?? "unknown"}`);
+        const state = await threadIsIdle((method, params, timeout) => this.rpc.request(method, params, timeout), this.id, 1e4);
+        if (!state.idle) throw new Error(`\u7EBF\u7A0B\u72B6\u6001\u672A\u786E\u8BA4\u7A7A\u95F2\uFF1A${state.status ?? "unknown"}`);
       },
       release: async () => {
         this.handoffBlocked = true;
         this.cancelAutoRecovery();
         await this.recoveryWork;
-        const result = await this.rpc.request("thread/read", { threadId: this.id, includeTurns: false }, 1e4);
-        if (result.thread?.status?.type !== "idle") {
+        const state = await threadIsIdle((method, params, timeout) => this.rpc.request(method, params, timeout), this.id, 1e4);
+        if (!state.idle) {
           this.handoffBlocked = false;
           throw new Error("\u4EA4\u63A5\u671F\u95F4\u7EBF\u7A0B\u5DF2\u5F00\u59CB\u5DE5\u4F5C");
         }
@@ -21977,6 +22018,7 @@ init_atomic_write();
 init_logger();
 init_host_registry();
 init_rpc();
+init_thread_idle();
 
 // src/agent/structured/recovery-controls.ts
 init_profile_store();
@@ -22671,9 +22713,9 @@ async function verifyNativeProviderSelection(rpc, threadId, resumed, expected) {
     } catch (error) {
       updateError = error;
     }
-    const snapshot = await rpc.request("thread/read", { threadId, includeTurns: false }, 1e4);
-    if (snapshot.thread?.status?.type !== "idle") throw new Error(`thread ${threadId} \u5728\u6A21\u578B\u5207\u6362\u671F\u95F4\u5F00\u59CB\u5DE5\u4F5C\uFF1B\u8BF7\u68C0\u67E5\u5F53\u524D\u7EBF\u7A0B\u72B6\u6001`);
-    model = snapshot.thread?.model;
+    const after = await threadIsIdle((method, params, timeout) => rpc.request(method, params, timeout), threadId, 1e4);
+    if (!after.idle) throw new Error(`thread ${threadId} \u5728\u6A21\u578B\u5207\u6362\u671F\u95F4\u5F00\u59CB\u5DE5\u4F5C\uFF1B\u8BF7\u68C0\u67E5\u5F53\u524D\u7EBF\u7A0B\u72B6\u6001`);
+    model = after.thread?.model;
     if (model !== expected.model && updateError) throw updateError;
   }
   if (provider !== expected.modelProvider || model !== expected.model) {
@@ -23046,20 +23088,18 @@ async function reconnectCodexRpc(endpoint, codexHome) {
   }
 }
 async function assertIdleThread(rpc, threadId, operation) {
-  const result = await rpc.request("thread/read", {
+  const state = await threadIsIdle(
+    (method, params, timeout) => rpc.request(method, params, timeout),
     threadId,
-    includeTurns: false
-  }, 18e4);
-  const thread = result.thread ?? result;
-  const turns = Array.isArray(thread?.turns) ? thread.turns : [];
-  const active2 = thread?.status?.type === "active" || turns.some((turn) => turn.status === "inProgress");
-  if (active2) {
+    18e4
+  );
+  if (state.status === "active") {
     throw new Error(
       `thread ${threadId} \u4ECD\u6709\u6D3B\u52A8 turn\uFF1B\u4E0D\u80FD\u5728\u8FD0\u884C\u4E2D\u6267\u884C ${operation}\uFF0C\u8BF7\u7B49\u5F53\u524D turn \u5B8C\u6210`
     );
   }
-  if (!["idle", "notLoaded"].includes(thread?.status?.type)) {
-    throw new Error(`thread ${threadId} \u672A\u786E\u8BA4\u7A7A\u95F2\uFF08status=${thread?.status?.type ?? "unknown"}\uFF09\uFF1B\u672A\u6267\u884C ${operation}`);
+  if (!state.idle) {
+    throw new Error(`thread ${threadId} \u672A\u786E\u8BA4\u7A7A\u95F2\uFF08status=${state.status ?? "unknown"}\uFF09\uFF1B\u672A\u6267\u884C ${operation}`);
   }
 }
 async function buildProviderCompatibilityConfig(codexHome, threadId, markerProvider, selection) {

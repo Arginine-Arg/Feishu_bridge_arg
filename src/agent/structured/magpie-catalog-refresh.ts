@@ -4,6 +4,7 @@ import { readCodexConfigSummary } from '../codex/credentials';
 import { processAlive, readHostRegistry } from './host-registry';
 import { RpcClient } from './rpc';
 import { resolveAppServerSocketPath } from './socket-security';
+import { threadIsIdle } from './thread-idle';
 
 type Catalog = Map<string, string | undefined>;
 type Binding = { endpoint: string; threadId: string; cwd: string };
@@ -57,10 +58,10 @@ export async function refreshMagpieCatalog(
   if (!Array.isArray(loaded.data) || loaded.nextCursor || loaded.data.some(id => typeof id !== 'string' || !id) ||
       (binding && !loaded.data.includes(binding.threadId))) return 'unconfirmed';
   for (const threadId of new Set<string>(loaded.data)) {
-    const { thread } = await request('thread/read', { threadId, includeTurns: false });
-    if (thread?.id !== threadId) return 'unconfirmed';
-    if (thread.status?.type !== 'idle') return 'busy';
-    if (threadId === binding?.threadId && (!thread.cwd || await realpath(thread.cwd) !== await realpath(binding.cwd))) return 'unconfirmed';
+    const state = await threadIsIdle(request, threadId, Math.max(1, deadline - Date.now()));
+    if (state.id !== threadId) return 'unconfirmed';
+    if (!state.idle) return 'busy';
+    if (threadId === binding?.threadId && (!state.thread?.cwd || await realpath(state.thread.cwd) !== await realpath(binding.cwd))) return 'unconfirmed';
   }
   const providers = await request('modelProvider/list', {});
   if (providers.defaultProviderId !== 'magpie' || !Array.isArray(providers.data) ||

@@ -4,10 +4,11 @@ import type { RpcClient } from '../../../src/agent/structured/rpc';
 
 const catalog = new Map([['group/new', 'New'], ['provider/model', 'Model']]);
 
-function fixture(options: { active?: boolean; unsupported?: boolean; stale?: boolean; provider?: string } = {}) {
+function fixture(options: { active?: boolean; systemError?: boolean; unsupported?: boolean; stale?: boolean; provider?: string } = {}) {
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === 'thread/loaded/list') return { data: ['first', 'second'] };
-    if (method === 'thread/read') return { thread: { id: params.threadId, cwd: process.cwd(), status: { type: options.active && params.threadId === 'second' ? 'active' : 'idle' } } };
+    if (method === 'thread/read') return { thread: { id: params.threadId, cwd: process.cwd(), status: { type: options.active && params.threadId === 'second' ? 'active' : options.systemError ? 'systemError' : 'idle' } } };
+    if (method === 'thread/turns/list') return { data: [{ id: 'turn', status: 'failed' }] };
     if (method === 'modelProvider/list') return { defaultProviderId: options.provider ?? 'magpie', data: [{ id: 'magpie', settings: { type: 'customGateway' } }] };
     if (method === 'modelProvider/config/write') {
       if (options.unsupported) throw new Error('method not found');
@@ -35,6 +36,11 @@ describe('in-place Magpie catalog refresh', () => {
     const { rpc, request } = fixture({ active: true });
     expect(await refreshMagpieCatalog(rpc, catalog, { threadId: 'first', cwd: process.cwd() })).toBe('busy');
     expect(request.mock.calls.every(([method]) => ['thread/read', 'thread/loaded/list'].includes(method))).toBe(true);
+  });
+
+  it('refreshes a server whose last turn ended in a system error', async () => {
+    const { rpc } = fixture({ systemError: true });
+    expect(await refreshMagpieCatalog(rpc, catalog, undefined)).toBe('refreshed');
   });
 
   it('does not touch an endpoint found in a stale binding or a different provider', async () => {

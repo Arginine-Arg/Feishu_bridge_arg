@@ -459,14 +459,22 @@ export async function hostIsIdle(host: Pick<CodexHostRegistration, 'directory'>,
     rpc = await RpcClient.connect(`ws+unix://${endpoint}:/`);
     const deadline = Date.now() + 5_000;
     await rpc.initialize(deadline - Date.now());
+    const client = rpc;
     const loaded = await rpc.request('thread/loaded/list', { limit: 50 }, deadline - Date.now());
     if (!Array.isArray(loaded.data) || (!allowEmpty && !loaded.data.length) || loaded.nextCursor ||
         loaded.data.some((id: unknown) => typeof id !== 'string' || !id)) return false;
     for (const threadId of new Set<string>(loaded.data)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
-      const result = await rpc.request('thread/read', { threadId, includeTurns: false }, remaining);
-      if (result.thread?.id !== threadId || result.thread?.status?.type !== 'idle') return false;
+      const { threadIsIdle } = await import('./thread-idle');
+      const state = await threadIsIdle(
+        (method, params, timeout) => client.request(method, params, timeout),
+        threadId,
+        Math.max(1, remaining),
+      );
+      // A thread reported by loaded/list should be loaded; keep the previous
+      // conservative answer if the server says otherwise.
+      if (state.id !== threadId || !state.idle || state.status === 'notLoaded') return false;
     }
     return true;
   } catch {

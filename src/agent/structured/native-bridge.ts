@@ -46,6 +46,7 @@ import {
 } from './host-registry';
 import { RpcClient, type Wire } from './rpc';
 import { refreshNativeMagpieCatalog } from './magpie-catalog-refresh';
+import { threadIsIdle } from './thread-idle';
 import { codexRecoveryOptions } from './recovery-controls';
 import { resolveAppServerSocketPath } from './socket-security';
 import { discoverCodexThreadWriterOwners } from './thread-owner';
@@ -699,9 +700,9 @@ export async function verifyNativeProviderSelection(
     let updateError: unknown;
     try { await rpc.request('thread/settings/update', { threadId, model: expected.model }, 10_000); }
     catch (error) { updateError = error; }
-    const snapshot = await rpc.request('thread/read', { threadId, includeTurns: false }, 10_000);
-    if (snapshot.thread?.status?.type !== 'idle') throw new Error(`thread ${threadId} 在模型切换期间开始工作；请检查当前线程状态`);
-    model = snapshot.thread?.model;
+    const after = await threadIsIdle((method, params, timeout) => rpc.request(method, params, timeout), threadId, 10_000);
+    if (!after.idle) throw new Error(`thread ${threadId} 在模型切换期间开始工作；请检查当前线程状态`);
+    model = after.thread?.model;
     if (model !== expected.model && updateError) throw updateError;
   }
   if (provider !== expected.modelProvider || model !== expected.model) {
@@ -1256,21 +1257,18 @@ async function assertIdleThread(
   threadId: string,
   operation: string,
 ): Promise<void> {
-  const result = await rpc.request('thread/read', {
+  const state = await threadIsIdle(
+    (method, params, timeout) => rpc.request(method, params, timeout),
     threadId,
-    includeTurns: false,
-  }, 180_000);
-  const thread = result.thread ?? result;
-  const turns: Wire[] = Array.isArray(thread?.turns) ? thread.turns : [];
-  const active = thread?.status?.type === 'active' ||
-    turns.some(turn => turn.status === 'inProgress');
-  if (active) {
+    180_000,
+  );
+  if (state.status === 'active') {
     throw new Error(
       `thread ${threadId} 仍有活动 turn；不能在运行中执行 ${operation}，请等当前 turn 完成`,
     );
   }
-  if (!['idle', 'notLoaded'].includes(thread?.status?.type)) {
-    throw new Error(`thread ${threadId} 未确认空闲（status=${thread?.status?.type ?? 'unknown'}）；未执行 ${operation}`);
+  if (!state.idle) {
+    throw new Error(`thread ${threadId} 未确认空闲（status=${state.status ?? 'unknown'}）；未执行 ${operation}`);
   }
 }
 

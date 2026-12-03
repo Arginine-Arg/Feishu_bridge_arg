@@ -19,6 +19,7 @@ import { isTransientProviderError, providerRecoveryDelayMs, type ProviderRecover
 import { log, redactDiagnosticText } from '../../core/logger';
 import { RecoveryLedger, type RecoveryPhase } from './recovery-ledger';
 import { registerThreadHandoffClient } from './thread-handoff';
+import { threadIsIdle } from './thread-idle';
 import { isManualRecoveryCommand } from '../native-commands';
 import { BRIDGE_CODEX_INPUT_PREFIX, isTerminalInput } from './input-origin';
 
@@ -136,8 +137,8 @@ export class CodexStructuredSession implements StructuredSession {
         if (options.keepNativeAttached) throw new Error('native 控制连接仍在使用该 thread');
         options.canRelease?.();
         if (this.emit || this.turnId || this.goalActive || this.pending.size || this.activeTools.size || this.recoveryStarting || this.recoveryChecking || this.manualRecovery) throw new Error('Bot/relay 仍有任务、目标或交互');
-        const result = await this.rpc.request('thread/read', { threadId: this.id, includeTurns: false }, 10_000);
-        if (result.thread?.status?.type !== 'idle') throw new Error(`线程状态未确认空闲：${result.thread?.status?.type ?? 'unknown'}`);
+        const state = await threadIsIdle((method, params, timeout) => this.rpc.request(method, params, timeout), this.id, 10_000);
+        if (!state.idle) throw new Error(`线程状态未确认空闲：${state.status ?? 'unknown'}`);
       },
       release: async () => {
         this.handoffBlocked = true;
@@ -145,8 +146,8 @@ export class CodexStructuredSession implements StructuredSession {
         await this.recoveryWork;
         // Check again after blocking local inputs/recovery. A new diagnostic
         // connection cannot perform this unsubscribe on our behalf.
-        const result = await this.rpc.request('thread/read', { threadId: this.id, includeTurns: false }, 10_000);
-        if (result.thread?.status?.type !== 'idle') { this.handoffBlocked = false; throw new Error('交接期间线程已开始工作'); }
+        const state = await threadIsIdle((method, params, timeout) => this.rpc.request(method, params, timeout), this.id, 10_000);
+        if (!state.idle) { this.handoffBlocked = false; throw new Error('交接期间线程已开始工作'); }
         await this.rpc.request('thread/unsubscribe', { threadId: this.id }, 10_000);
         await this.close();
         this.rpc.close();
