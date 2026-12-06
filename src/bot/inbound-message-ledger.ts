@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { log } from '../core/logger';
 import { writeFileAtomic } from '../platform/atomic-write';
 
 const FILE_VERSION = 1;
@@ -10,6 +11,8 @@ interface LedgerFile {
   entries: Record<string, number>;
 }
 
+export class InboundQueueFullError extends Error {}
+
 /**
  * Feishu delivery is at-least-once, especially across websocket reconnects.
  * Persisting the accepted message ids before a message enters PendingQueue
@@ -17,7 +20,9 @@ interface LedgerFile {
  */
 export class InboundMessageLedger {
   private readonly entries = new Map<string, number>();
+  private readonly pending = new Set<string>();
   private saving: Promise<void> = Promise.resolve();
+  private urgentWrite?: Promise<void>;
 
   constructor(
     private readonly path?: string,
@@ -38,7 +43,7 @@ export class InboundMessageLedger {
           this.entries.set(messageId, acceptedAt);
         }
       }
-      this.prune(this.now());
+      this.prune(this.entries, this.now());
       await this.flush();
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -53,16 +58,39 @@ export class InboundMessageLedger {
    * /stop appear unresponsive.
    */
   async claim(messageId: string, options: { waitForPersist?: boolean; legacyMessageId?: string } = {}): Promise<boolean> {
-    if (!messageId) return true;
+    if (!messageId) throw new Error('Cannot claim an inbound message without an ID');
     const now = this.now();
-    this.prune(now);
-    if (this.entries.has(messageId) || (options.legacyMessageId && this.entries.has(options.legacyMessageId))) return false;
-    this.entries.set(messageId, now);
-    this.prune(now);
-    this.schedulePersist();
-    // Durably record the claim before the caller can enqueue agent work. A
-    // restart after this point can therefore never re-run the same message.
-    if (options.waitForPersist !== false) await this.flush();
+    this.prune(this.entries, now);
+    const claimed = (id: string) => this.entries.has(id) || this.pending.has(id);
+    if (claimed(messageId) || (options.legacyMessageId && claimed(options.legacyMessageId))) return false;
+    const urgent = options.waitForPersist === false;
+    if (urgent || !this.path) this.remember(messageId, now);
+    if (!this.path) return true;
+    if (urgent && this.urgentWrite) return true;
+    if (!urgent && this.pending.size >= this.maxEntries()) throw new InboundQueueFullError('Inbound receipt write queue is full');
+    if (!urgent) this.pending.add(messageId);
+    const persist = async () => {
+      try {
+        if (urgent) this.urgentWrite = undefined;
+        const acceptedAt = this.now();
+        const snapshot = new Map(this.entries);
+        if (!urgent) snapshot.set(messageId, acceptedAt);
+        this.prune(snapshot, acceptedAt);
+        const file: LedgerFile = { version: FILE_VERSION, entries: Object.fromEntries(snapshot) };
+        await writeFileAtomic(this.path!, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+        if (!urgent) this.remember(messageId, acceptedAt);
+      } finally {
+        if (!urgent) this.pending.delete(messageId);
+      }
+    };
+    const attempt = this.saving.then(persist, persist);
+    this.saving = attempt;
+    if (urgent) {
+      this.urgentWrite = attempt;
+      void attempt.catch((error: NodeJS.ErrnoException) => log.warn('intake', 'urgent-receipt-write-failed', { code: error.code ?? 'unknown' }));
+    } else {
+      await attempt;
+    }
     return true;
   }
 
@@ -86,24 +114,19 @@ export class InboundMessageLedger {
     return this.options.maxEntries ?? DEFAULT_MAX_ENTRIES;
   }
 
-  private prune(now: number): void {
-    const oldest = now - this.retentionMs();
-    for (const [messageId, acceptedAt] of this.entries) {
-      if (acceptedAt < oldest) this.entries.delete(messageId);
-    }
-    if (this.entries.size <= this.maxEntries()) return;
-    const oldestFirst = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    const excess = this.entries.size - this.maxEntries();
-    for (const [messageId] of oldestFirst.slice(0, excess)) this.entries.delete(messageId);
+  private remember(messageId: string, acceptedAt: number): void {
+    this.entries.set(messageId, acceptedAt);
+    this.prune(this.entries, this.now());
   }
 
-  private schedulePersist(): void {
-    if (!this.path) return;
-    this.saving = this.saving.then(async () => {
-      const entries = Object.fromEntries(this.entries);
-      await writeFileAtomic(this.path!, `${JSON.stringify({ version: FILE_VERSION, entries }, null, 2)}\n`, {
-        mode: 0o600,
-      });
-    });
+  private prune(entries: Map<string, number>, now: number): void {
+    const oldest = now - this.retentionMs();
+    for (const [messageId, acceptedAt] of entries) {
+      if (acceptedAt < oldest) entries.delete(messageId);
+    }
+    if (entries.size <= this.maxEntries()) return;
+    const oldestFirst = [...entries.entries()].sort((left, right) => left[1] - right[1]);
+    const excess = entries.size - this.maxEntries();
+    for (const [messageId] of oldestFirst.slice(0, excess)) entries.delete(messageId);
   }
 }

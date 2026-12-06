@@ -16,6 +16,7 @@ import {
 export interface DoctorOptions extends SettingsOptions {}
 export interface DoctorOptionsWithProbe extends DoctorOptions {
   probeRoute?: string;
+  messages?: boolean;
 }
 
 export interface DoctorReport {
@@ -102,11 +103,16 @@ export interface DoctorReport {
 }
 
 export async function runDoctor(options: DoctorOptionsWithProbe = {}): Promise<void> {
-  const report = await loadDoctorReport(options);
+  if (options.messages) {
+    if (options.probeRoute !== undefined) throw new Error('--messages 是离线诊断，不能与 --probe-route 同时使用。');
+    const { runMessageDoctor } = await import('./message-doctor');
+    return runMessageDoctor(options);
+  }
+  const snapshot = await loadSettingsSnapshot(options);
+  const report = await buildDoctorReport(options, snapshot);
   if (options.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {
-    const snapshot = await loadSettingsSnapshot(options);
     process.stdout.write(`${formatSettings(snapshot)}\n`);
     process.stdout.write(
       `\nDoctor: ${report.status}\n${report.checks
@@ -118,7 +124,10 @@ export async function runDoctor(options: DoctorOptionsWithProbe = {}): Promise<v
 }
 
 export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Promise<DoctorReport> {
-  const snapshot = await loadSettingsSnapshot(options);
+  return buildDoctorReport(options, await loadSettingsSnapshot(options));
+}
+
+async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: SettingsSnapshot): Promise<DoctorReport> {
   const diagnostics = snapshot.subagents.diagnostics;
   const explicitBroker = snapshot.subagents.config.mode === 'broker';
   const brokerToolsDisabled =
@@ -201,7 +210,8 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
       ` liveHosts=${diagnostics.runtime.liveAppServerHosts}` +
       ` liveIdentifiedHosts=${diagnostics.runtime.liveIdentifiedAppServerHosts}` +
       ` state=${diagnostics.runtime.profileScopedStateDir ?? '(none)'}` +
-      ` match=${markerMatch}`,
+      ` match=${markerMatch}` +
+      (markerMatch === 'bound' || brokerToolsDisabled ? '' : '；这是子代理工具的运行状态，不是飞书收件检查。请实际发送 /help，再运行 doctor --messages。'),
   });
   checks.push({
     id: 'main-provider',
@@ -403,7 +413,7 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
   });
   let probe: DoctorReport['probe'];
   if (options.probeRoute) {
-    probe = await probeSubagentRoute(options, options.probeRoute);
+    probe = await probeSubagentRoute(options, options.probeRoute, snapshot.profile);
     const probeCheck = {
       id: 'route-generation',
       status: probe.status === 'pass' ? 'pass' as const : 'fail' as const,
@@ -497,21 +507,21 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
 async function probeSubagentRoute(
   options: DoctorOptionsWithProbe,
   requestedRoute: string,
+  profileName: string,
 ): Promise<NonNullable<DoctorReport['probe']>> {
   const env = options.env ?? process.env;
   const paths = resolveAppPaths({
     rootDir: env.LARK_CHANNEL_HOME,
-    profile: options.profile,
+    profile: profileName,
   });
   const root = await loadRootConfig(paths.configFile);
-  const profileName = options.profile ?? root?.activeProfile;
-  const profile = profileName ? root?.profiles[profileName] : undefined;
-  if (!root || !profile || !profileName) {
+  const profile = root?.profiles[profileName];
+  if (!profile) {
     return {
       requestedRoute,
       status: 'fail',
       access: 'read-only',
-      error: `profile 不存在：${profileName ?? '(active-profile)'}`,
+      error: `profile 不存在：${profileName}`,
       errorClass: 'unknown',
       note: 'explicit-paid-request; no fallback or replay',
     };

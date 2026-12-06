@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.25.3
+
+- Keep `/help`, `/status`, and `/tmux status` available when a persisted external tmux binding cannot be verified.
+- Fail closed for ordinary prompts and native controls with an anchored explanation instead of silently dropping input or sending it to another pane.
+- Add bounded, secret-free `doctor --messages` evidence for received, denied, queued, failed and confirmed `/help` events.
+- Use the selected profile's state for `doctor` and `settings`, and report the actual source of a Magpie route.
+- Recover from transient inbound receipt-write failures without requiring a bot restart.
+
 ## 1.25.2
 
 - Treat a Codex thread whose last turn ended in a system error as an idle boundary once no turn is in progress. Provider handoff, model-catalog refresh, host reclaim and Bot subscriber release no longer refuse such a thread forever.

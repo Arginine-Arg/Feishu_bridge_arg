@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentAdapter, AgentEvent } from '../../../src/agent/types';
 import type { TmuxPaneTarget } from '../../../src/agent/tmux-control';
-import { PreferredStructuredAdapter } from '../../../src/agent/structured/preferred';
+import { PreferredStructuredAdapter, UnverifiedTmuxBindingError } from '../../../src/agent/structured/preferred';
 const state = vi.hoisted(() => ({ panes: [] as TmuxPaneTarget[] }));
 vi.mock('../../../src/agent/tmux-control', async original => ({ ...await original<object>(), listTmuxAgentPanes: () => state.panes }));
 vi.mock('../../../src/agent/structured/tmux-discovery', async original => ({ ...await original<object>(), listStructuredTmuxPanes: () => state.panes.filter(pane => pane.structured) }));
@@ -12,9 +12,9 @@ vi.mock('../../../src/agent/structured/tmux-discovery', async original => ({ ...
 function backend(structured: boolean): AgentAdapter {
   return {
     id: 'codex', displayName: 'test', isAvailable: async () => true,
-    ...(structured ? { structuredControl: vi.fn(async () => []), structuredReady: () => true } : {}),
+    ...(structured ? { structuredControl: vi.fn(async () => []), structuredReady: vi.fn(() => true), structuredQuestion: () => 'question-id' } : {}),
     run: vi.fn(opts => ({ runId: opts.runId, events: (async function* () { yield { type: 'done', terminationReason: 'normal' } as AgentEvent; })(), stop: vi.fn(), waitForExit: async () => true })),
-    tmux: { list: async () => state.panes, bind: vi.fn(async () => state.panes[0]!), unbind: vi.fn(async () => true), status: async () => ({ state: 'external', target: state.panes[0] }) },
+    tmux: { list: async () => state.panes, bind: vi.fn(async () => state.panes[0]!), unbind: vi.fn(async () => true), status: async () => ({ state: 'external', target: state.panes[0] }), diagnostics: vi.fn(async () => ({ phase: 'idle' as const, inputState: 'empty' as const, retryCount: 0 })), interrupt: vi.fn(async () => true) },
   };
 }
 async function setup() {
@@ -26,6 +26,41 @@ async function setup() {
   return { adapter, structured, live, run, dir };
 }
 describe('structured first with safe native fallback', () => {
+  it('rejects missing-pane diagnostics asynchronously and keeps the binding and mutation guard', async () => {
+    const h = await setup();
+    state.panes[0]!.structured = { endpoint: 'unix:///shared.sock', threadId: 'original' };
+    await h.adapter.tmux.bind('s', '1', 'anchor');
+    state.panes = [];
+    const scoped = h.adapter.forScope('s');
+    expect(scoped.structuredControl).toBeTypeOf('function');
+    await expect(scoped.tmux!.diagnostics!('s')).rejects.toBeInstanceOf(UnverifiedTmuxBindingError);
+    expect(scoped.structuredReady?.('s')).toBe(false);
+    expect(scoped.structuredQuestion?.('s')).toBeUndefined();
+    await expect(scoped.tmux!.status('s')).resolves.toMatchObject({ state: 'invalid' });
+    expect(() => scoped.tmux!.interrupt!('s')).toThrow(UnverifiedTmuxBindingError);
+    expect(h.structured.tmux!.diagnostics).not.toHaveBeenCalled();
+    expect(h.structured.tmux!.interrupt).not.toHaveBeenCalled();
+  });
+
+  it('suppresses cached controls when the same thread reopens on a different endpoint', async () => {
+    const h = await setup();
+    state.panes[0]!.structured = { endpoint: 'unix:///old.sock', threadId: 'original' };
+    await h.adapter.tmux.bind('s', '1', 'anchor');
+    const old = h.adapter.forScope('s');
+    expect(old.structuredReady?.('s')).toBe(true);
+    expect(old.structuredQuestion?.('s')).toBe('question-id');
+    state.panes[0] = { ...state.panes[0]!, structured: { endpoint: 'unix:///new.sock', threadId: 'original' } };
+    expect(old.structuredReady?.('s')).toBe(false);
+    expect(old.structuredQuestion?.('s')).toBeUndefined();
+    await expect(old.structuredControl!('s', '/answer question-id yes')).rejects.toThrow('旧选择未发送');
+    expect(h.structured.structuredControl).not.toHaveBeenCalled();
+    const current = h.adapter.forScope('s');
+    expect(current.structuredReady?.('s')).toBe(true);
+    expect(current.structuredQuestion?.('s')).toBe('question-id');
+    vi.mocked(h.structured.structuredReady!).mockReturnValue(false);
+    expect(current.structuredQuestion?.('s')).toBeUndefined();
+  });
+
   it('binds an existing native process without creating an App Server writer', async () => {
     const h = await setup();
     await h.adapter.tmux.bind('s', '1');

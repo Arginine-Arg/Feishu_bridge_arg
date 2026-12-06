@@ -20,6 +20,7 @@ import {
 import { resolveAppPaths } from '../../config/app-paths';
 import {
   loadRootConfig,
+  readActiveProfile,
   saveRootConfig,
   withConfigFileLock,
 } from '../../config/profile-store';
@@ -1040,13 +1041,11 @@ export async function loadSettingsSnapshot(
   options: SettingsOptions = {},
 ): Promise<SettingsSnapshot> {
   const env = options.env ?? process.env;
-  const paths = resolveAppPaths({
-    rootDir: env.LARK_CHANNEL_HOME,
-    profile: options.profile,
-  });
-  const root = await loadRootConfig(paths.configFile);
-  if (!root) throw new Error(`配置不存在：${paths.configFile}`);
-  const profileName = options.profile ?? root.activeProfile;
+  const { rootDir, configFile } = resolveAppPaths({ rootDir: env.LARK_CHANNEL_HOME });
+  const root = await loadRootConfig(configFile);
+  if (!root) throw new Error(`配置不存在：${configFile}`);
+  const profileName = options.profile ?? await readActiveProfile(rootDir) ?? root.activeProfile;
+  const paths = resolveAppPaths({ rootDir, profile: profileName });
   const profile = root.profiles[profileName];
   if (!profile) throw new Error(`profile 不存在：${profileName}`);
   const cwd = resolve(options.cwd ?? profile.workspaces.default ?? process.cwd());
@@ -1142,7 +1141,7 @@ export async function loadSettingsSnapshot(
     },
     nextCommands: [
       `arg-bridge settings --profile ${profileName}`,
-      'arg-bridge doctor --json',
+      `arg-bridge doctor --profile ${profileName} --json`,
       `arg-bridge restart --profile ${profileName}`,
       'codex plugin marketplace add Utopia-V/mixagents',
       'codex plugin add mixagents-broker@mixagents',

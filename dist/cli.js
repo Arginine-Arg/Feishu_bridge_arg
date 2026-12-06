@@ -1121,8 +1121,8 @@ var init_telemetry = __esm({
 
 // src/core/logger.ts
 import { AsyncLocalStorage } from "async_hooks";
-import { createWriteStream, mkdirSync as mkdirSync2 } from "fs";
-import { open as open2, readdir as readdir3, rm as rm5, stat as stat5 } from "fs/promises";
+import { constants as constants2, createWriteStream, mkdirSync as mkdirSync2 } from "fs";
+import { open as open2, readdir as readdir3, rm as rm5 } from "fs/promises";
 import { join as join12 } from "path";
 function todayKey() {
   return formatLocalDateKey(loggerOptions.now());
@@ -1136,6 +1136,7 @@ function logFileName(dateKey) {
 function getStream() {
   const dir = logsDir();
   if (!dir) return null;
+  if (Date.now() < retryLogAfter) return null;
   const today = todayKey();
   if (stream && currentDate === today) return stream;
   if (stream) {
@@ -1146,10 +1147,18 @@ function getStream() {
   }
   try {
     mkdirSync2(dir, { recursive: true });
-    stream = createWriteStream(join12(dir, logFileName(today)), { flags: "a" });
+    const opened = createWriteStream(join12(dir, logFileName(today)), { flags: "a" });
+    opened.on("error", () => {
+      if (stream !== opened) return;
+      stream = null;
+      retryLogAfter = Date.now() + 5e3;
+      console.warn("\u26A0 [logs.write-failed] \u65E0\u6CD5\u5199\u5165\u672C\u5730\u65E5\u5FD7\uFF1B\u68C0\u67E5\u7A7A\u95F4\u3001\u914D\u989D\u548C\u6743\u9650\u3002");
+    });
+    stream = opened;
     currentDate = today;
     return stream;
   } catch {
+    retryLogAfter = Date.now() + 5e3;
     return null;
   }
 }
@@ -1394,6 +1403,7 @@ function configureLogger(opts) {
   }
   stream = null;
   currentDate = "";
+  retryLogAfter = 0;
   loggerOptions = {
     ...opts.logsDir !== void 0 ? { logsDir: opts.logsDir } : { logsDir: loggerOptions.logsDir },
     retentionDays: Math.max(1, opts.retentionDays ?? loggerOptions.retentionDays),
@@ -1439,6 +1449,23 @@ function redactResourceText(text2) {
     "[REDACTED_RESOURCE]"
   );
 }
+async function readLogWindow(opts) {
+  const days = /* @__PURE__ */ new Set([formatLocalDateKey(opts.end), formatLocalDateKey(opts.start)]);
+  let text2 = "";
+  let limited = false;
+  let remaining = opts.maxBytes;
+  for (const day of days) {
+    if (!remaining) {
+      limited = true;
+      break;
+    }
+    const tail = await readTail(join12(opts.logsDir, logFileName(day)), remaining);
+    remaining -= tail.bytes;
+    limited ||= tail.limited;
+    text2 = tail.text + text2;
+  }
+  return { text: text2, limited };
+}
 async function gcOldLogs() {
   const dir = logsDir();
   if (!dir) return 0;
@@ -1465,6 +1492,29 @@ async function gcOldLogs() {
     log.info("logger", "gc", { removed, retentionDays: loggerOptions.retentionDays });
   }
   return removed;
+}
+async function readTail(path, maxBytes2) {
+  try {
+    const handle = await open2(path, constants2.O_RDONLY | (constants2.O_NONBLOCK ?? 0) | (constants2.O_NOFOLLOW ?? 0));
+    try {
+      const st = await handle.stat();
+      if (!st.isFile()) throw new Error("\u4E0D\u662F\u5E38\u89C4\u65E5\u5FD7\u6587\u4EF6");
+      const start = Math.max(0, st.size - maxBytes2);
+      const buf = Buffer.alloc(st.size - start);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, start);
+      const slice = buf.subarray(0, bytesRead);
+      const first = start ? slice.indexOf(10) : -1;
+      const last = slice.lastIndexOf(10);
+      const partial = start > 0 && first < 0;
+      const text2 = partial || last <= first ? "" : slice.toString("utf8", first + 1, last + 1);
+      return { text: text2, bytes: bytesRead, limited: start > 0 };
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    if (err.code === "ENOENT") return { text: "", bytes: 0, limited: false };
+    throw err;
+  }
 }
 function reportMetric(name, value, tags) {
   try {
@@ -1505,7 +1555,7 @@ function sanitizeTelemetryError(err) {
   }
   return sanitizeLogValue("err", err);
 }
-var DEFAULT_RETENTION_DAYS, loggerOptions, STDOUT_INFO_ALLOWLIST, als, stream, currentDate, RESERVED_KEYS, TELEMETRY_ENVELOPE_KEYS, RAW_PAYLOAD_KEYS, RESOURCE_ID_KEYS, ID_KEYS, MAX_LOG_STRING_CHARS, CREDENTIAL_JSON_FIELD_RE, ESCAPED_CREDENTIAL_JSON_FIELD_RE, RESOURCE_JSON_FIELD_RE, ESCAPED_RESOURCE_JSON_FIELD_RE, LOCAL_LOG_SANITIZE, EXTERNAL_SANITIZE, log;
+var DEFAULT_RETENTION_DAYS, loggerOptions, STDOUT_INFO_ALLOWLIST, als, stream, currentDate, retryLogAfter, RESERVED_KEYS, TELEMETRY_ENVELOPE_KEYS, RAW_PAYLOAD_KEYS, RESOURCE_ID_KEYS, ID_KEYS, MAX_LOG_STRING_CHARS, CREDENTIAL_JSON_FIELD_RE, ESCAPED_CREDENTIAL_JSON_FIELD_RE, RESOURCE_JSON_FIELD_RE, ESCAPED_RESOURCE_JSON_FIELD_RE, LOCAL_LOG_SANITIZE, EXTERNAL_SANITIZE, log;
 var init_logger = __esm({
   "src/core/logger.ts"() {
     "use strict";
@@ -1536,6 +1586,7 @@ var init_logger = __esm({
     als = new AsyncLocalStorage();
     stream = null;
     currentDate = "";
+    retryLogAfter = 0;
     RESERVED_KEYS = /* @__PURE__ */ new Set([
       "ts",
       "level",
@@ -1633,8 +1684,8 @@ import { join as join16 } from "path";
 async function processStart(pid) {
   if (process.platform !== "linux") return void 0;
   try {
-    const stat12 = await readFile11(`/proc/${pid}/stat`, "utf8");
-    return stat12.slice(stat12.lastIndexOf(")") + 2).split(/\s+/u)[19];
+    const stat11 = await readFile11(`/proc/${pid}/stat`, "utf8");
+    return stat11.slice(stat11.lastIndexOf(")") + 2).split(/\s+/u)[19];
   } catch {
     return void 0;
   }
@@ -2035,8 +2086,8 @@ function fingerprintCredentialEnv(env) {
 }
 function fileStamp(path) {
   try {
-    const stat12 = statSync(path);
-    return `${stat12.mtimeMs}:${stat12.size}`;
+    const stat11 = statSync(path);
+    return `${stat11.mtimeMs}:${stat11.size}`;
   } catch {
     return void 0;
   }
@@ -2325,13 +2376,157 @@ var init_host_registry = __esm({
   }
 });
 
+// src/cli/commands/message-doctor.ts
+var message_doctor_exports = {};
+__export(message_doctor_exports, {
+  classifyIntakeFailure: () => classifyIntakeFailure,
+  messageDoctorReport: () => messageDoctorReport,
+  runMessageDoctor: () => runMessageDoctor
+});
+function classifyIntakeFailure(input) {
+  const message2 = typeof input.err === "string" ? input.err.slice(0, 4096) : "";
+  if (message2.startsWith("\u65E0\u6CD5\u786E\u8BA4 ") && message2.includes(" \u4E2D\u7684\u539F\u4F1A\u8BDD") && message2.endsWith("\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u672A\u5411\u5176\u4ED6\u4F1A\u8BDD\u53D1\u9001\u64CD\u4F5C\u3002")) return "paneUnverified";
+  const frames = typeof input.stack === "string" ? input.stack.slice(0, 4096).split("\n").slice(1) : [];
+  if (frames.some((frame) => /^\s*at PreferredStructuredAdapter\.(?:unverifiedPane|verifiedBackend)(?: |$)/u.test(frame))) return "paneUnverified";
+  return "intakeFailure";
+}
+async function messageDoctorReport(options = {}, now = /* @__PURE__ */ new Date()) {
+  const root = resolveAppPaths({ rootDir: (options.env ?? process.env).LARK_CHANNEL_HOME });
+  const profile2 = options.profile ?? await readActiveProfile(root.rootDir) ?? (await loadRootConfig(root.configFile))?.activeProfile;
+  if (!profile2) throw new Error("\u672A\u9009\u62E9 profile\uFF1B\u8BF7\u4F7F\u7528 --profile <\u540D\u79F0>\u3002");
+  if (!/^[a-zA-Z0-9._-]+$/u.test(profile2) || profile2 === "." || profile2 === "..") throw new Error("\u65E0\u6548\u7684 profile \u540D\u79F0\u3002");
+  const start = new Date(now.getTime() - windowMs);
+  const evidence = Object.fromEntries(Object.keys(stages).map((stage) => [stage, { count: 0, lastAt: null }]));
+  let recordsInWindow = 0;
+  let limited = false;
+  let readable = true;
+  try {
+    const log2 = await readLogWindow({ logsDir: resolveAppPaths({ rootDir: root.rootDir, profile: profile2 }).logsDir, start, end: now, maxBytes });
+    limited = log2.limited;
+    for (const line of log2.text.split("\n")) {
+      if (!line) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!row || typeof row.ts !== "string" || typeof row.phase !== "string" || typeof row.event !== "string") continue;
+      const time = Date.parse(row.ts);
+      if (!Number.isFinite(time) || time < start.getTime() || time > now.getTime()) continue;
+      recordsInWindow++;
+      const key = `${row.phase}.${row.event}`;
+      const stage = key === "intake.fail" ? classifyIntakeFailure({ err: row.err, stack: row.stack }) : key === "command.fail" && row.cmd === "/help" ? "sendFailure" : eventStages.get(key);
+      if (key === "command.fail" && row.cmd === "/help") {
+        const help = evidence.helpFailure;
+        help.count++;
+        const stamp2 = new Date(time).toISOString();
+        if (!help.lastAt || help.lastAt < stamp2) help.lastAt = stamp2;
+      }
+      if (!stage) continue;
+      const item = evidence[stage];
+      const stamp = new Date(time).toISOString();
+      item.count++;
+      if (!item.lastAt || item.lastAt < stamp) item.lastAt = stamp;
+      const detail = stage === "sdkSkipped" && typeof row.reason === "string" && ["stale", "duplicate", "in-flight"].includes(row.reason) ? row.reason : ["received", "intake", "paneUnverified", "helpSent"].includes(stage) && typeof row.chatType === "string" && ["p2p", "group"].includes(row.chatType) ? row.chatType : void 0;
+      if (detail) {
+        const counts = item.breakdown ??= {};
+        counts[detail] = (counts[detail] ?? 0) + 1;
+      }
+      if (["receiptFailure", "intakeFailure", "connectionIssue", "sendFailure", "runFailure"].includes(stage)) {
+        const code = knownCodes.exec(typeof row.code === "string" ? row.code : "")?.[1] ?? knownCodes.exec(typeof row.err === "string" ? row.err : "")?.[1];
+        if (code && !item.codes?.includes(code)) (item.codes ??= []).push(code);
+        if (typeof row.apiStatus === "number" && Number.isInteger(row.apiStatus) && row.apiStatus >= 400 && row.apiStatus <= 599) {
+          const http = `HTTP ${row.apiStatus}`;
+          if (!item.codes?.includes(http)) (item.codes ??= []).push(http);
+        }
+      }
+    }
+  } catch {
+    readable = false;
+  }
+  return {
+    profile: profile2,
+    from: start.toISOString(),
+    to: now.toISOString(),
+    maxBytes,
+    limited,
+    readable,
+    recordsInWindow,
+    evidence,
+    note: "\u53EA\u7EDF\u8BA1\u672C\u673A\u8BE5 profile \u5728\u65F6\u95F4\u7A97\u5185\u7684\u65E5\u5FD7\u4E8B\u4EF6\uFF0C\u4E0D\u662F\u6D88\u606F\u6761\u6570\uFF1B\u96F6\u6B21\u8868\u793A\u672A\u89C2\u6D4B\u5230\uFF0C\u4E0D\u80FD\u636E\u6B64\u5224\u65AD\u98DE\u4E66\u5DF2\u65AD\u7EBF\u6216\u672A\u6295\u9012\u3002"
+  };
+}
+async function runMessageDoctor(options) {
+  const report = await messageDoctorReport(options);
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}
+`);
+    return;
+  }
+  const lines = [`\u98DE\u4E66\u6D88\u606F\u8BCA\u65AD \xB7 ${report.profile} \xB7 \u6700\u8FD1 10 \u5206\u949F`, report.note];
+  if (!report.readable) lines.push("\u672A\u80FD\u8BFB\u53D6\u6B64 profile \u7684\u65E5\u5FD7\u3002");
+  else if (!report.recordsInWindow) lines.push("\u65F6\u95F4\u7A97\u5185\u672A\u89C2\u6D4B\u5230\u53EF\u89E3\u6790\u7684\u65E5\u5FD7\u8BB0\u5F55\u3002");
+  if (report.limited) lines.push("\u4EC5\u8BFB\u53D6\u6700\u8FD1 256 KiB\uFF1B\u8F83\u65E9\u8BB0\u5F55\u53EF\u80FD\u672A\u7EB3\u5165\u7EDF\u8BA1\u3002");
+  for (const stage of Object.keys(stages)) {
+    const item = report.evidence[stage];
+    const labels = { p2p: "\u79C1\u804A", group: "\u7FA4\u804A", stale: "\u8FC7\u671F", duplicate: "\u91CD\u590D", "in-flight": "\u5904\u7406\u4E2D" };
+    const details = Object.entries(item.breakdown ?? {}).map(([key, count]) => `${labels[key]} ${count}`);
+    if (item.codes) details.push(...item.codes);
+    lines.push(`${stages[stage][0]}\uFF1A${item.count ? `${item.count} \u6B21\uFF0C\u6700\u540E ${item.lastAt}${details.length ? `\uFF08${details.join("\uFF0C")}\uFF09` : ""}` : "\u672A\u89C2\u6D4B\u5230"}`);
+  }
+  lines.push("\u9A8C\u8BC1\uFF1A\u5728\u79C1\u804A\u53D1\u9001 /help\uFF1B\u5728\u7FA4\u91CC\u8BF7\u5B9E\u9645 @ \u5BF9\u5E94\u673A\u5668\u4EBA\u540E\u53D1\u9001 /help\u3002\u968F\u540E\u518D\u8FD0\u884C\u672C\u547D\u4EE4\u3002");
+  process.stdout.write(`${lines.join("\n")}
+`);
+}
+var windowMs, maxBytes, stages, eventStages, knownCodes;
+var init_message_doctor = __esm({
+  "src/cli/commands/message-doctor.ts"() {
+    "use strict";
+    init_app_paths();
+    init_profile_store();
+    init_logger();
+    windowMs = 10 * 6e4;
+    maxBytes = 256 * 1024;
+    stages = {
+      connected: ["\u98DE\u4E66\u8FDE\u63A5\u5EFA\u7ACB\u6216\u6062\u590D", ["ws.connected", "ws.reconnected", "ws.recovered"]],
+      connectionIssue: ["\u98DE\u4E66\u91CD\u8FDE\u3001\u7F51\u7EDC\u6216\u8FDE\u63A5\u5F02\u5E38", ["ws.reconnecting", "ws.fail", "network.fail", "network.unreachable", "keepalive.ws-stuck", "keepalive.force-reconnect"]],
+      received: ["\u98DE\u4E66 SDK \u5DF2\u628A\u6D88\u606F\u4EA4\u7ED9 Bridge", ["intake.received"]],
+      intake: ["Bridge \u5DF2\u63A5\u6536\u5E76\u5904\u7406\u5230\u6743\u9650\u68C0\u67E5\u524D\uFF08\u65E7\u7248\u4E5F\u8BB0\u5F55\uFF09", ["intake.enter"]],
+      sdkSkipped: ["\u98DE\u4E66 SDK \u8DF3\u8FC7\u8FC7\u671F\u3001\u91CD\u590D\u6216\u5904\u7406\u4E2D\u7684\u6D88\u606F", ["intake.sdk-skipped"]],
+      denied: ["\u6743\u9650\u6216 SDK \u7B56\u7565\u62D2\u7EDD", ["intake.reject", "intake.skip-not-allowed-user", "command.admin-deny"]],
+      ownerLookupFailure: ["\u8BFB\u53D6\u98DE\u4E66\u5E94\u7528\u6240\u6709\u8005\u5931\u8D25", ["access.owner_refresh_failed"]],
+      noMention: ["\u7FA4\u6D88\u606F\u672A @ \u673A\u5668\u4EBA", ["intake.skip-no-mention"]],
+      duplicate: ["Bridge \u8DF3\u8FC7\u91CD\u590D\u6295\u9012", ["intake.duplicate-message-suppressed"]],
+      invalid: ["\u5165\u7AD9\u6D88\u606F\u7F3A\u5C11\u6807\u8BC6\u6216\u672A\u80FD\u8FDB\u5165\u542F\u52A8\u961F\u5217", ["intake.missing-message-id", "intake.startup-inbox-dropped"]],
+      receiptFailure: ["\u5199\u5165\u6536\u4EF6\u8BB0\u5F55\u5931\u8D25", ["intake.receipt-write-failed", "intake.urgent-receipt-write-failed"]],
+      receiptBusy: ["\u6536\u4EF6\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u53D1\u9001", ["intake.receipt-queue-full"]],
+      paneUnverified: ["\u65E0\u6CD5\u786E\u8BA4\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD", ["intake.pane-unverified"]],
+      intakeFailure: ["\u5165\u7AD9\u5904\u7406\u5F02\u5E38\uFF08\u65E7\u7248\u672A\u533A\u5206\u5177\u4F53\u6B65\u9AA4\uFF09", ["intake.fail"]],
+      queued: ["\u5DF2\u653E\u5165\u4EFB\u52A1\u961F\u5217", ["intake.queued"]],
+      command: ["\u547D\u4EE4\u8FDB\u5165\u5904\u7406\u6D41\u7A0B\uFF08\u4E0D\u4EE3\u8868\u56DE\u590D\u5DF2\u9001\u8FBE\uFF09", ["intake.command"]],
+      helpFailure: ["/help \u5DF2\u8FDB\u5165\u5904\u7406\uFF0C\u4F46\u6CA1\u6709\u6210\u529F\u53D1\u9001\u56DE\u6267", []],
+      run: ["\u8FD0\u884C\u5F00\u59CB", ["run.started"]],
+      runFailure: ["\u8FD0\u884C\u6216\u547D\u4EE4\u5904\u7406\u5931\u8D25", ["run.failed", "run.fail", "command.fail"]],
+      sent: ["\u5DF2\u8C03\u7528\u53D1\u9001\u63A5\u53E3\u5E76\u6536\u5230\u6210\u529F\u56DE\u6267", ["outbound.sent"]],
+      helpSent: ["\u98DE\u4E66\u5DF2\u786E\u8BA4\u63A5\u6536 /help \u5361\u7247", ["outbound.help-sent"]],
+      sendFailure: ["\u53D1\u9001\u5F02\u5E38\u3001\u63A8\u8FDF\u6216\u6B63\u5728\u91CD\u8BD5", ["outbound.fail", "outbound.chunk-send-retry", "outbound.terminal-reply-deferred"]]
+    };
+    eventStages = /* @__PURE__ */ new Map();
+    for (const stage of Object.keys(stages)) {
+      for (const event of stages[stage][1]) eventStages.set(event, stage);
+    }
+    knownCodes = /\b(ENOSPC|EDQUOT|EROFS|EACCES|EPERM|EIO|ENOENT|ENOTDIR|EISDIR|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/u;
+  }
+});
+
 // src/cli/index.ts
 import { Command } from "commander";
 
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.25.2",
+  version: "1.25.3",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -7000,7 +7195,7 @@ init_host_registry();
 init_rpc();
 
 // src/agent/structured/socket-security.ts
-import { lstat, realpath as realpath6, stat as stat6 } from "fs/promises";
+import { lstat, realpath as realpath6, stat as stat5 } from "fs/promises";
 import { join as join19, resolve as resolve2 } from "path";
 var trustedSocketParents = /* @__PURE__ */ new Set();
 var MAX_SOCKET_PARENT_LEVELS = 20;
@@ -7015,7 +7210,7 @@ async function resolveAppServerSocketPath(candidate) {
     const requestedParent = await realpath6(join19(requested, ".."));
     await assertOwnedParents(requestedParent);
   }
-  const info = await stat6(resolvedPath);
+  const info = await stat5(resolvedPath);
   if (!info.isSocket()) throw new Error("App Server socket \u4E0D\u5B89\u5168");
   if (process.getuid && info.uid !== process.getuid()) {
     throw new Error("App Server socket \u4E0D\u5B89\u5168");
@@ -7180,7 +7375,7 @@ async function refreshProfileMagpieCatalogs(profileDir, codexHome) {
 // src/bot/artifact-socket.ts
 init_atomic_write();
 import { createHash as createHash3, randomBytes as randomBytes4 } from "crypto";
-import { constants as constants2 } from "fs";
+import { constants as constants3 } from "fs";
 import { chmod as chmod5, link, lstat as lstat2, mkdir as mkdir15, open as open4, readFile as readFile15, readlink, rm as rm13, symlink } from "fs/promises";
 import { connect as connect2, createServer as createServer2 } from "net";
 import { basename as basename4, dirname as dirname14, join as join21, resolve as resolve4 } from "path";
@@ -7323,7 +7518,7 @@ async function ownerMetadata(address) {
   const current = await entry(path);
   if (!current) return void 0;
   if (!current.isFile() || !owned(current) || (Number(current.mode) & 63) !== 0 || current.nlink !== 1) throw new Error("\u9644\u4EF6 socket owner metadata \u4E0D\u5B89\u5168");
-  const file = await open4(path, constants2.O_RDONLY | constants2.O_NOFOLLOW);
+  const file = await open4(path, constants3.O_RDONLY | constants3.O_NOFOLLOW);
   try {
     const actual = await file.stat();
     if (!sameEntry(current, actual) || actual.size > 4096) throw new Error("\u9644\u4EF6 socket owner metadata \u5DF2\u53D8\u5316");
@@ -7450,7 +7645,7 @@ var ArtifactSocket = class {
     const parent = dirname14(this.address);
     assertUnixPathLength(this.address);
     const lockTarget = `${this.address}.owner`;
-    const guard = await open4(lockTarget, constants2.O_CREAT | constants2.O_NOFOLLOW | constants2.O_RDWR, 384);
+    const guard = await open4(lockTarget, constants3.O_CREAT | constants3.O_NOFOLLOW | constants3.O_RDWR, 384);
     try {
       const status = await guard.stat();
       if (!status.isFile() || !owned(status) || (status.mode & 63) !== 0 || status.nlink !== 1) throw new Error("\u9644\u4EF6 socket \u6240\u6709\u6743\u6587\u4EF6\u4E0D\u5B89\u5168");
@@ -14526,7 +14721,7 @@ function artifactDeliveryEnv(artifact) {
 
 // src/agent/structured/adapter.ts
 import { createHash as createHash17, randomUUID as randomUUID6 } from "crypto";
-import { readFile as readFile30, readdir as readdir9, mkdir as mkdir30, lstat as lstat8, realpath as realpath15, stat as stat9 } from "fs/promises";
+import { readFile as readFile30, readdir as readdir9, mkdir as mkdir30, lstat as lstat8, realpath as realpath15, stat as stat8 } from "fs/promises";
 import { readFileSync as readFileSync10 } from "fs";
 import { tmpdir as tmpdir5 } from "os";
 import { isAbsolute as isAbsolute11, join as join46, relative as relative5, resolve as resolve11, sep as sep3 } from "path";
@@ -14684,9 +14879,9 @@ async function readWorkerArtifactDeliveries(threadId, env, cwd) {
   }
   return [...new Map(candidates.map((delivery) => [`${delivery.socketPath}\0${delivery.scope}`, delivery])).values()];
 }
-async function readPrivateFile(path, maxBytes) {
+async function readPrivateFile(path, maxBytes2) {
   const info = await lstat3(path);
-  if (!info.isFile() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid) || !privateMode(info.mode) || info.size > maxBytes) throw new Error("Unsafe Bridge artifact context file");
+  if (!info.isFile() || info.isSymbolicLink() || !ownedByCurrentUser(info.uid) || !privateMode(info.mode) || info.size > maxBytes2) throw new Error("Unsafe Bridge artifact context file");
   return readFile17(path, "utf8");
 }
 async function privateDirectory(path) {
@@ -14801,8 +14996,8 @@ async function connectCodexHostInternal(options, attempt) {
     { env: options.env }
   );
   await mkdir18(directory, { recursive: true, mode: 448 });
-  const stat12 = await lstat4(directory);
-  if (stat12.isSymbolicLink() || !stat12.isDirectory() || process.getuid && stat12.uid !== process.getuid()) throw new Error("Unsafe structured runtime directory");
+  const stat11 = await lstat4(directory);
+  if (stat11.isSymbolicLink() || !stat11.isDirectory() || process.getuid && stat11.uid !== process.getuid()) throw new Error("Unsafe structured runtime directory");
   await chmod7(directory, 448);
   const path = join31(directory, "server.sock");
   const endpoint = `unix://${path}`;
@@ -18436,14 +18631,14 @@ async function assertWriteAuthorization(authorization, task, workspace) {
     );
   }
 }
-function requiredString(value, label, maxBytes) {
+function requiredString(value, label, maxBytes2) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${label} must be a non-empty string`);
-  if (Buffer.byteLength(value, "utf8") > maxBytes) throw new Error(`${label} exceeds ${maxBytes} bytes`);
+  if (Buffer.byteLength(value, "utf8") > maxBytes2) throw new Error(`${label} exceeds ${maxBytes2} bytes`);
   return value;
 }
-function optionalString(value, label, maxBytes) {
+function optionalString(value, label, maxBytes2) {
   if (value === void 0 || value === null || value === "") return void 0;
-  return requiredString(value, label, maxBytes);
+  return requiredString(value, label, maxBytes2);
 }
 function stringArray3(value, label, maximum) {
   if (value === void 0 || value === null) return [];
@@ -18490,7 +18685,7 @@ function readStateFile(path) {
 
 // src/integrations/project-rsi.ts
 import { createHash as createHash11 } from "crypto";
-import { lstat as lstat6, mkdtemp, readFile as readFile22, readdir as readdir7, realpath as realpath11, rm as rm15, stat as stat7, writeFile as writeFile9, mkdir as mkdir22 } from "fs/promises";
+import { lstat as lstat6, mkdtemp, readFile as readFile22, readdir as readdir7, realpath as realpath11, rm as rm15, stat as stat6, writeFile as writeFile9, mkdir as mkdir22 } from "fs/promises";
 import { homedir as homedir14, tmpdir as tmpdir3 } from "os";
 import { dirname as dirname20, isAbsolute as isAbsolute8, join as join37, parse as parse3, relative as relative3, resolve as resolve9 } from "path";
 var CONFIG_RELATIVE_PATH = join37(".project-rsi", "config.json");
@@ -18512,7 +18707,7 @@ async function discoverProjectRsi(cwd, configuredRoot) {
   let current = resolve9(cwd);
   for (; ; ) {
     const configPath = join37(current, CONFIG_RELATIVE_PATH);
-    const exists2 = await stat7(configPath).then((info) => info.isFile()).catch(() => false);
+    const exists2 = await stat6(configPath).then((info) => info.isFile()).catch(() => false);
     if (!exists2) {
       const parent2 = dirname20(current);
       if (parent2 === current) return void 0;
@@ -18739,7 +18934,7 @@ async function runUpstreamRsi(project, task, config, context, signal) {
   }
 }
 async function readProject(root, configPath) {
-  const info = await stat7(configPath);
+  const info = await stat6(configPath);
   if (!info.isFile() || info.size > MAX_CONFIG_BYTES) {
     throw new Error(`Project RSI \u914D\u7F6E\u65E0\u6548\u6216\u8FC7\u5927\uFF1A${configPath}`);
   }
@@ -18796,7 +18991,7 @@ async function listRuns(project) {
     if (!entry2.isDirectory()) continue;
     const dir = join37(project.evidenceDir, entry2.name);
     const manifestPath = join37(dir, "manifest.json");
-    const info = await stat7(manifestPath).catch(() => void 0);
+    const info = await stat6(manifestPath).catch(() => void 0);
     if (!info?.isFile() || info.size > MAX_MANIFEST_BYTES) continue;
     let manifest;
     try {
@@ -18841,7 +19036,7 @@ async function listRuns(project) {
 async function readValidatorReceipt(runDir, runId, manifestHash) {
   for (const name of ["validator.json", "receipt.json"]) {
     const path = join37(runDir, name);
-    const info = await stat7(path).catch(() => void 0);
+    const info = await stat6(path).catch(() => void 0);
     if (!info?.isFile()) continue;
     try {
       const parsed = JSON.parse(await readFile22(path, "utf8"));
@@ -18906,7 +19101,7 @@ function upstreamExecutable(command, args) {
   return { command, args };
 }
 async function isRegularFile(path) {
-  return (await stat7(path).catch(() => void 0))?.isFile() ?? false;
+  return (await stat6(path).catch(() => void 0))?.isFile() ?? false;
 }
 function isWithin(root, candidate) {
   const rel = relative3(root, candidate);
@@ -19216,8 +19411,8 @@ function isTerminalInput(clientId) {
 async function startTime(pid) {
   if (process.platform !== "linux") return void 0;
   try {
-    const stat12 = await readFile23(`/proc/${pid}/stat`, "utf8");
-    return stat12.slice(stat12.lastIndexOf(")") + 2).split(/\s+/u)[19];
+    const stat11 = await readFile23(`/proc/${pid}/stat`, "utf8");
+    return stat11.slice(stat11.lastIndexOf(")") + 2).split(/\s+/u)[19];
   } catch {
     return void 0;
   }
@@ -22011,7 +22206,7 @@ init_provider_recovery();
 init_profile_store();
 import { createHash as createHash15 } from "crypto";
 import { createReadStream } from "fs";
-import { mkdir as mkdir28, open as open6, readFile as readFile29, readdir as readdir8, realpath as realpath14, stat as stat8 } from "fs/promises";
+import { mkdir as mkdir28, open as open6, readFile as readFile29, readdir as readdir8, realpath as realpath14, stat as stat7 } from "fs/promises";
 import { basename as basename8, dirname as dirname25, join as join44, resolve as resolve10 } from "path";
 import { createInterface as createInterface6 } from "readline";
 init_atomic_write();
@@ -22214,10 +22409,10 @@ function readProcessParents() {
     const pid = Number(name);
     if (!processOwnedByCurrentUser(pid)) continue;
     try {
-      const stat12 = readFileSync8(`/proc/${pid}/stat`, "utf8");
-      const commandEnd = stat12.lastIndexOf(")");
+      const stat11 = readFileSync8(`/proc/${pid}/stat`, "utf8");
+      const commandEnd = stat11.lastIndexOf(")");
       if (commandEnd < 0) continue;
-      const parent = Number(stat12.slice(commandEnd + 2).split(/\s+/u)[1]);
+      const parent = Number(stat11.slice(commandEnd + 2).split(/\s+/u)[1]);
       if (Number.isSafeInteger(parent)) result.set(pid, parent);
     } catch {
     }
@@ -23207,7 +23402,7 @@ async function hostCatalogIsStale(profileDir, host, env) {
   const startedAt = (await readHostRegistry(profileDir)).find((item) => item.directory === host.directory)?.startedAt;
   if (!startedAt) return false;
   try {
-    return (await stat8(resolve10(codexHome, catalogPath))).mtimeMs > startedAt;
+    return (await stat7(resolve10(codexHome, catalogPath))).mtimeMs > startedAt;
   } catch {
     return false;
   }
@@ -24044,7 +24239,7 @@ async function resolveAppServerSocketPath2(candidate) {
     const requestedParent = await realpath15(join46(requested, ".."));
     await assertOwnedParents2(requestedParent);
   }
-  const info = await stat9(resolvedPath);
+  const info = await stat8(resolvedPath);
   if (!info.isSocket()) throw new Error("App Server socket \u4E0D\u5B89\u5168");
   if (process.getuid && info.uid !== process.getuid()) {
     throw new Error("App Server socket \u4E0D\u5B89\u5168");
@@ -26840,6 +27035,12 @@ import { readFileSync as readFileSync11 } from "fs";
 import { join as join47 } from "path";
 import { mkdir as mkdir31 } from "fs/promises";
 init_atomic_write();
+var UnverifiedTmuxBindingError = class extends Error {
+  constructor(message2) {
+    super(message2);
+    this.name = "UnverifiedTmuxBindingError";
+  }
+};
 var PreferredStructuredAdapter = class {
   constructor(structured, live, directory) {
     this.structured = structured;
@@ -26907,7 +27108,7 @@ var PreferredStructuredAdapter = class {
         const current = this.current(scope);
         if (!current) {
           const protocol = saved.structured?.endpoint ? await this.structured.tmux.status(scope, cwd) : void 0;
-          return { state: "invalid", target: saved, message: protocol?.message ?? "pane \u5DF2\u9000\u51FA agent\uFF1B\u7ED1\u5B9A\u4FDD\u7559\uFF0C\u7B49\u5F85\u624B\u52A8 resume", replyDelivery: protocol?.replyDelivery };
+          return { state: "invalid", target: saved, message: protocol?.message ?? "\u65E0\u6CD5\u786E\u8BA4\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD\uFF1B\u7ED1\u5B9A\u4FDD\u7559\uFF0C\u7B49\u5F85\u63A5\u56DE\u539F\u7EBF\u7A0B", replyDelivery: protocol?.replyDelivery };
         }
         if (current.structured?.endpoint) {
           const protocol = await this.structured.tmux.status(scope, cwd);
@@ -26915,8 +27116,8 @@ var PreferredStructuredAdapter = class {
         }
         return { state: "external", target: current, message: "live fallback: native process has no shared endpoint" };
       },
-      tail: (scope, lines, cwd) => this.verifiedBackend(scope).tmux.tail(scope, lines, cwd),
-      diagnostics: (scope, cwd) => this.verifiedBackend(scope).tmux.diagnostics(scope, cwd),
+      tail: async (scope, lines, cwd) => this.verifiedBackend(scope).tmux.tail(scope, lines, cwd),
+      diagnostics: async (scope, cwd) => this.verifiedBackend(scope).tmux.diagnostics(scope, cwd),
       sendInput: (scope, input, cwd, active2) => this.verifiedBackend(scope).tmux.sendInput?.(scope, input, cwd, active2) ?? Promise.resolve(false),
       sendCommand: (scope, command, cwd, active2) => this.verifiedBackend(scope).tmux.sendCommand?.(scope, command, cwd, active2) ?? Promise.resolve(false),
       interrupt: (scope, cwd, options) => this.verifiedBackend(scope).tmux.interrupt(scope, cwd, options)
@@ -26955,12 +27156,19 @@ var PreferredStructuredAdapter = class {
   }
   unverifiedPane(scope) {
     const target = this.targets.get(scope);
-    return new Error(`\u65E0\u6CD5\u786E\u8BA4 ${target.sessionName}:${target.paneId} \u4E2D\u7684\u539F\u4F1A\u8BDD${target.structured?.threadId ? ` ${target.structured.threadId}` : ""}\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u672A\u5411\u5176\u4ED6\u4F1A\u8BDD\u53D1\u9001\u64CD\u4F5C\u3002`);
+    return new UnverifiedTmuxBindingError(`\u65E0\u6CD5\u786E\u8BA4 ${target.sessionName}:${target.paneId} \u4E2D\u7684\u539F\u4F1A\u8BDD${target.structured?.threadId ? ` ${target.structured.threadId}` : ""}\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u672A\u5411\u5176\u4ED6\u4F1A\u8BDD\u53D1\u9001\u64CD\u4F5C\u3002`);
   }
   forScope(scope) {
     const current = this.current(scope);
     const selected = this.selected(scope, current);
     const identity2 = current?.structured;
+    const bound2 = this.targets.has(scope);
+    const isCurrentControlTarget = (scopeId) => {
+      if (scopeId !== scope || this.targets.has(scopeId) !== bound2) return false;
+      if (!bound2) return true;
+      const now = this.current(scopeId)?.structured;
+      return !!now?.endpoint && now.endpoint === identity2?.endpoint && now.threadId === identity2?.threadId;
+    };
     return {
       id: this.id,
       displayName: this.displayName,
@@ -26971,14 +27179,16 @@ var PreferredStructuredAdapter = class {
       runSide: (options) => this.runSide(options),
       ...selected.structuredControl ? {
         structuredControl: async (scopeId, input) => {
-          const now = this.current(scopeId)?.structured;
-          if (this.targets.has(scopeId) && (!now?.endpoint || now.endpoint !== identity2?.endpoint || now.threadId !== identity2?.threadId)) {
+          if (!isCurrentControlTarget(scopeId)) {
             throw new Error("pane \u4E2D\u7684\u4F1A\u8BDD\u5DF2\u7ECF\u6539\u53D8\uFF0C\u65E7\u9009\u62E9\u672A\u53D1\u9001\u3002\u8BF7\u4F7F\u7528\u5F53\u524D\u4F1A\u8BDD\u7684\u65B0\u5361\u7247\u3002");
           }
           return selected.structuredControl(scopeId, input);
         },
-        structuredReady: (scopeId) => selected.structuredReady?.(scopeId) ?? false,
-        structuredQuestion: (scopeId) => selected.structuredQuestion?.(scopeId)
+        structuredReady: (scopeId) => isCurrentControlTarget(scopeId) && (selected.structuredReady?.(scopeId) ?? false),
+        structuredQuestion: (scopeId) => {
+          const question = selected.structuredQuestion?.(scopeId);
+          return question && isCurrentControlTarget(scopeId) && selected.structuredReady?.(scopeId) !== false ? question : void 0;
+        }
       } : {}
     };
   }
@@ -28898,11 +29108,11 @@ function presentBlocks(blocks) {
     } : {}
   };
 }
-function activityCardBody(activity, maxBytes = ACTIVITY_CARD_BODY_MAX_BYTES) {
-  return foldActivityContent(compactActivityContent(activity.content, maxBytes), maxBytes);
+function activityCardBody(activity, maxBytes2 = ACTIVITY_CARD_BODY_MAX_BYTES) {
+  return foldActivityContent(compactActivityContent(activity.content, maxBytes2), maxBytes2);
 }
-function activityTextBody(activity, maxBytes = ACTIVITY_TEXT_BODY_MAX_BYTES) {
-  return foldActivityContent(compactActivityContent(activity.content, maxBytes), maxBytes);
+function activityTextBody(activity, maxBytes2 = ACTIVITY_TEXT_BODY_MAX_BYTES) {
+  return foldActivityContent(compactActivityContent(activity.content, maxBytes2), maxBytes2);
 }
 function activitySummaryLabel(summary) {
   const parts = [];
@@ -28941,8 +29151,8 @@ function summarizeActivity(content) {
   }
   return summary;
 }
-function compactActivityContent(content, maxBytes) {
-  if (!Number.isFinite(maxBytes)) return content;
+function compactActivityContent(content, maxBytes2) {
+  if (!Number.isFinite(maxBytes2)) return content;
   const entries = content.split(/\n{2,}/u).filter((entry2) => entry2.trim());
   if (entries.length < 2) return content;
   const compacted = [];
@@ -29219,10 +29429,10 @@ function longestBacktickRun(input) {
 function escapeRegExp2(input) {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function foldActivityContent(content, maxBytes) {
-  if (Buffer.byteLength(content, "utf8") <= maxBytes) return content;
-  const head = utf8Head(content, Math.floor(maxBytes * 0.42));
-  const tail = utf8Tail(content, Math.floor(maxBytes * 0.42));
+function foldActivityContent(content, maxBytes2) {
+  if (Buffer.byteLength(content, "utf8") <= maxBytes2) return content;
+  const head = utf8Head(content, Math.floor(maxBytes2 * 0.42));
+  const tail = utf8Tail(content, Math.floor(maxBytes2 * 0.42));
   const dropped = Math.max(0, Buffer.byteLength(content, "utf8") - Buffer.byteLength(head, "utf8") - Buffer.byteLength(tail, "utf8"));
   return `${head}
 
@@ -29230,25 +29440,25 @@ _\u2026 ${dropped} \u5B57\u8282\u6267\u884C\u6D3B\u52A8\u5DF2\u6298\u53E0\uFF08\
 
 ${tail}`;
 }
-function utf8Head(input, maxBytes) {
+function utf8Head(input, maxBytes2) {
   let bytes = 0;
   let output = "";
   for (const char of input) {
     const size = Buffer.byteLength(char, "utf8");
-    if (bytes + size > maxBytes) break;
+    if (bytes + size > maxBytes2) break;
     output += char;
     bytes += size;
   }
   return output;
 }
-function utf8Tail(input, maxBytes) {
+function utf8Tail(input, maxBytes2) {
   let bytes = 0;
   const output = [];
   const chars = Array.from(input);
   for (let index = chars.length - 1; index >= 0; index -= 1) {
     const char = chars[index];
     const size = Buffer.byteLength(char, "utf8");
-    if (bytes + size > maxBytes) break;
+    if (bytes + size > maxBytes2) break;
     output.push(char);
     bytes += size;
   }
@@ -29775,7 +29985,7 @@ function finalizeIfRunning(state) {
 
 // src/session/history.ts
 import { createReadStream as createReadStream2 } from "fs";
-import { readdir as readdir11, stat as stat10 } from "fs/promises";
+import { readdir as readdir11, stat as stat9 } from "fs/promises";
 import { homedir as homedir16 } from "os";
 import { join as join49 } from "path";
 import { createInterface as createInterface7 } from "readline";
@@ -29832,7 +30042,7 @@ async function listRecentSessions(cwd, limit = 5) {
     jsonls.map(async (f) => {
       const path = join49(dir, f);
       try {
-        const st = await stat10(path);
+        const st = await stat9(path);
         return { file: f, path, mtime: st.mtimeMs };
       } catch {
         return null;
@@ -30273,6 +30483,10 @@ var handlers = {
   "/invite": handleInvite,
   "/remove": handleRemove
 };
+function isBridgeCommand(content) {
+  const name = content.trimStart().split(/\s+/u, 1)[0];
+  return !!name && Object.hasOwn(handlers, name);
+}
 var ADMIN_COMMANDS = /* @__PURE__ */ new Set([
   "/account",
   "/config",
@@ -31060,9 +31274,14 @@ async function handleStop(args, ctx) {
     const fallbackScope = targetScope ? scope : effectiveScope;
     const fallbackCwd = ctx.workspaces.cwdFor(fallbackScope) ?? ctx.controls.profileConfig.workspaces.default;
     if (!sideOnly && ctx.lifecycleTarget !== "side" && ctx.agent.tmux.diagnostics) {
-      durableSideDetected = await boundedStopSideDiagnostic(
-        ctx.agent.tmux.diagnostics(fallbackScope, fallbackCwd)
-      );
+      try {
+        durableSideDetected = await boundedStopSideDiagnostic(() => ctx.agent.tmux?.diagnostics?.(fallbackScope, fallbackCwd));
+      } catch (error) {
+        if (error instanceof UnverifiedTmuxBindingError) {
+          await reply(ctx, "\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD\u3002\u672A\u53D1\u9001\u505C\u6B62\u64CD\u4F5C\uFF0C\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u7528 `/tmux status` \u67E5\u770B\u3002");
+          return;
+        }
+      }
     }
     const explicitSide = sideOnly || ctx.lifecycleTarget === "side";
     const durableTargets = explicitSide ? ["side"] : durableSideDetected ? ["side", "main"] : ["main"];
@@ -31082,6 +31301,10 @@ async function handleStop(args, ctx) {
           else stoppedMain = true;
         }
       } catch (err) {
+        if (err instanceof UnverifiedTmuxBindingError) {
+          await reply(ctx, "\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD\u3002\u672A\u518D\u53D1\u9001\u505C\u6B62\u64CD\u4F5C\uFF0C\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u7528 `/tmux status` \u67E5\u770B\u3002");
+          return;
+        }
         log.info("command", "durable-stop-fallback-failed", {
           scope: fallbackScope,
           err: err instanceof Error ? err.message : String(err)
@@ -31107,7 +31330,7 @@ async function boundedStopSideDiagnostic(operation) {
   let timer;
   try {
     const diagnostics = await Promise.race([
-      operation.catch(() => void 0),
+      Promise.resolve().then(operation),
       new Promise((resolve14) => {
         timer = setTimeout(() => resolve14(void 0), 1500);
       })
@@ -31856,7 +32079,8 @@ function formatDoctorEchoStatus(echoText, state) {
 }
 async function handleHelp(_args, ctx) {
   const card = helpCard(ctx.agent.displayName);
-  await ctx.channel.send(ctx.msg.chatId, { card }, commandReplyOptions(ctx));
+  const receipt = await ctx.channel.send(ctx.msg.chatId, { card }, commandReplyOptions(ctx));
+  if (receipt?.messageId) log.info("outbound", "help-sent", { chatType: ctx.msg.chatType });
 }
 async function handleAccount(args, ctx) {
   const sub = args.trim().split(/\s+/)[0] ?? "";
@@ -33581,14 +33805,14 @@ function parseAnswerBlocks(input) {
 function answerHasStructuredBlocks(input) {
   return parseAnswerBlocks(input).some((block) => block.kind !== "markdown");
 }
-function splitAnswerForDelivery(input, maxBytes = DEFAULT_CARD_CHUNK_BYTES) {
+function splitAnswerForDelivery(input, maxBytes2 = DEFAULT_CARD_CHUNK_BYTES) {
   const blocks = parseAnswerBlocks(input);
   if (blocks.length === 0) return [];
-  const limit = Math.max(256, maxBytes - CARD_OVERHEAD_BYTES);
+  const limit = Math.max(256, maxBytes2 - CARD_OVERHEAD_BYTES);
   const fragments = blocks.flatMap((block) => splitBlock(block, limit));
   const chunks = [];
   let current = [];
-  const safeMaxBytes = Math.max(800, maxBytes - 256);
+  const safeMaxBytes = Math.max(800, maxBytes2 - 256);
   const fits = (candidate) => Buffer.byteLength(JSON.stringify(answerCard(candidate, 1, 999)), "utf8") <= safeMaxBytes;
   for (const fragment of fragments) {
     const candidate = [...current, fragment];
@@ -33687,8 +33911,8 @@ function fencedText(content, language) {
   return `${fence}${language ?? "text"}
 ${content}${suffix}${fence}`;
 }
-function splitBlock(block, maxBytes) {
-  const safeMaxBytes = Math.max(800, maxBytes - 256);
+function splitBlock(block, maxBytes2) {
+  const safeMaxBytes = Math.max(800, maxBytes2 - 256);
   if (Buffer.byteLength(JSON.stringify(answerCard([block], 1, 999)), "utf8") <= safeMaxBytes) {
     return [block];
   }
@@ -33718,7 +33942,7 @@ function splitBlock(block, maxBytes) {
   pushCurrent();
   return parts.length > 0 ? parts : [{ ...block, content: "" }];
 }
-function splitLongLine(line, block, maxBytes) {
+function splitLongLine(line, block, maxBytes2) {
   const pieces = [];
   let rest = Array.from(line);
   while (rest.length > 0) {
@@ -33728,7 +33952,7 @@ function splitLongLine(line, block, maxBytes) {
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
       const candidate = { ...block, content: rest.slice(0, mid).join("") };
-      if (Buffer.byteLength(JSON.stringify(answerCard([candidate], 1, 999)), "utf8") <= maxBytes) {
+      if (Buffer.byteLength(JSON.stringify(answerCard([candidate], 1, 999)), "utf8") <= maxBytes2) {
         best = mid;
         low = mid + 1;
       } else {
@@ -33871,9 +34095,9 @@ function renderText(state, options = {}) {
   }
   return enforceTextByteBudget(parts.join("\n\n"), options.maxBytes ?? EFFECTIVE_BUDGET);
 }
-function splitTextForDelivery(text2, maxBytes = 12e3) {
+function splitTextForDelivery(text2, maxBytes2 = 12e3) {
   if (!text2.trim()) return [];
-  if (!Number.isFinite(maxBytes) || Buffer.byteLength(text2, "utf8") <= maxBytes) {
+  if (!Number.isFinite(maxBytes2) || Buffer.byteLength(text2, "utf8") <= maxBytes2) {
     return [text2];
   }
   const chunks = [];
@@ -33884,7 +34108,7 @@ function splitTextForDelivery(text2, maxBytes = 12e3) {
     const candidate = current ? `${current}
 
 ${trimmed}` : trimmed;
-    if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
+    if (Buffer.byteLength(candidate, "utf8") <= maxBytes2) {
       current = candidate;
       return;
     }
@@ -33892,11 +34116,11 @@ ${trimmed}` : trimmed;
       chunks.push(current);
       current = "";
     }
-    if (Buffer.byteLength(trimmed, "utf8") <= maxBytes) {
+    if (Buffer.byteLength(trimmed, "utf8") <= maxBytes2) {
       current = trimmed;
       return;
     }
-    const pieces = splitOversizedMarkdownPiece(trimmed, maxBytes);
+    const pieces = splitOversizedMarkdownPiece(trimmed, maxBytes2);
     chunks.push(...pieces.slice(0, -1));
     current = pieces.at(-1) ?? "";
   };
@@ -33904,15 +34128,15 @@ ${trimmed}` : trimmed;
   if (current) chunks.push(current);
   return chunks;
 }
-function splitOversizedMarkdownPiece(input, maxBytes) {
+function splitOversizedMarkdownPiece(input, maxBytes2) {
   const pieces = [];
   let remaining = input;
   while (remaining) {
-    if (Buffer.byteLength(remaining, "utf8") <= maxBytes) {
+    if (Buffer.byteLength(remaining, "utf8") <= maxBytes2) {
       pieces.push(remaining);
       break;
     }
-    const head = utf8Head2(remaining, maxBytes);
+    const head = utf8Head2(remaining, maxBytes2);
     let cut = head.lastIndexOf("\n");
     if (cut <= 0) cut = head.length;
     const piece = remaining.slice(0, cut).trim();
@@ -33930,9 +34154,9 @@ function activityQuote(activity, content) {
     ...content.split("\n").map((line) => `> ${line}`)
   ].join("\n");
 }
-function enforceTextByteBudget(text2, maxBytes) {
+function enforceTextByteBudget(text2, maxBytes2) {
   const totalBytes = Buffer.byteLength(text2, "utf8");
-  if (!Number.isFinite(maxBytes) || totalBytes <= maxBytes) return text2;
+  if (!Number.isFinite(maxBytes2) || totalBytes <= maxBytes2) return text2;
   const head = utf8Head2(text2, TEXT_HEAD_BYTE_BUDGET);
   const headBytes = Buffer.byteLength(head, "utf8");
   let tail = "";
@@ -33946,7 +34170,7 @@ function enforceTextByteBudget(text2, maxBytes) {
 ${marker}
 
 `, "utf8");
-    const tailBudget = Math.max(0, maxBytes - headBytes - separatorBytes);
+    const tailBudget = Math.max(0, maxBytes2 - headBytes - separatorBytes);
     tail = utf8Tail2(text2, tailBudget);
   }
   const tailBytes = Buffer.byteLength(tail, "utf8");
@@ -33957,25 +34181,25 @@ ${marker}
 
 ${tail}`;
 }
-function utf8Head2(input, maxBytes) {
+function utf8Head2(input, maxBytes2) {
   let bytes = 0;
   let out = "";
   for (const char of input) {
     const next = Buffer.byteLength(char, "utf8");
-    if (bytes + next > maxBytes) break;
+    if (bytes + next > maxBytes2) break;
     out += char;
     bytes += next;
   }
   return out;
 }
-function utf8Tail2(input, maxBytes) {
+function utf8Tail2(input, maxBytes2) {
   let bytes = 0;
   const out = [];
   const chars = Array.from(input);
   for (let index = chars.length - 1; index >= 0; index -= 1) {
     const char = chars[index];
     const next = Buffer.byteLength(char, "utf8");
-    if (bytes + next > maxBytes) break;
+    if (bytes + next > maxBytes2) break;
     out.push(char);
     bytes += next;
   }
@@ -34002,7 +34226,7 @@ init_logger();
 // src/media/cache.ts
 import { createHash as createHash20, randomUUID as randomUUID8 } from "crypto";
 import { createWriteStream as createWriteStream2 } from "fs";
-import { chmod as chmod11, lstat as lstat11, mkdir as mkdir33, readdir as readdir12, rename as rename4, rm as rm18, stat as stat11 } from "fs/promises";
+import { chmod as chmod11, lstat as lstat11, mkdir as mkdir33, readdir as readdir12, rename as rename4, rm as rm18, stat as stat10 } from "fs/promises";
 import { basename as basename11, join as join51 } from "path";
 import { Transform } from "stream";
 import { pipeline } from "stream/promises";
@@ -34192,14 +34416,14 @@ var MediaCache = class {
         continue;
       }
       requestedCount++;
-      const maxBytes = Math.min(policy.maxFileBytes, policy.maxBytes - acceptedBytes, resource.type === "image" ? policy.imageMaxBytes : Infinity);
-      const limitReason = maxBytes === policy.maxFileBytes ? "file-too-large" : resource.type === "image" && maxBytes === policy.imageMaxBytes ? "image-too-large" : "run-too-large";
-      if (maxBytes <= 0) {
+      const maxBytes2 = Math.min(policy.maxFileBytes, policy.maxBytes - acceptedBytes, resource.type === "image" ? policy.imageMaxBytes : Infinity);
+      const limitReason = maxBytes2 === policy.maxFileBytes ? "file-too-large" : resource.type === "image" && maxBytes2 === policy.imageMaxBytes ? "image-too-large" : "run-too-large";
+      if (maxBytes2 <= 0) {
         normalized.push(failure2(limitReason));
         continue;
       }
       try {
-        const file = await this.resolveOne(item, maxBytes);
+        const file = await this.resolveOne(item, maxBytes2);
         normalized.push(file);
         if (file.decision === "accepted") acceptedBytes += file.size;
       } catch (err) {
@@ -34219,7 +34443,7 @@ var MediaCache = class {
     }
     return normalized;
   }
-  async resolveOne(item, maxBytes) {
+  async resolveOne(item, maxBytes2) {
     const { messageId, resource: r } = item;
     const kind = r.type;
     const tmpPath = join51(this.rootDir, `.tmp-${randomUUID8()}`);
@@ -34229,7 +34453,7 @@ var MediaCache = class {
       let size = 0;
       const meter = new Transform({ transform(chunk, _encoding, done) {
         size += chunk.length;
-        if (size > maxBytes) {
+        if (size > maxBytes2) {
           done(new AttachmentTooLarge());
           return;
         }
@@ -34242,7 +34466,7 @@ var MediaCache = class {
       const mime = typeof rawMime === "string" && rawMime.split(";", 1)[0]?.trim().toLowerCase() || defaultMime(kind);
       const absPath = join51(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
       const candidate = { absPath, kind, size, mime, hash, source: "lark", sourceMessageId: messageId, sourceFileKey: r.fileKey, originalName: r.fileName };
-      const [result] = normalizeAttachments([candidate], { maxBytes, maxFileBytes: maxBytes, imageMaxBytes: maxBytes });
+      const [result] = normalizeAttachments([candidate], { maxBytes: maxBytes2, maxFileBytes: maxBytes2, imageMaxBytes: maxBytes2 });
       if (result.decision === "accepted") await rename4(tmpPath, absPath);
       return result;
     } finally {
@@ -34252,7 +34476,7 @@ var MediaCache = class {
 };
 async function gcMediaCache(maxAgeMs, root = paths.mediaDir) {
   try {
-    await stat11(root);
+    await stat10(root);
   } catch {
     return;
   }
@@ -34261,7 +34485,7 @@ async function gcMediaCache(maxAgeMs, root = paths.mediaDir) {
   const files = await listFiles(root);
   for (const p4 of files) {
     try {
-      const st = await stat11(p4);
+      const st = await stat10(p4);
       if (st.isFile() && st.mtimeMs < cutoff) {
         await rm18(p4);
         removed++;
@@ -34298,22 +34522,22 @@ async function listFiles(root) {
 }
 var AttachmentTooLarge = class extends Error {
 };
-async function enforceCacheMaxBytes(root, maxBytes, protectedPaths) {
-  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return;
+async function enforceCacheMaxBytes(root, maxBytes2, protectedPaths) {
+  if (!Number.isFinite(maxBytes2) || maxBytes2 <= 0) return;
   const files = (await Promise.all((await listFiles(root)).filter((path) => !basename11(path).startsWith(".tmp-")).map(async (path) => {
-    const file = await stat11(path).catch(() => void 0);
+    const file = await stat10(path).catch(() => void 0);
     return file ? [{ path, size: file.size, mtimeMs: file.mtimeMs }] : [];
   }))).flat();
   let total = files.reduce((sum, file) => sum + file.size, 0);
   for (const file of files.filter((item) => !protectedPaths.has(item.path)).sort((a, b) => a.mtimeMs - b.mtimeMs)) {
-    if (total <= maxBytes) break;
+    if (total <= maxBytes2) break;
     await rm18(file.path, { force: true });
     total -= file.size;
   }
 }
 
 // src/media/workspace.ts
-import { constants as constants3 } from "fs";
+import { constants as constants4 } from "fs";
 import { chmod as chmod12, copyFile as copyFile3, lstat as lstat12, mkdir as mkdir34, mkdtemp as mkdtemp3, realpath as realpath17, rm as rm19 } from "fs/promises";
 import { basename as basename12, join as join52 } from "path";
 async function stageWorkspaceFiles(cwdRealpath, attachments) {
@@ -34334,7 +34558,7 @@ async function stageWorkspaceFiles(cwdRealpath, attachments) {
       }
       const name = `${staged.length + 1}-${basename12(file.absPath)}`;
       const path = join52(batch, name);
-      await copyFile3(file.absPath, path, constants3.COPYFILE_EXCL);
+      await copyFile3(file.absPath, path, constants4.COPYFILE_EXCL);
       await chmod12(path, 384);
       staged.push({ ...file, absPath: path, path });
     }
@@ -36396,7 +36620,7 @@ async function removeReaction(channel, messageId, reactionId) {
 init_logger();
 init_atomic_write();
 import { randomBytes as randomBytes8 } from "crypto";
-import { constants as constants4 } from "fs";
+import { constants as constants5 } from "fs";
 import { lstat as lstat13, open as open8, realpath as realpath18 } from "fs/promises";
 import { basename as basename13, isAbsolute as isAbsolute13, relative as relative7, resolve as resolve12, sep as sep5 } from "path";
 var ExpiredGrantError = class extends Error {
@@ -36735,7 +36959,7 @@ var ArtifactBroker = class {
       if (!state.isFile() || state.nlink !== 1 || process.getuid && (state.uid !== process.getuid() || (state.mode & 63) !== 0)) {
         throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u6587\u4EF6");
       }
-      const handle = await open8(this.persistentStatePath, constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0));
+      const handle = await open8(this.persistentStatePath, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
       let raw;
       try {
         const opened = await handle.stat();
@@ -36873,11 +37097,14 @@ var ArtifactLifecycle = class {
 };
 
 // src/bot/inbound-message-ledger.ts
+init_logger();
 init_atomic_write();
 import { readFile as readFile34 } from "fs/promises";
 var FILE_VERSION2 = 1;
 var DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1e3;
 var DEFAULT_MAX_ENTRIES = 5e4;
+var InboundQueueFullError = class extends Error {
+};
 var InboundMessageLedger = class {
   constructor(path, options = {}) {
     this.path = path;
@@ -36886,7 +37113,9 @@ var InboundMessageLedger = class {
   path;
   options;
   entries = /* @__PURE__ */ new Map();
+  pending = /* @__PURE__ */ new Set();
   saving = Promise.resolve();
+  urgentWrite;
   async load() {
     if (!this.path) return;
     try {
@@ -36897,7 +37126,7 @@ var InboundMessageLedger = class {
           this.entries.set(messageId, acceptedAt);
         }
       }
-      this.prune(this.now());
+      this.prune(this.entries, this.now());
       await this.flush();
     } catch (err) {
       if (err.code !== "ENOENT") throw err;
@@ -36911,14 +37140,40 @@ var InboundMessageLedger = class {
    * /stop appear unresponsive.
    */
   async claim(messageId, options = {}) {
-    if (!messageId) return true;
+    if (!messageId) throw new Error("Cannot claim an inbound message without an ID");
     const now = this.now();
-    this.prune(now);
-    if (this.entries.has(messageId) || options.legacyMessageId && this.entries.has(options.legacyMessageId)) return false;
-    this.entries.set(messageId, now);
-    this.prune(now);
-    this.schedulePersist();
-    if (options.waitForPersist !== false) await this.flush();
+    this.prune(this.entries, now);
+    const claimed = (id) => this.entries.has(id) || this.pending.has(id);
+    if (claimed(messageId) || options.legacyMessageId && claimed(options.legacyMessageId)) return false;
+    const urgent = options.waitForPersist === false;
+    if (urgent || !this.path) this.remember(messageId, now);
+    if (!this.path) return true;
+    if (urgent && this.urgentWrite) return true;
+    if (!urgent && this.pending.size >= this.maxEntries()) throw new InboundQueueFullError("Inbound receipt write queue is full");
+    if (!urgent) this.pending.add(messageId);
+    const persist = async () => {
+      try {
+        if (urgent) this.urgentWrite = void 0;
+        const acceptedAt = this.now();
+        const snapshot = new Map(this.entries);
+        if (!urgent) snapshot.set(messageId, acceptedAt);
+        this.prune(snapshot, acceptedAt);
+        const file = { version: FILE_VERSION2, entries: Object.fromEntries(snapshot) };
+        await writeFileAtomic(this.path, `${JSON.stringify(file, null, 2)}
+`, { mode: 384 });
+        if (!urgent) this.remember(messageId, acceptedAt);
+      } finally {
+        if (!urgent) this.pending.delete(messageId);
+      }
+    };
+    const attempt = this.saving.then(persist, persist);
+    this.saving = attempt;
+    if (urgent) {
+      this.urgentWrite = attempt;
+      void attempt.catch((error) => log.warn("intake", "urgent-receipt-write-failed", { code: error.code ?? "unknown" }));
+    } else {
+      await attempt;
+    }
     return true;
   }
   async flush() {
@@ -36936,25 +37191,19 @@ var InboundMessageLedger = class {
   maxEntries() {
     return this.options.maxEntries ?? DEFAULT_MAX_ENTRIES;
   }
-  prune(now) {
-    const oldest = now - this.retentionMs();
-    for (const [messageId, acceptedAt] of this.entries) {
-      if (acceptedAt < oldest) this.entries.delete(messageId);
-    }
-    if (this.entries.size <= this.maxEntries()) return;
-    const oldestFirst = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    const excess = this.entries.size - this.maxEntries();
-    for (const [messageId] of oldestFirst.slice(0, excess)) this.entries.delete(messageId);
+  remember(messageId, acceptedAt) {
+    this.entries.set(messageId, acceptedAt);
+    this.prune(this.entries, this.now());
   }
-  schedulePersist() {
-    if (!this.path) return;
-    this.saving = this.saving.then(async () => {
-      const entries = Object.fromEntries(this.entries);
-      await writeFileAtomic(this.path, `${JSON.stringify({ version: FILE_VERSION2, entries }, null, 2)}
-`, {
-        mode: 384
-      });
-    });
+  prune(entries, now) {
+    const oldest = now - this.retentionMs();
+    for (const [messageId, acceptedAt] of entries) {
+      if (acceptedAt < oldest) entries.delete(messageId);
+    }
+    if (entries.size <= this.maxEntries()) return;
+    const oldestFirst = [...entries.entries()].sort((left, right) => left[1] - right[1]);
+    const excess = entries.size - this.maxEntries();
+    for (const [messageId] of oldestFirst.slice(0, excess)) entries.delete(messageId);
   }
 };
 
@@ -37619,7 +37868,9 @@ function buildQuietLogger() {
     },
     warn: (...args) => log.warn("sdk", "warn", { args: stringifyArgs(args) }),
     info: (...args) => log.info("sdk", "info", { args: stringifyArgs(args) }),
-    debug: () => {
+    debug: (message2) => {
+      const skipped = typeof message2 === "string" && /^safety: drop (stale|duplicate|in-flight) message /u.exec(message2);
+      if (skipped) log.info("intake", "sdk-skipped", { reason: skipped[1] });
     },
     trace: () => {
     }
@@ -37751,6 +38002,7 @@ async function startChannel(deps) {
   let artifactBroker;
   const startupInbox = new ChannelStartupInbox();
   const artifactAccount = `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`;
+  const intakeNoticeTimes = /* @__PURE__ */ new Map();
   const pending = new PendingQueue(DEBOUNCE_MS, (scope, batch) => {
     const firstMsg = batch[0];
     if (!firstMsg) return;
@@ -37765,7 +38017,7 @@ async function startChannel(deps) {
         msgId: firstMsg.messageId
       });
       try {
-        const resolvedMode = await chatModeCache.resolve(channel, firstMsg.chatId);
+        const resolvedMode = firstMsg.chatType === "p2p" ? "p2p" : await chatModeCache.resolve(channel, firstMsg.chatId);
         const mode = firstMsg.threadId ? "topic" : resolvedMode;
         if (firstMsg.threadId && resolvedMode !== "topic") {
           chatModeCache.invalidate(firstMsg.chatId);
@@ -37818,7 +38070,12 @@ async function startChannel(deps) {
           });
         }
       } catch (err) {
-        log.fail("flush", err);
+        const cause = err instanceof SpawnFailed ? err.cause : err;
+        if (cause instanceof UnverifiedTmuxBindingError) {
+          await reportUnverifiedPane({ channel, controls, intakeNoticeTimes }, batch.at(-1) ?? firstMsg);
+        } else {
+          log.fail("flush", err);
+        }
       } finally {
         if (ownsQueueBlock) pending.unblock(scope);
         log.info("flush", "end");
@@ -37848,9 +38105,13 @@ async function startChannel(deps) {
         allowLocalFileRoot,
         inboundMessages,
         inboundAccount: artifactAccount,
+        intakeNoticeTimes,
         callbackAuth
       })
-    ).catch((err) => log.fail("intake", err));
+    ).catch(async (err) => {
+      if (err instanceof UnverifiedTmuxBindingError) await reportUnverifiedPane({ channel, controls, intakeNoticeTimes }, msg);
+      else log.fail("intake", err);
+    });
   };
   const receiveComment = async (evt, key) => {
     await withTrace({ chatId: "comment" }, async () => {
@@ -37859,7 +38120,10 @@ async function startChannel(deps) {
     }).catch((err) => log.fail("comment", err));
   };
   channel.on({
-    message: (msg) => startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : void 0, msg, () => receiveMessage(msg)),
+    message: (msg) => {
+      log.info("intake", "received", { chatType: msg.chatType, ready: startupInbox.ready });
+      return startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : void 0, msg, () => receiveMessage(msg));
+    },
     reject: (evt) => {
       log.info("intake", "reject", { chatId: evt.chatId, reason: evt.reason });
     },
@@ -38062,6 +38326,35 @@ async function sendNonAllowedGroupHint(channel, chatId, replyToMessageId) {
     await channel.send(chatId, { text: text2 });
   }
 }
+async function reportReceiptFailure(deps, msg, error) {
+  const code = error?.code;
+  const storageCodes = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EROFS", "EISDIR", "ENOTDIR", "ENOENT", "EIO", "EBUSY", "EMFILE", "ENFILE"];
+  const queueFull = error instanceof InboundQueueFullError;
+  log.warn("intake", queueFull ? "receipt-queue-full" : "receipt-write-failed", { code: code && storageCodes.includes(code) ? code : "unknown", chatType: msg.chatType });
+  await sendIntakeNotice(deps, msg, "receipt", queueFull ? "Bridge \u6536\u4EF6\u961F\u5217\u5DF2\u6EE1\uFF0C\u672C\u6B21\u8BF7\u6C42\u672A\u6267\u884C\u3002\u8BF7\u7A0D\u540E\u91CD\u65B0\u53D1\u9001\u3002" : "Bridge \u6536\u5230\u4E86\u6D88\u606F\uFF0C\u4F46\u4FDD\u5B58\u6536\u4EF6\u8BB0\u5F55\u5931\u8D25\uFF0C\u672C\u6B21\u8BF7\u6C42\u672A\u6267\u884C\u3002\u8BF7\u7BA1\u7406\u5458\u68C0\u67E5\u78C1\u76D8\u7A7A\u95F4\u3001\u914D\u989D\u548C\u76EE\u5F55\u5199\u6743\u9650\uFF0C\u4FEE\u590D\u540E\u91CD\u65B0\u53D1\u9001\u3002");
+}
+async function reportUnverifiedPane(deps, msg) {
+  log.warn("intake", "pane-unverified", { chatType: msg.chatType });
+  await sendIntakeNotice(deps, msg, "pane", "\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF0C\u672C\u6761\u6D88\u606F\u672A\u4EA4\u7ED9\u4EE3\u7406\uFF0C\u4E5F\u4E0D\u4F1A\u8F6C\u5230\u5176\u4ED6\u4F1A\u8BDD\u3002\u8BF7\u7528 /tmux status \u67E5\u770B\uFF1B\u56DE\u5230\u7EC8\u7AEF\u63A5\u56DE\u539F\u7EBF\u7A0B\u540E\uFF0C\u518D\u91CD\u65B0\u53D1\u9001\u672C\u6761\u6D88\u606F\u3002");
+}
+async function sendIntakeNotice({ channel, controls, intakeNoticeTimes }, msg, kind, text2) {
+  const permitted = msg.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, msg.senderId).ok : (msg.mentionedBot || !getRequireMentionInGroup(controls.cfg)) && canUseGroup(controls.profileConfig, controls, msg.chatId, msg.senderId).ok;
+  if (!permitted || !msg.messageId) return;
+  const now = Date.now();
+  const scope = `${kind}:${msg.chatId}:${msg.threadId ?? ""}`;
+  for (const [key, time] of intakeNoticeTimes) if (now - time >= 6e4) intakeNoticeTimes.delete(key);
+  if (intakeNoticeTimes.has(scope) || intakeNoticeTimes.size >= 64) return;
+  intakeNoticeTimes.set(scope, now);
+  try {
+    const reply2 = await channel.rawClient.im.v1.message.reply({
+      path: { message_id: msg.messageId },
+      data: { msg_type: "text", content: JSON.stringify({ text: text2 }), ...msg.threadId ? { reply_in_thread: true } : {} }
+    });
+    if (!reply2.data?.message_id) log.warn("intake", "notice-unconfirmed", { kind });
+  } catch {
+    log.warn("intake", "notice-unconfirmed", { kind });
+  }
+}
 async function intakeMessage(deps) {
   const {
     callbackAuth,
@@ -38088,13 +38381,24 @@ async function intakeMessage(deps) {
   const msg = normalizedContent === rawMsg.content ? rawMsg : { ...rawMsg, content: normalizedContent };
   const earlyRoute = rewriteAgentCommandMessage(msg, controls.profileConfig.agentKind);
   const isImmediateStop = /^\/stop(?:\s|$)/iu.test(earlyRoute.msg.content.trim());
-  const receiptKey = msg.messageId ? inboundEventKey(inboundAccount, "message", msg.messageId) : "";
-  if (!await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId })) {
+  if (!msg.messageId) {
+    log.warn("intake", "missing-message-id");
+    return;
+  }
+  const receiptKey = inboundEventKey(inboundAccount, "message", msg.messageId);
+  let claimed;
+  try {
+    claimed = await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId });
+  } catch (error) {
+    await reportReceiptFailure(deps, msg, error);
+    return;
+  }
+  if (!claimed) {
     log.info("intake", "duplicate-message-suppressed", { msgId: msg.messageId, chatId: msg.chatId });
     return;
   }
   const preview2 = msg.content.length > 80 ? `${msg.content.slice(0, 80)}\u2026` : msg.content;
-  const resolvedMode = isImmediateStop ? msg.chatType === "p2p" ? "p2p" : msg.threadId ? "topic" : "group" : await chatModeCache.resolve(channel, msg.chatId);
+  const resolvedMode = msg.chatType === "p2p" ? "p2p" : isImmediateStop ? msg.threadId ? "topic" : "group" : await chatModeCache.resolve(channel, msg.chatId);
   let threadId = msg.threadId;
   if (!threadId && resolvedMode === "topic") {
     threadId = await lookupMessageThreadId(channel, msg.messageId);
@@ -38117,7 +38421,6 @@ async function intakeMessage(deps) {
     });
   }
   let scope = chatMode === "topic" && threadId ? `${msg.chatId}:${threadId}` : msg.chatId;
-  let agent = rootAgent.forScope?.(scope) ?? rootAgent;
   log.info("intake", "enter", {
     scope,
     chatType: msg.chatType,
@@ -38148,6 +38451,9 @@ async function intakeMessage(deps) {
     return;
   }
   const route = rewriteAgentCommandMessage(emsg, controls.profileConfig.agentKind);
+  const bridgeCommand = !route.forceNative && isBridgeCommand(route.msg.content) && !/^\/model(?:\s|$)/u.test(route.msg.content.trim());
+  const readsBridgeState = bridgeCommand && /^\/(?:help|status|tmux)(?:\s|$)/u.test(route.msg.content.trim());
+  let agent = readsBridgeState ? rootAgent : rootAgent.forScope?.(scope) ?? rootAgent;
   if (/^\/recover(?:\s|$)/iu.test(route.msg.content.trim()) && (agent.id === "dsh" || agent.id === "claude" || !agent.structuredControl)) {
     const markdown2 = agent.id === "dsh" ? "DeepSeek Harness \u8BF7\u7528 /stop \u505C\u6B62\u4EFB\u52A1\uFF0C\u786E\u8BA4\u7ED3\u675F\u540E\u518D\u53D1\u4E00\u6761\u6D88\u606F\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u3002" : "/recover \u9002\u7528\u4E8E Codex \u7ED3\u6784\u5316\u4F1A\u8BDD\u3002";
     await channel.send(msg.chatId, { markdown: markdown2 }, {
@@ -38229,11 +38535,13 @@ async function intakeMessage(deps) {
     );
     return;
   }
-  const structuredQuestion = agent.structuredQuestion?.(scope);
-  if (structuredQuestion && !emsg.resources.length && !route.forceNative && !route.msg.content.trimStart().startsWith("/")) {
-    route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
-    route.forceNative = true;
-    route.nativeMode = "control";
+  if (!emsg.resources.length && !route.forceNative && !isSlashCommandText(route.msg.content)) {
+    const structuredQuestion = agent.structuredQuestion?.(scope);
+    if (structuredQuestion) {
+      route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
+      route.forceNative = true;
+      route.nativeMode = "control";
+    }
   }
   if (route.nativeMode === "control" && !threadId) {
     const recovery = recoverLiveControlScope(
@@ -38312,15 +38620,27 @@ async function intakeMessage(deps) {
       });
     }
   }
-  const pickerActive = agent.structuredControl ? (await agent.tmux?.diagnostics?.(scope))?.phase === "picker" : Boolean(liveInteractionState(sessions, liveInteractionByScope, scope));
-  const fastLifecycleCommand = /^\/stop(?:\s|$)/iu.test(route.msg.content.trim()) || route.nativeMode === "side" || route.nativeMode === "side-exit";
-  const existingSideState = fastLifecycleCommand || route.nativeMode === "control" ? sideConversationState(sideConversationByScope, scope) : await refreshSideConversationState(
-    sideConversationByScope,
-    scope,
-    agent,
-    workspaces,
-    controls
-  );
+  const refreshSide = !bridgeCommand && route.nativeMode !== "side" && route.nativeMode !== "side-exit" && route.nativeMode !== "control";
+  let terminal;
+  if (!bridgeCommand && agent.tmux?.diagnostics && (agent.structuredControl || refreshSide)) {
+    const cwd = workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default;
+    try {
+      terminal = await withBoundedTerminalDiagnostic(() => agent.tmux?.diagnostics?.(scope, cwd), 2e3);
+    } catch (error) {
+      if (error instanceof UnverifiedTmuxBindingError) {
+        await reportUnverifiedPane(deps, emsg);
+        return;
+      }
+      log.fail("intake", error, { step: "terminal-check" });
+    }
+    if (!terminal && agent.structuredControl) {
+      log.warn("intake", "terminal-check-unavailable");
+      await sendIntakeNotice(deps, emsg, "pane", "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u5F53\u524D\u7EC8\u7AEF\u72B6\u6001\uFF0C\u672C\u6761\u6D88\u606F\u672A\u63D0\u4EA4\u3002\u8BF7\u7528 /status \u68C0\u67E5\u540E\u91CD\u8BD5\u3002");
+      return;
+    }
+  }
+  const pickerActive = !bridgeCommand && (agent.structuredControl ? terminal?.phase === "picker" : Boolean(liveInteractionState(sessions, liveInteractionByScope, scope)));
+  const existingSideState = !refreshSide ? sideConversationState(sideConversationByScope, scope) : applySideConversationDiagnostics(sideConversationByScope, scope, terminal);
   const pickerFollowup = pickerActive && !emsg.resources.length ? normalizeLivePickerFollowup(route.msg.content) : void 0;
   const sideCommandRequested = route.nativeMode === "side";
   if (sideCommandRequested) {
@@ -38364,7 +38684,7 @@ async function intakeMessage(deps) {
     );
     return;
   }
-  if (!route.forceNative && !nativeModelCommand && !pickerFollowup) {
+  if (!route.forceNative && !nativeModelCommand && !pickerFollowup && isBridgeCommand(routedMsg.content)) {
     const stopCommand = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim());
     const sideTransitionPending = existingSideState?.phase === "opening" || existingSideState?.phase === "closing";
     const lifecycleTarget = stopCommand && (Boolean(activeRuns.getSide(scope)) || sideTransitionPending || activeRuns.scopesForChat(msg.chatId).some((candidate) => Boolean(activeRuns.getSide(candidate))) || lifecycleScopes.some((candidate) => {
@@ -38381,7 +38701,7 @@ async function intakeMessage(deps) {
       agent,
       activeRuns,
       sessionCatalog,
-      ...stopCommand ? { sessionCatalogIdentity: void 0 } : {
+      ...stopCommand || /^\/(?:help|tmux)(?:\s|$)/u.test(routedMsg.content.trim()) ? { sessionCatalogIdentity: void 0 } : {
         sessionCatalogIdentity: await commandSessionCatalogIdentity({
           msg: emsg,
           scope,
@@ -38399,8 +38719,11 @@ async function intakeMessage(deps) {
       allowLocalFileRoot,
       liveDiagnostics: async () => {
         const cwd = workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default;
-        const live = await agent.tmux?.diagnostics?.(scope, cwd);
         const tmux = await agent.tmux?.status(scope, cwd);
+        const live = tmux?.state === "invalid" ? void 0 : await withBoundedTerminalDiagnostic(
+          () => agent.tmux?.diagnostics?.(scope, cwd),
+          2e3
+        ).catch(() => void 0);
         const queued = pending.snapshot(scope)[0];
         const active2 = activeRuns.get(scope) ?? activeRuns.getSide(scope);
         const picker = liveInteractionState(sessions, liveInteractionByScope, scope);
@@ -38480,13 +38803,16 @@ async function intakeMessage(deps) {
   let pickerDiagnosticsAvailable = false;
   if (nativeInputMode === "control" && !explicitInterruptControl && activeControlHandle && agent.tmux?.diagnostics) {
     pickerDiagnosticsAvailable = true;
-    const diagnostics = await withBoundedSideDiagnostic(
-      agent.tmux.diagnostics(
+    const diagnostics = await withBoundedTerminalDiagnostic(
+      () => agent.tmux?.diagnostics?.(
         scope,
         workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default
       ),
       2e3
-    );
+    ).catch((error) => {
+      if (error instanceof UnverifiedTmuxBindingError) throw error;
+      return void 0;
+    });
     if (diagnostics) {
       terminalPickerActive = diagnostics.phase === "picker";
     } else {
@@ -38837,10 +39163,10 @@ async function recoverSideConversationScope(input) {
       const cwd = cwdByScope.get(candidate) ?? input.workspaces.cwdFor(candidate) ?? input.controls.profileConfig.workspaces.default;
       let diagnostics;
       if (input.agent.tmux?.diagnostics && cwd) {
-        diagnostics = await withBoundedSideDiagnostic(
-          input.agent.tmux.diagnostics(candidate, cwd),
+        diagnostics = await withBoundedTerminalDiagnostic(
+          () => input.agent.tmux?.diagnostics?.(candidate, cwd),
           5e3
-        );
+        ).catch(() => void 0);
       }
       const rememberedSide = Boolean(
         remembered2 && (remembered2.phase === "active" || remembered2.phase === "closing")
@@ -38863,11 +39189,11 @@ async function recoverSideConversationScope(input) {
   }
   return { scope: selected };
 }
-async function withBoundedSideDiagnostic(operation, timeoutMs) {
+async function withBoundedTerminalDiagnostic(operation, timeoutMs) {
   let timer;
   try {
     return await Promise.race([
-      operation.catch(() => void 0),
+      Promise.resolve().then(operation),
       new Promise((resolve14) => {
         timer = setTimeout(() => resolve14(void 0), timeoutMs);
       })
@@ -38890,15 +39216,8 @@ function saveSideConversationState(map, scope, phase, generation) {
 function clearSideConversationState(map, scope) {
   map.delete(scope);
 }
-async function refreshSideConversationState(map, scope, agent, workspaces, controls) {
+function applySideConversationDiagnostics(map, scope, diagnostics) {
   const state = sideConversationState(map, scope);
-  const diagnostics = await agent.tmux?.diagnostics?.(
-    scope,
-    workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default
-  ).catch((err) => {
-    log.info("agent-live", "side-state-refresh-failed", { scope, err: String(err) });
-    return void 0;
-  });
   if (diagnostics?.sideConversation === true) {
     if (state?.phase === "closed") return state;
     return saveSideConversationState(map, scope, "active", state?.generation);
@@ -38920,7 +39239,10 @@ async function refreshSideConversationState(map, scope, agent, workspaces, contr
 }
 async function reconcileSideConversationState(input) {
   const before = sideConversationState(input.map, input.scope);
-  const diagnostics = await input.agent.tmux?.diagnostics?.(input.scope, input.cwd).catch((err) => {
+  const diagnostics = await withBoundedTerminalDiagnostic(
+    () => input.agent.tmux?.diagnostics?.(input.scope, input.cwd),
+    2e3
+  ).catch((err) => {
     log.info("agent-live", "side-state-reconcile-failed", {
       scope: input.scope,
       err: String(err)
@@ -42133,7 +42455,7 @@ function formatAgo3(ms) {
 
 // src/cli/commands/agent-sendfile.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import { constants as constants5 } from "fs";
+import { constants as constants6 } from "fs";
 import { lstat as lstat14, open as open10, realpath as realpath19 } from "fs/promises";
 import { connect as connect4 } from "net";
 import { dirname as dirname30, isAbsolute as isAbsolute14, join as join54, relative as relative8, sep as sep6 } from "path";
@@ -42256,7 +42578,7 @@ async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   try {
     const info = await lstat14(statePath);
     if (!info.isFile() || info.nlink !== 1 || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) return void 0;
-    const file = await open10(statePath, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
+    const file = await open10(statePath, constants6.O_RDONLY | (constants6.O_NOFOLLOW ?? 0));
     try {
       const actual = await file.stat();
       if (actual.dev !== info.dev || actual.ino !== info.ino || actual.size > 8 * 1024 * 1024) return void 0;
@@ -42914,14 +43236,14 @@ async function collectSubagentDiagnostics(input) {
       selectedRoute: {
         id: selection.route?.id ?? null,
         ...input.requestedRoute ? { source: "explicit" } : selection.route ? {
-          source: selection.route.source === "cc-switch" ? "cc-switch" : routeSelectionSource(input.config, ccSwitch, routeMapState.config)
+          source: routeSelectionSource(selection.route, input.config, ccSwitch, routeMapState.config)
         } : {},
         ...selection.error ? { error: redactSecrets(selection.error) } : {}
       },
       selectedWriteRoute: {
         id: writeSelection.route?.id ?? null,
         ...writeSelection.route ? {
-          source: writeSelection.route.source === "cc-switch" ? "cc-switch" : routeSelectionSource(input.config, ccSwitch, routeMapState.config, "workspace-write")
+          source: routeSelectionSource(writeSelection.route, input.config, ccSwitch, routeMapState.config, "workspace-write")
         } : {},
         ...writeSelection.error ? { error: redactSecrets(writeSelection.error) } : {}
       },
@@ -42998,7 +43320,8 @@ function describeCredentialState(config, env, provider) {
     missingEnvironment
   };
 }
-function routeSelectionSource(config, ccSwitch, map, access3 = "read-only") {
+function routeSelectionSource(route, config, ccSwitch, map, access3 = "read-only") {
+  if (route.source === "cc-switch" || route.source === "magpie") return route.source;
   if (config.routeMode === "manual") return "manual";
   const mapped = access3 === "workspace-write" ? map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.writeRoute : map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.readRoute;
   if ((config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex) && mapped) {
@@ -43870,13 +44193,11 @@ async function runSettings(options = {}) {
 }
 async function loadSettingsSnapshot(options = {}) {
   const env = options.env ?? process.env;
-  const paths2 = resolveAppPaths({
-    rootDir: env.LARK_CHANNEL_HOME,
-    profile: options.profile
-  });
-  const root = await loadRootConfig(paths2.configFile);
-  if (!root) throw new Error(`\u914D\u7F6E\u4E0D\u5B58\u5728\uFF1A${paths2.configFile}`);
-  const profileName = options.profile ?? root.activeProfile;
+  const { rootDir, configFile } = resolveAppPaths({ rootDir: env.LARK_CHANNEL_HOME });
+  const root = await loadRootConfig(configFile);
+  if (!root) throw new Error(`\u914D\u7F6E\u4E0D\u5B58\u5728\uFF1A${configFile}`);
+  const profileName = options.profile ?? await readActiveProfile(rootDir) ?? root.activeProfile;
+  const paths2 = resolveAppPaths({ rootDir, profile: profileName });
   const profile2 = root.profiles[profileName];
   if (!profile2) throw new Error(`profile \u4E0D\u5B58\u5728\uFF1A${profileName}`);
   const cwd = resolve13(options.cwd ?? profile2.workspaces.default ?? process.cwd());
@@ -43953,7 +44274,7 @@ async function loadSettingsSnapshot(options = {}) {
     },
     nextCommands: [
       `arg-bridge settings --profile ${profileName}`,
-      "arg-bridge doctor --json",
+      `arg-bridge doctor --profile ${profileName} --json`,
       `arg-bridge restart --profile ${profileName}`,
       "codex plugin marketplace add Utopia-V/mixagents",
       "codex plugin add mixagents-broker@mixagents"
@@ -44122,12 +44443,17 @@ init_profile_store();
 import { createHash as createHash24 } from "crypto";
 import { join as join58 } from "path";
 async function runDoctor(options = {}) {
-  const report = await loadDoctorReport(options);
+  if (options.messages) {
+    if (options.probeRoute !== void 0) throw new Error("--messages \u662F\u79BB\u7EBF\u8BCA\u65AD\uFF0C\u4E0D\u80FD\u4E0E --probe-route \u540C\u65F6\u4F7F\u7528\u3002");
+    const { runMessageDoctor: runMessageDoctor2 } = await Promise.resolve().then(() => (init_message_doctor(), message_doctor_exports));
+    return runMessageDoctor2(options);
+  }
+  const snapshot = await loadSettingsSnapshot(options);
+  const report = await buildDoctorReport2(options, snapshot);
   if (options.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}
 `);
   } else {
-    const snapshot = await loadSettingsSnapshot(options);
     process.stdout.write(`${formatSettings(snapshot)}
 `);
     process.stdout.write(
@@ -44139,8 +44465,7 @@ ${report.checks.map((check2) => `- [${check2.status}] ${check2.id}: ${check2.mes
   }
   if (report.status === "error") process.exitCode = 1;
 }
-async function loadDoctorReport(options = {}) {
-  const snapshot = await loadSettingsSnapshot(options);
+async function buildDoctorReport2(options, snapshot) {
   const diagnostics = snapshot.subagents.diagnostics;
   const explicitBroker = snapshot.subagents.config.mode === "broker";
   const brokerToolsDisabled = !snapshot.subagents.config.enabled || snapshot.subagents.config.mode === "off" || snapshot.subagents.config.mode === "fork";
@@ -44173,7 +44498,7 @@ async function loadDoctorReport(options = {}) {
   checks.push({
     id: "runtime-binding",
     status: brokerToolsDisabled || markerMatch === "bound" ? "pass" : "fail",
-    message: `markers=${diagnostics.runtime.brokerThreadMarkers.length} namespaceBound=${diagnostics.runtime.namespaceBound} hosts=${diagnostics.runtime.appServerHosts} liveHosts=${diagnostics.runtime.liveAppServerHosts} liveIdentifiedHosts=${diagnostics.runtime.liveIdentifiedAppServerHosts} state=${diagnostics.runtime.profileScopedStateDir ?? "(none)"} match=${markerMatch}`
+    message: `markers=${diagnostics.runtime.brokerThreadMarkers.length} namespaceBound=${diagnostics.runtime.namespaceBound} hosts=${diagnostics.runtime.appServerHosts} liveHosts=${diagnostics.runtime.liveAppServerHosts} liveIdentifiedHosts=${diagnostics.runtime.liveIdentifiedAppServerHosts} state=${diagnostics.runtime.profileScopedStateDir ?? "(none)"} match=${markerMatch}` + (markerMatch === "bound" || brokerToolsDisabled ? "" : "\uFF1B\u8FD9\u662F\u5B50\u4EE3\u7406\u5DE5\u5177\u7684\u8FD0\u884C\u72B6\u6001\uFF0C\u4E0D\u662F\u98DE\u4E66\u6536\u4EF6\u68C0\u67E5\u3002\u8BF7\u5B9E\u9645\u53D1\u9001 /help\uFF0C\u518D\u8FD0\u884C doctor --messages\u3002")
   });
   checks.push({
     id: "main-provider",
@@ -44276,7 +44601,7 @@ async function loadDoctorReport(options = {}) {
   });
   let probe2;
   if (options.probeRoute) {
-    probe2 = await probeSubagentRoute(options, options.probeRoute);
+    probe2 = await probeSubagentRoute(options, options.probeRoute, snapshot.profile);
     const probeCheck = {
       id: "route-generation",
       status: probe2.status === "pass" ? "pass" : "fail",
@@ -44361,21 +44686,20 @@ async function loadDoctorReport(options = {}) {
     checks
   };
 }
-async function probeSubagentRoute(options, requestedRoute) {
+async function probeSubagentRoute(options, requestedRoute, profileName) {
   const env = options.env ?? process.env;
   const paths2 = resolveAppPaths({
     rootDir: env.LARK_CHANNEL_HOME,
-    profile: options.profile
+    profile: profileName
   });
   const root = await loadRootConfig(paths2.configFile);
-  const profileName = options.profile ?? root?.activeProfile;
-  const profile2 = profileName ? root?.profiles[profileName] : void 0;
-  if (!root || !profile2 || !profileName) {
+  const profile2 = root?.profiles[profileName];
+  if (!profile2) {
     return {
       requestedRoute,
       status: "fail",
       access: "read-only",
-      error: `profile \u4E0D\u5B58\u5728\uFF1A${profileName ?? "(active-profile)"}`,
+      error: `profile \u4E0D\u5B58\u5728\uFF1A${profileName}`,
       errorClass: "unknown",
       note: "explicit-paid-request; no fallback or replay"
     };
@@ -44746,7 +45070,7 @@ program.command("codex [thread]").description("Alias for `native`/`native <threa
 program.command("settings").description("Open the guided cc-switch/MixAgents/Project RSI settings flow").option("--profile <name>", "profile to inspect or edit (defaults to active profile)").option("--json", "print a machine-readable, secret-free snapshot without prompting").action(async (opts) => {
   await runSettings(opts);
 });
-program.command("doctor").description("Diagnose cc-switch, MixAgents routes, credentials presence and Project RSI").option("--profile <name>", "profile to diagnose (defaults to active profile)").option("--json", "print a machine-readable, secret-free report").option("--probe-route <id>", "explicitly spend one read-only Broker request on this route; never falls back").action(async (opts) => {
+program.command("doctor").description("Diagnose cc-switch, MixAgents routes, credentials presence and Project RSI").option("--profile <name>", "profile to diagnose (defaults to active profile)").option("--json", "print a machine-readable, secret-free report").option("--messages", "inspect recent local Feishu message activity without connecting or running an agent").option("--probe-route <id>", "explicitly spend one read-only Broker request on this route; never falls back").action(async (opts) => {
   await runDoctor(opts);
 });
 program.command("run").description("Run the bridge in the foreground (was `start` in older versions)").option("-c, --config <path>", "path to config file").option("--profile <name>", "profile name to run").option("--agent <kind>", "agent kind for a new profile (claude, codex, or dsh)").option("--workspace <path>", "initial working directory for first-run profile bootstrap").option("--app-id <id>", "use an existing Lark/Feishu app instead of QR app creation").option("--app-secret <secret>", "App Secret for --app-id; prefer interactive input on shared machines").option("--tenant <tenant>", "tenant for --app-id (feishu or lark; default feishu)").option("--skip-check-lark-cli", "skip lark-cli pre-flight check (auto-install + bind)").action(async (opts) => {

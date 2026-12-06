@@ -10,6 +10,8 @@ import { createDefaultProfileConfig } from '../../src/config/profile-schema';
 import { SessionStore } from '../../src/session/store';
 import { WorkspaceStore } from '../../src/workspace/store';
 import { FakeAgentAdapter } from '../helpers/fake-agent';
+import * as atomic from '../../src/platform/atomic-write';
+import { log } from '../../src/core/logger';
 import { createFakeChannel } from '../helpers/fake-channel';
 import { createTmpProfile } from '../helpers/tmp-profile';
 import { runAgentSendFile } from '../../src/cli/commands/agent-sendfile';
@@ -90,7 +92,8 @@ async function setup() {
     return bridge;
   };
   const previous = fakeChannel('previous', order);
-  const first = await start(previous);
+  const initialAgent = new FakeAgentAdapter({ id: 'claude' });
+  const first = await start(previous, undefined, initialAgent);
   const lease = await lifecycle.acquire(previous.typed, async () => true, undefined, 'feishu:app-a');
   cleanups.push(() => lease.release());
   const grant = lease.broker.issue({
@@ -99,7 +102,7 @@ async function setup() {
   });
   await lease.broker.flush();
   await lease.release();
-  return { ...tmp, lifecycle, socketPath, statePath, order, previous, first, lease, grant, start };
+  return { ...tmp, lifecycle, socketPath, statePath, order, previous, first, initialAgent, lease, grant, start };
 }
 
 function message(messageId: string): NormalizedMessage {
@@ -109,6 +112,49 @@ function message(messageId: string): NormalizedMessage {
 function comment(commentId: string): CommentEvent {
   return { fileToken: 'doc-private', fileType: 'unsupported-test', commentId, replyId: 'reply-original', operator: { openId: 'owner' }, mentionedBot: true, timestamp: Date.now() };
 }
+
+it('notifies only authorized recipients on a receipt write failure and answers new DM and group commands after recovery', async () => {
+  const harness = await setup();
+  const { channel, handlers, send } = harness.previous;
+  const raw = channel.rawClient.im.v1.message;
+  const notice = vi.spyOn(raw, 'reply');
+  const create = vi.spyOn(raw, 'create');
+  const info = vi.spyOn(log, 'info');
+  const warn = vi.spyOn(log, 'warn');
+  const file = join(harness.profile, 'inbound-message-ledger.json');
+  const write = atomic.writeFileAtomic;
+  let full = true;
+  vi.spyOn(atomic, 'writeFileAtomic').mockImplementation(async (path, ...args) => {
+    if (full && path === file) throw Object.assign(new Error('private fixture path'), { code: 'EDQUOT' });
+    return write(path, ...args);
+  });
+  const dm = message('dm-during-failure');
+  const group = { ...dm, chatType: 'group' as const, chatId: 'group', threadId: 'topic', messageId: 'group-during-failure', mentionedBot: true };
+  await handlers.message!(dm);
+  await handlers.message!({ ...dm, messageId: 'another-dm' });
+  await handlers.message!({ ...dm, chatId: 'other-dm', senderId: 'stranger', messageId: 'not-authorized' });
+  await handlers.message!({ ...group, chatId: 'other-group', senderId: 'stranger', messageId: 'group-not-authorized' });
+  await handlers.message!({ ...group, mentionedBot: false, messageId: 'not-mentioned' });
+  await handlers.message!(group);
+  expect(notice.mock.calls.map(([params]) => params)).toEqual([
+    { path: { message_id: dm.messageId }, data: { msg_type: 'text', content: expect.stringContaining('本次请求未执行') } },
+    { path: { message_id: group.messageId }, data: { msg_type: 'text', content: expect.stringContaining('本次请求未执行'), reply_in_thread: true } },
+  ]);
+  expect(create).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith('intake', 'receipt-write-failed', { chatType: 'p2p', code: 'EDQUOT' });
+  expect(harness.first.inboundMessages.size()).toBe(0);
+  full = false;
+  await handlers.message!(message('new-dm'));
+  expect(channel.getChatMode).not.toHaveBeenCalled();
+  await handlers.message!({ ...group, messageId: 'new-group' });
+  await handlers.message!({ ...group, messageId: 'new-group' });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledWith(dm.chatId, { card: expect.anything() }, { replyTo: 'new-dm' });
+  expect(send).toHaveBeenCalledWith(group.chatId, { card: expect.anything() }, { replyTo: 'new-group', replyInThread: true });
+  expect(info).toHaveBeenCalledWith('outbound', 'help-sent', { chatType: 'group' });
+  expect(harness.initialAgent.runOptions).toHaveLength(0);
+});
 
 function request(grant: ArtifactDeliveryGrant, workspace: string, caption?: string): Promise<{ ok: boolean; message: string; code?: string }> {
   return new Promise((resolve, reject) => {

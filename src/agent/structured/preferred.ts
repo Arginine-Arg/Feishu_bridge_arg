@@ -7,6 +7,13 @@ import { listTmuxAgentPanes, type AgentTmuxControl, type TmuxPaneTarget } from '
 import { findResumedStructuredPane, listStructuredTmuxPanes, sameTmuxPath } from './tmux-discovery';
 import { writeFileAtomic } from '../../platform/atomic-write';
 
+export class UnverifiedTmuxBindingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnverifiedTmuxBindingError';
+  }
+}
+
 /** Choose once before submission. An uncertain submission never gets replayed
  * through another transport. Ordinary native processes keep their own writer. */
 export class PreferredStructuredAdapter implements AgentAdapter {
@@ -79,7 +86,7 @@ export class PreferredStructuredAdapter implements AgentAdapter {
         const current = this.current(scope);
         if (!current) {
           const protocol = saved.structured?.endpoint ? await this.structured.tmux!.status(scope, cwd) : undefined;
-          return { state: 'invalid', target: saved, message: protocol?.message ?? 'pane 已退出 agent；绑定保留，等待手动 resume', replyDelivery: protocol?.replyDelivery };
+          return { state: 'invalid', target: saved, message: protocol?.message ?? '无法确认绑定的原终端会话；绑定保留，等待接回原线程', replyDelivery: protocol?.replyDelivery };
         }
         if (current.structured?.endpoint) {
           const protocol = await this.structured.tmux!.status(scope, cwd);
@@ -87,8 +94,8 @@ export class PreferredStructuredAdapter implements AgentAdapter {
         }
         return { state: 'external', target: current, message: 'live fallback: native process has no shared endpoint' };
       },
-      tail: (scope, lines, cwd) => this.verifiedBackend(scope).tmux!.tail!(scope, lines, cwd),
-      diagnostics: (scope, cwd) => this.verifiedBackend(scope).tmux!.diagnostics!(scope, cwd),
+      tail: async (scope, lines, cwd) => this.verifiedBackend(scope).tmux!.tail!(scope, lines, cwd),
+      diagnostics: async (scope, cwd) => this.verifiedBackend(scope).tmux!.diagnostics!(scope, cwd),
       sendInput: (scope, input, cwd, active) => this.verifiedBackend(scope).tmux!.sendInput?.(scope, input, cwd, active) ?? Promise.resolve(false),
       sendCommand: (scope, command, cwd, active) =>
         this.verifiedBackend(scope).tmux!.sendCommand?.(scope, command, cwd, active) ?? Promise.resolve(false),
@@ -118,14 +125,21 @@ export class PreferredStructuredAdapter implements AgentAdapter {
     if (this.targets.has(scope) && !pane) throw this.unverifiedPane(scope);
     return this.selected(scope, pane);
   }
-  private unverifiedPane(scope: string): Error {
+  private unverifiedPane(scope: string): UnverifiedTmuxBindingError {
     const target = this.targets.get(scope)!;
-    return new Error(`无法确认 ${target.sessionName}:${target.paneId} 中的原会话${target.structured?.threadId ? ` ${target.structured.threadId}` : ''}。绑定已保留；未向其他会话发送操作。`);
+    return new UnverifiedTmuxBindingError(`无法确认 ${target.sessionName}:${target.paneId} 中的原会话${target.structured?.threadId ? ` ${target.structured.threadId}` : ''}。绑定已保留；未向其他会话发送操作。`);
   }
   forScope(scope: string): AgentAdapter {
     const current = this.current(scope);
     const selected = this.selected(scope, current);
     const identity = current?.structured;
+    const bound = this.targets.has(scope);
+    const isCurrentControlTarget = (scopeId: string): boolean => {
+      if (scopeId !== scope || this.targets.has(scopeId) !== bound) return false;
+      if (!bound) return true;
+      const now = this.current(scopeId)?.structured;
+      return !!now?.endpoint && now.endpoint === identity?.endpoint && now.threadId === identity?.threadId;
+    };
     return {
       id: this.id, displayName: this.displayName, tmux: this.tmux,
       isAvailable: () => selected.isAvailable(),
@@ -133,14 +147,17 @@ export class PreferredStructuredAdapter implements AgentAdapter {
       run: options => this.run(options), runSide: options => this.runSide(options),
       ...(selected.structuredControl ? {
         structuredControl: async (scopeId: string, input: string) => {
-          const now = this.current(scopeId)?.structured;
-          if (this.targets.has(scopeId) && (!now?.endpoint || now.endpoint !== identity?.endpoint || now.threadId !== identity?.threadId)) {
+          if (!isCurrentControlTarget(scopeId)) {
             throw new Error('pane 中的会话已经改变，旧选择未发送。请使用当前会话的新卡片。');
           }
           return selected.structuredControl!(scopeId, input);
         },
-        structuredReady: (scopeId: string) => selected.structuredReady?.(scopeId) ?? false,
-        structuredQuestion: (scopeId: string) => selected.structuredQuestion?.(scopeId),
+        structuredReady: (scopeId: string) => isCurrentControlTarget(scopeId) && (selected.structuredReady?.(scopeId) ?? false),
+        structuredQuestion: (scopeId: string) => {
+          const question = selected.structuredQuestion?.(scopeId);
+          return question && isCurrentControlTarget(scopeId) && selected.structuredReady?.(scopeId) !== false
+            ? question : undefined;
+        },
       } : {}),
     };
   }

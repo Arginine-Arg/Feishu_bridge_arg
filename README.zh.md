@@ -241,6 +241,7 @@ arg-bridge native --bridge <thread-id> --follow-current-provider [--profile <nam
 arg-bridge codex [thread] [--profile <name>]
 arg-bridge settings --profile codex [--json]
 arg-bridge doctor --profile codex --json
+arg-bridge doctor --profile codex --messages
 arg-bridge doctor --profile codex --json --probe-route <broker-route>
 arg-bridge ps
 arg-bridge kill <id|#>
@@ -725,7 +726,11 @@ grep '"event":"enter"' ~/.lark-channel/profiles/<profile>/logs/bridge-$(date +%Y
 
 ## 常见问题
 
-**bot 没反应 / agent 不回复**：通常是本机 `claude` 或 `codex` CLI 没登录，或者当前会话指向了不存在的工作目录。发 `/status` 看当前状态；`/new` 重开会话往往就好。
+**bot 显示已连接，但群聊和私聊都没回复。** 在私聊用机器人所有者账号发送一条新的 `/help`，在群里实际 `@机器人` 并发 `/help`。这是 Bridge 的帮助卡，不调用模型，也不需要重新绑定 tmux。随后在运行这个机器人的主机执行 `arg-bridge doctor --profile codex --messages`（可加 `--json`）。它只读取所选 profile 最近 10 分钟、最多 256 KiB 的日志，显示收到、被拒绝、排队和发送等阶段，不输出正文、聊天 ID 或密钥。
+
+「已连接」是启动时的连接确认；「附件通道可连接」仅指本机附件服务。两者都不能证明某条飞书消息已送达。如果没有收件证据，先核对当前应用是否以长连接接收并已发布 `im.message.receive_v1` 事件，以及有无其他机器连接同一应用。若报写收件记录失败，按错误码检查磁盘空间、用户配额和目录写权限，修好后发一条新消息，无需删除记录或换会话。若报权限拒绝，检查机器人所有者或允许名单，不要为排障开放所有群。若 `/help` 正常但普通消息不回，再检查当前工作目录、会话和模型。
+
+**提示“无法确认绑定的原终端会话”。** `/help`、`/status` 和 `/tmux status` 不需要当前终端可用。Bridge 保留原绑定，不会把任务发到同一个 pane 里的另一条线程。在原 tmux pane 和工作目录接回原线程，再发一条新消息；之前未提交的消息不会自动重发。若原 pane 已不存在，由管理员核对实际线程后再用 `/tmux list` 和 `/tmux bind` 选择目标。
 
 **agent 子进程假死（卡片停在最后一帧不动）**：支持 idle 探活。agent 一段时间没输出就会被 SIGTERM kill，卡片末尾会标出自动终止原因。默认关闭。开启方式：`/config` 设全局值（分钟），或 `/timeout 10` 只对当前会话生效；`/timeout off` 关掉当前会话的探活；`/timeout default` 清掉会话覆盖，回退到全局设置。
 

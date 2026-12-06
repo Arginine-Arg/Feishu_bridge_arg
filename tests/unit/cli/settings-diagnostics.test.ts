@@ -16,6 +16,7 @@ import {
 import {
   createRootConfig,
   saveRootConfig,
+  writeActiveProfile,
 } from '../../../src/config/profile-store';
 import { parseProviderTable } from '../../../src/integrations/cc-switch';
 import { supportsLegacyInstalledMixAgentsBroker } from '../../../src/agent/subagents/mixagents';
@@ -82,6 +83,40 @@ async function setup(options: { mcp: boolean }) {
 }
 
 describe('arg-bridge settings and doctor', () => {
+  it('reads host state and suggests commands for the same profile as the daemon', async () => {
+    const context = await setup({ mcp: false });
+    const root = createRootConfig('codex', context.profile);
+    root.profiles.alternate = { ...context.profile, workspaces: { ...context.profile.workspaces, default: context.root } };
+    await saveRootConfig(root, resolveAppPaths({ rootDir: context.root }).configFile);
+    Object.assign(context.env, { PATH: '', CODEX_HOME: join(context.root, 'fixture-codex-home') });
+
+    for (const profile of ['codex', 'alternate', 'claude']) {
+      const directory = join(context.root, 'profiles', profile, 'structured');
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, 'app-server-registry.json'), JSON.stringify({ version: 1, hosts: [{
+        directory, binary: 'fixture', pid: process.pid, fingerprint: {},
+        runtimeIdentity: { codexProviderId: `${profile}-marker`, recordedAt: 1 },
+      }] }));
+    }
+    const check = async (expected: string, profile?: string) => {
+      const opts = { env: context.env, profile };
+      const snapshot = await loadSettingsSnapshot(opts);
+      const report = await loadDoctorReport(opts);
+      const directory = join(context.root, 'profiles', expected, 'structured');
+      expect(snapshot.profile).toBe(expected);
+      expect(snapshot.subagents.diagnostics.runtime.profileScopedStateDir).toBe(directory);
+      expect(snapshot.nextCommands).toContain(`arg-bridge doctor --profile ${expected} --json`);
+      expect(snapshot.mainProvider.running).toMatchObject([{ codexProviderId: `${expected}-marker` }]);
+      expect(report.profile).toBe(expected);
+      expect(report.mainProvider.running).toEqual(snapshot.mainProvider.running);
+      expect(report.checks.some(check => check.message.includes(`state=${directory}`))).toBe(true);
+    };
+    await check('codex');
+    await writeActiveProfile(context.root, 'alternate');
+    await check('alternate');
+    await check('codex', 'codex');
+  });
+
   it('parses both cc-switch table border styles without reading API URL cells', () => {
     expect(parseProviderTable([
       '│   ┆ default        ┆ lixin           ┆ https://example.invalid/v1 │',
@@ -255,8 +290,14 @@ describe('arg-bridge settings and doctor', () => {
 
   it('runs a paid route probe only when explicitly requested and never falls back', async () => {
     const context = await setup({ mcp: true });
+    const root = createRootConfig('unselected', {
+      ...context.profile,
+      subagents: { ...context.profile.subagents!, mixagents: { mcpCommand: 'wrong-profile-must-not-run' } },
+    });
+    root.profiles.codex = context.profile;
+    await saveRootConfig(root, resolveAppPaths({ rootDir: context.root }).configFile);
+    await writeActiveProfile(context.root, 'codex');
     const passed = await loadDoctorReport({
-      profile: 'codex',
       env: context.env,
       json: true,
       probeRoute: 'read-a',

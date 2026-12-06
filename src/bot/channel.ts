@@ -22,6 +22,7 @@ import {
   type BridgePromptTopicMessage,
 } from '../agent/prompt';
 import type { AgentAdapter, AgentEvent, LiveSessionDiagnostics } from '../agent/types';
+import { UnverifiedTmuxBindingError } from '../agent/structured/preferred';
 import {
   AGENT_INPUT_CALLBACK_ACTION,
   BRIDGE_CALLBACK_MARKER,
@@ -59,7 +60,7 @@ import {
   type RunState,
 } from '../card/run-state';
 import { renderText, splitTextForDelivery } from '../card/text-renderer';
-import { saveProfileModelPreferences, tryHandleCommand, type Controls } from '../commands';
+import { isBridgeCommand, saveProfileModelPreferences, tryHandleCommand, type Controls } from '../commands';
 import type { AppConfig, CodexReasoningEffort } from '../config/schema';
 import {
   getAgentSessionMode,
@@ -86,6 +87,7 @@ import { canRunAdminCommand, canUseDm, canUseGroup } from '../policy/access';
 import { resolveWorkingDirectory } from '../policy/workspace';
 import type { ScopeContext } from '../policy/run-policy';
 import { createOwnerRefreshController } from '../policy/owner';
+import { SpawnFailed } from '../runtime/errors';
 import { RunExecutor } from '../runtime/run-executor';
 import type { SessionCatalog } from '../session/catalog';
 import type { OutputMode, SessionStore } from '../session/store';
@@ -105,7 +107,7 @@ import { addWorkingReaction, removeReaction } from './reaction';
 import { fetchKnownChats } from './lark-info';
 import type { ArtifactBroker } from './artifact-broker';
 import { ArtifactLifecycle } from './artifact-lifecycle';
-import { InboundMessageLedger } from './inbound-message-ledger';
+import { InboundMessageLedger, InboundQueueFullError } from './inbound-message-ledger';
 import { ChannelStartupInbox, commentEventKey, inboundEventKey } from './channel-startup-inbox';
 import { RunEventGate, SerializedDelivery } from './run-delivery';
 import { acknowledgedStream } from './acknowledged-stream';
@@ -222,7 +224,10 @@ function buildQuietLogger(): {
     },
     warn: (...args: unknown[]) => log.warn('sdk', 'warn', { args: stringifyArgs(args) }),
     info: (...args: unknown[]) => log.info('sdk', 'info', { args: stringifyArgs(args) }),
-    debug: () => {},
+    debug: (message: unknown) => {
+      const skipped = typeof message === 'string' && /^safety: drop (stale|duplicate|in-flight) message /u.exec(message);
+      if (skipped) log.info('intake', 'sdk-skipped', { reason: skipped[1] });
+    },
     trace: () => {},
   };
 }
@@ -406,6 +411,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   let artifactBroker: ArtifactBroker;
   const startupInbox = new ChannelStartupInbox();
   const artifactAccount = `${cfg.accounts.app.tenant}:${cfg.accounts.app.id}`;
+  const intakeNoticeTimes = new Map<string, number>();
 
   // Pending → run handoff: while a run is active on a chat, block its pending
   // queue so messages keep accumulating without flushing. When the run ends,
@@ -437,7 +443,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         msgId: firstMsg.messageId,
       });
       try {
-        const resolvedMode = await chatModeCache.resolve(channel, firstMsg.chatId);
+        const resolvedMode = firstMsg.chatType === 'p2p' ? 'p2p' : await chatModeCache.resolve(channel, firstMsg.chatId);
         // Feishu/Lark converted topic groups may still resolve as `group` from
         // the chat info API/cache, while message events already carry threadId.
         // Treat threadId as authoritative for IM messages so scope and replies
@@ -499,7 +505,12 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           });
         }
       } catch (err) {
-        log.fail('flush', err);
+        const cause = err instanceof SpawnFailed ? err.cause : err;
+        if (cause instanceof UnverifiedTmuxBindingError) {
+          await reportUnverifiedPane({ channel, controls, intakeNoticeTimes }, batch.at(-1) ?? firstMsg);
+        } else {
+          log.fail('flush', err);
+        }
       } finally {
         if (ownsQueueBlock) pending.unblock(scope);
         log.info('flush', 'end');
@@ -531,9 +542,13 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         allowLocalFileRoot,
         inboundMessages,
         inboundAccount: artifactAccount,
+        intakeNoticeTimes,
         callbackAuth,
       }),
-    ).catch((err) => log.fail('intake', err));
+    ).catch(async err => {
+      if (err instanceof UnverifiedTmuxBindingError) await reportUnverifiedPane({ channel, controls, intakeNoticeTimes }, msg);
+      else log.fail('intake', err);
+    });
   };
   const receiveComment = async (evt: CommentEvent, key: string | undefined) => {
     await withTrace({ chatId: 'comment' }, async () => {
@@ -543,7 +558,10 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   };
 
   channel.on({
-    message: msg => startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : undefined, msg, () => receiveMessage(msg)),
+    message: msg => {
+      log.info('intake', 'received', { chatType: msg.chatType, ready: startupInbox.ready });
+      return startupInbox.receive(msg.messageId ? `message:${msg.messageId}` : undefined, msg, () => receiveMessage(msg));
+    },
     reject: (evt) => {
       log.info('intake', 'reject', { chatId: evt.chatId, reason: evt.reason });
     },
@@ -793,6 +811,49 @@ interface IntakeDeps {
   allowLocalFileRoot: (root: string) => Promise<boolean>;
   inboundMessages: InboundMessageLedger;
   inboundAccount: string;
+  intakeNoticeTimes: Map<string, number>;
+}
+
+async function reportReceiptFailure(deps: IntakeDeps, msg: NormalizedMessage, error: unknown): Promise<void> {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const storageCodes = ['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EISDIR', 'ENOTDIR', 'ENOENT', 'EIO', 'EBUSY', 'EMFILE', 'ENFILE'];
+  const queueFull = error instanceof InboundQueueFullError;
+  log.warn('intake', queueFull ? 'receipt-queue-full' : 'receipt-write-failed', { code: code && storageCodes.includes(code) ? code : 'unknown', chatType: msg.chatType });
+  await sendIntakeNotice(deps, msg, 'receipt', queueFull
+    ? 'Bridge 收件队列已满，本次请求未执行。请稍后重新发送。'
+    : 'Bridge 收到了消息，但保存收件记录失败，本次请求未执行。请管理员检查磁盘空间、配额和目录写权限，修复后重新发送。');
+}
+
+async function reportUnverifiedPane(
+  deps: Pick<IntakeDeps, 'channel' | 'controls' | 'intakeNoticeTimes'>,
+  msg: NormalizedMessage,
+): Promise<void> {
+  log.warn('intake', 'pane-unverified', { chatType: msg.chatType });
+  await sendIntakeNotice(deps, msg, 'pane', '无法确认当前聊天绑定的原终端会话。绑定已保留，本条消息未交给代理，也不会转到其他会话。请用 /tmux status 查看；回到终端接回原线程后，再重新发送本条消息。');
+}
+
+async function sendIntakeNotice(
+  { channel, controls, intakeNoticeTimes }: Pick<IntakeDeps, 'channel' | 'controls' | 'intakeNoticeTimes'>,
+  msg: NormalizedMessage,
+  kind: 'receipt' | 'pane',
+  text: string,
+): Promise<void> {
+  const permitted = msg.chatType === 'p2p'
+    ? canUseDm(controls.profileConfig, controls, msg.senderId).ok
+    : (msg.mentionedBot || !getRequireMentionInGroup(controls.cfg)) && canUseGroup(controls.profileConfig, controls, msg.chatId, msg.senderId).ok;
+  if (!permitted || !msg.messageId) return;
+  const now = Date.now();
+  const scope = `${kind}:${msg.chatId}:${msg.threadId ?? ''}`;
+  for (const [key, time] of intakeNoticeTimes) if (now - time >= 60_000) intakeNoticeTimes.delete(key);
+  if (intakeNoticeTimes.has(scope) || intakeNoticeTimes.size >= 64) return;
+  intakeNoticeTimes.set(scope, now);
+  try {
+    const reply = await channel.rawClient.im.v1.message.reply({
+      path: { message_id: msg.messageId },
+      data: { msg_type: 'text', content: JSON.stringify({ text }), ...(msg.threadId ? { reply_in_thread: true } : {}) },
+    });
+    if (!reply.data?.message_id) log.warn('intake', 'notice-unconfirmed', { kind });
+  } catch { log.warn('intake', 'notice-unconfirmed', { kind }); }
 }
 
 type LogThreadModeOverride = (input: {
@@ -832,8 +893,16 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   // persistence flush before handling the command.
   const earlyRoute = rewriteAgentCommandMessage(msg, controls.profileConfig.agentKind);
   const isImmediateStop = /^\/stop(?:\s|$)/iu.test(earlyRoute.msg.content.trim());
-  const receiptKey = msg.messageId ? inboundEventKey(inboundAccount, 'message', msg.messageId) : '';
-  if (!(await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId }))) {
+  if (!msg.messageId) { log.warn('intake', 'missing-message-id'); return; }
+  const receiptKey = inboundEventKey(inboundAccount, 'message', msg.messageId);
+  let claimed: boolean;
+  try {
+    claimed = await inboundMessages.claim(receiptKey, { waitForPersist: !isImmediateStop, legacyMessageId: msg.messageId });
+  } catch (error) {
+    await reportReceiptFailure(deps, msg, error);
+    return;
+  }
+  if (!claimed) {
     log.info('intake', 'duplicate-message-suppressed', { msgId: msg.messageId, chatId: msg.chatId });
     return;
   }
@@ -843,12 +912,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   // A stop command must not wait for chat metadata. If the event contains a
   // thread id it still gets the correct topic scope; otherwise ActiveRuns can
   // recover an unambiguous topic scope by chat id below.
-  const resolvedMode = isImmediateStop
-    ? msg.chatType === 'p2p'
-      ? 'p2p' as const
-      : msg.threadId
-        ? 'topic' as const
-        : 'group' as const
+  const resolvedMode = msg.chatType === 'p2p' ? 'p2p'
+    : isImmediateStop ? (msg.threadId ? 'topic' : 'group')
     : await chatModeCache.resolve(channel, msg.chatId);
   // Feishu delivers a sizable fraction of topic-group message events without a
   // `thread_id` (notably the message that opens a new topic). We route topic
@@ -886,7 +951,6 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   let scope = chatMode === 'topic' && threadId
     ? `${msg.chatId}:${threadId}`
     : msg.chatId;
-  let agent = rootAgent.forScope?.(scope) ?? rootAgent;
   log.info('intake', 'enter', {
     scope,
     chatType: msg.chatType,
@@ -933,6 +997,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   }
 
   const route = rewriteAgentCommandMessage(emsg, controls.profileConfig.agentKind);
+  const bridgeCommand = !route.forceNative && isBridgeCommand(route.msg.content) &&
+    !/^\/model(?:\s|$)/u.test(route.msg.content.trim());
+  const readsBridgeState = bridgeCommand && /^\/(?:help|status|tmux)(?:\s|$)/u.test(route.msg.content.trim());
+  let agent = readsBridgeState ? rootAgent : rootAgent.forScope?.(scope) ?? rootAgent;
   if (/^\/recover(?:\s|$)/iu.test(route.msg.content.trim()) &&
       (agent.id === 'dsh' || agent.id === 'claude' || !agent.structuredControl)) {
     const markdown = agent.id === 'dsh'
@@ -1018,11 +1086,13 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     );
     return;
   }
-  const structuredQuestion = agent.structuredQuestion?.(scope);
-  if (structuredQuestion && !emsg.resources.length && !route.forceNative && !route.msg.content.trimStart().startsWith('/')) {
-    route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
-    route.forceNative = true;
-    route.nativeMode = 'control';
+  if (!emsg.resources.length && !route.forceNative && !isSlashCommandText(route.msg.content)) {
+    const structuredQuestion = agent.structuredQuestion?.(scope);
+    if (structuredQuestion) {
+      route.msg = { ...route.msg, content: `/answer ${structuredQuestion} ${route.msg.content}` };
+      route.forceNative = true;
+      route.nativeMode = 'control';
+    }
   }
   if (route.nativeMode === 'control' && !threadId) {
     const recovery = recoverLiveControlScope(
@@ -1101,26 +1171,32 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       });
     }
   }
-  const pickerActive = agent.structuredControl
-    ? (await agent.tmux?.diagnostics?.(scope))?.phase === 'picker'
-    : Boolean(liveInteractionState(sessions, liveInteractionByScope, scope));
-  // Lifecycle controls must not wait for a potentially slow tmux capture. In
-  // particular, /stop is the escape hatch for a stuck run and /btw out must be
-  // able to reach the live terminal while Codex is still repainting its side
-  // footer. The live session performs its own authoritative state wait.
-  const fastLifecycleCommand =
-    /^\/stop(?:\s|$)/iu.test(route.msg.content.trim()) ||
-    route.nativeMode === 'side' ||
-    route.nativeMode === 'side-exit';
-  const existingSideState = (fastLifecycleCommand || route.nativeMode === 'control')
+  const refreshSide = !bridgeCommand && route.nativeMode !== 'side' &&
+    route.nativeMode !== 'side-exit' && route.nativeMode !== 'control';
+  let terminal: LiveSessionDiagnostics | undefined;
+  if (!bridgeCommand && agent.tmux?.diagnostics && (agent.structuredControl || refreshSide)) {
+    const cwd = workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default;
+    try {
+      terminal = await withBoundedTerminalDiagnostic(() => agent.tmux?.diagnostics?.(scope, cwd), 2_000);
+    } catch (error) {
+      if (error instanceof UnverifiedTmuxBindingError) {
+        await reportUnverifiedPane(deps, emsg);
+        return;
+      }
+      log.fail('intake', error, { step: 'terminal-check' });
+    }
+    if (!terminal && agent.structuredControl) {
+      log.warn('intake', 'terminal-check-unavailable');
+      await sendIntakeNotice(deps, emsg, 'pane', '暂时无法读取当前终端状态，本条消息未提交。请用 /status 检查后重试。');
+      return;
+    }
+  }
+  const pickerActive = !bridgeCommand && (agent.structuredControl
+    ? terminal?.phase === 'picker'
+    : Boolean(liveInteractionState(sessions, liveInteractionByScope, scope)));
+  const existingSideState = !refreshSide
     ? sideConversationState(sideConversationByScope, scope)
-    : await refreshSideConversationState(
-        sideConversationByScope,
-        scope,
-        agent,
-        workspaces,
-        controls,
-      );
+    : applySideConversationDiagnostics(sideConversationByScope, scope, terminal);
   const pickerFollowup = pickerActive && !emsg.resources.length
     ? normalizeLivePickerFollowup(route.msg.content)
     : undefined;
@@ -1184,7 +1260,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
-  if (!route.forceNative && !nativeModelCommand && !pickerFollowup) {
+  if (!route.forceNative && !nativeModelCommand && !pickerFollowup && isBridgeCommand(routedMsg.content)) {
     const stopCommand = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim());
     // A remembered `active` side marker describes the terminal panel, not an
     // in-flight side operation. If its side handle has already drained, a
@@ -1214,7 +1290,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       agent,
       activeRuns,
       sessionCatalog,
-      ...(stopCommand
+      ...(stopCommand || /^\/(?:help|tmux)(?:\s|$)/u.test(routedMsg.content.trim())
         ? { sessionCatalogIdentity: undefined }
         : {
             sessionCatalogIdentity: await commandSessionCatalogIdentity({
@@ -1234,8 +1310,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       allowLocalFileRoot,
       liveDiagnostics: async () => {
         const cwd = workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default;
-        const live = await agent.tmux?.diagnostics?.(scope, cwd);
         const tmux = await agent.tmux?.status(scope, cwd);
+        const live = tmux?.state === 'invalid' ? undefined : await withBoundedTerminalDiagnostic(
+          () => agent.tmux?.diagnostics?.(scope, cwd), 2_000,
+        ).catch(() => undefined);
         const queued = pending.snapshot(scope)[0];
         const active = activeRuns.get(scope) ?? activeRuns.getSide(scope);
         const picker = liveInteractionState(sessions, liveInteractionByScope, scope);
@@ -1348,13 +1426,16 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     agent.tmux?.diagnostics
   ) {
     pickerDiagnosticsAvailable = true;
-    const diagnostics = await withBoundedSideDiagnostic(
-      agent.tmux.diagnostics(
+    const diagnostics = await withBoundedTerminalDiagnostic(
+      () => agent.tmux?.diagnostics?.(
         scope,
         workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
       ),
       2_000,
-    );
+    ).catch(error => {
+      if (error instanceof UnverifiedTmuxBindingError) throw error;
+      return undefined;
+    });
     if (diagnostics) {
       terminalPickerActive = diagnostics.phase === 'picker';
     } else {
@@ -1874,10 +1955,10 @@ async function recoverSideConversationScope(input: {
         input.controls.profileConfig.workspaces.default;
       let diagnostics: LiveSessionDiagnostics | undefined;
       if (input.agent.tmux?.diagnostics && cwd) {
-        diagnostics = await withBoundedSideDiagnostic(
-          input.agent.tmux.diagnostics(candidate, cwd),
+        diagnostics = await withBoundedTerminalDiagnostic(
+          () => input.agent.tmux?.diagnostics?.(candidate, cwd),
           5_000,
-        );
+        ).catch(() => undefined);
       }
       // An in-memory active/closing marker is the same evidence already used
       // by the exact-scope `/btw out` path. Keep it as a fallback when a single
@@ -1909,14 +1990,14 @@ async function recoverSideConversationScope(input: {
   return { scope: selected };
 }
 
-async function withBoundedSideDiagnostic(
-  operation: Promise<LiveSessionDiagnostics>,
+async function withBoundedTerminalDiagnostic(
+  operation: () => Promise<LiveSessionDiagnostics> | undefined,
   timeoutMs: number,
 ): Promise<LiveSessionDiagnostics | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      operation.catch(() => undefined),
+      Promise.resolve().then(operation),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), timeoutMs);
       }),
@@ -1955,21 +2036,12 @@ function clearSideConversationState(map: Map<string, SideConversationState>, sco
   map.delete(scope);
 }
 
-async function refreshSideConversationState(
+function applySideConversationDiagnostics(
   map: Map<string, SideConversationState>,
   scope: string,
-  agent: AgentAdapter,
-  workspaces: WorkspaceStore,
-  controls: Controls,
-): Promise<SideConversationState | undefined> {
+  diagnostics: LiveSessionDiagnostics | undefined,
+): SideConversationState | undefined {
   const state = sideConversationState(map, scope);
-  const diagnostics = await agent.tmux?.diagnostics?.(
-    scope,
-    workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
-  ).catch((err) => {
-    log.info('agent-live', 'side-state-refresh-failed', { scope, err: String(err) });
-    return undefined;
-  });
   if (diagnostics?.sideConversation === true) {
     // A confirmed `/btw out` owns the transition. Ignore a stale side footer
     // until a main-thread frame arrives or the short tombstone expires.
@@ -2015,7 +2087,9 @@ async function reconcileSideConversationState(input: {
   cwd: string;
 }): Promise<void> {
   const before = sideConversationState(input.map, input.scope);
-  const diagnostics = await input.agent.tmux?.diagnostics?.(input.scope, input.cwd).catch((err) => {
+  const diagnostics = await withBoundedTerminalDiagnostic(
+    () => input.agent.tmux?.diagnostics?.(input.scope, input.cwd), 2_000,
+  ).catch((err) => {
     log.info('agent-live', 'side-state-reconcile-failed', {
       scope: input.scope,
       err: String(err),

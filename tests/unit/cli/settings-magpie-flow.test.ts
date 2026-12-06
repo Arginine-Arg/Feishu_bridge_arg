@@ -25,7 +25,7 @@ const prompts = vi.hoisted(() => ({
 
 vi.mock('@clack/prompts', () => prompts);
 
-import { runSettings } from '../../../src/cli/commands/settings';
+import { loadSettingsSnapshot, runSettings } from '../../../src/cli/commands/settings';
 
 const fixture = fileURLToPath(new URL('../../fixtures/fake-mixagents-mcp.mjs', import.meta.url));
 const temporary: string[] = [];
@@ -150,6 +150,12 @@ describe('guided settings with Magpie', () => {
       writeRoute: null,
     });
     expect(saved?.rsi).toMatchObject({ reviewerRouteMode: 'follow-magpie' });
+    await writeFile(join(xdg, 'arg-bridge', 'broker-routes.json'), JSON.stringify({
+      version: 1, providers: { 'provider-a': { readRoute: 'unrelated-read', writeRoute: 'unrelated-write' } },
+    }));
+    const { subagents } = await loadSettingsSnapshot({ profile: 'codex', env, cwd: root });
+    expect(subagents.diagnostics.selectedRoute).toEqual({ id: expect.stringMatching(/^magpie-/u), source: 'magpie' });
+    expect(subagents.diagnostics.selectedWriteRoute).toEqual({ id: expect.stringMatching(/^magpie-/u), source: 'magpie' });
     expect(JSON.stringify(prompts.note.mock.calls)).toContain('Magpie');
     expect(JSON.stringify(prompts.note.mock.calls)).not.toContain('sk-super-secret-value');
     expect(await readFile(paths.configFile, 'utf8')).not.toContain('sk-super-secret-value');

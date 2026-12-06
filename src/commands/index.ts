@@ -6,6 +6,7 @@ import type { LarkChannel, NormalizedMessage } from '@larksuite/channel';
 import { profileCapability } from '../agent/capability';
 import { DEFAULT_MODEL, isCodexModelId, normalizeModelSelection, supportedModels } from '../agent/models';
 import { buildModelCatalog } from '../agent/model-catalog';
+import { UnverifiedTmuxBindingError } from '../agent/structured/preferred';
 import type { AgentAdapter } from '../agent/types';
 import type { LiveSessionDiagnostics } from '../agent/types';
 import { tmuxTargetKey, type TmuxBindingStatus, type TmuxPaneTarget } from '../agent/tmux-control';
@@ -225,6 +226,11 @@ const handlers: Record<string, Handler> = {
   '/invite': handleInvite,
   '/remove': handleRemove,
 };
+
+export function isBridgeCommand(content: string): boolean {
+  const name = content.trimStart().split(/\s+/u, 1)[0];
+  return !!name && Object.hasOwn(handlers, name);
+}
 
 /**
  * Commands that can mutate credentials, lifecycle, filesystem reach, or
@@ -1175,9 +1181,14 @@ async function handleStop(args: string, ctx: CommandContext): Promise<void> {
     const fallbackCwd =
       ctx.workspaces.cwdFor(fallbackScope) ?? ctx.controls.profileConfig.workspaces.default;
     if (!sideOnly && ctx.lifecycleTarget !== 'side' && ctx.agent.tmux.diagnostics) {
-      durableSideDetected = await boundedStopSideDiagnostic(
-        ctx.agent.tmux.diagnostics(fallbackScope, fallbackCwd),
-      );
+      try {
+        durableSideDetected = await boundedStopSideDiagnostic(() => ctx.agent.tmux?.diagnostics?.(fallbackScope, fallbackCwd));
+      } catch (error) {
+        if (error instanceof UnverifiedTmuxBindingError) {
+          await reply(ctx, '无法确认当前聊天绑定的原终端会话。未发送停止操作，绑定已保留；请用 `/tmux status` 查看。');
+          return;
+        }
+      }
     }
     // A plain `/stop` targets whatever is running: the side first (it is the
     // visible conversation) and then the main thread's goal. An explicit
@@ -1207,6 +1218,10 @@ async function handleStop(args: string, ctx: CommandContext): Promise<void> {
           else stoppedMain = true;
         }
       } catch (err) {
+        if (err instanceof UnverifiedTmuxBindingError) {
+          await reply(ctx, '无法确认当前聊天绑定的原终端会话。未再发送停止操作，绑定已保留；请用 `/tmux status` 查看。');
+          return;
+        }
         log.info('command', 'durable-stop-fallback-failed', {
           scope: fallbackScope,
           err: err instanceof Error ? err.message : String(err),
@@ -1245,11 +1260,11 @@ async function handleStop(args: string, ctx: CommandContext): Promise<void> {
   );
 }
 
-async function boundedStopSideDiagnostic(operation: Promise<LiveSessionDiagnostics>): Promise<boolean> {
+async function boundedStopSideDiagnostic(operation: () => Promise<LiveSessionDiagnostics> | undefined): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const diagnostics = await Promise.race([
-      operation.catch(() => undefined),
+      Promise.resolve().then(operation),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), 1_500);
       }),
@@ -2140,7 +2155,8 @@ function formatDoctorEchoStatus(echoText: string, state: RunState): string {
 
 async function handleHelp(_args: string, ctx: CommandContext): Promise<void> {
   const card = helpCard(ctx.agent.displayName);
-  await ctx.channel.send(ctx.msg.chatId, { card }, commandReplyOptions(ctx));
+  const receipt = await ctx.channel.send(ctx.msg.chatId, { card }, commandReplyOptions(ctx));
+  if (receipt?.messageId) log.info('outbound', 'help-sent', { chatType: ctx.msg.chatType });
 }
 
 // ─── /account ─────────────────────────────────────────────────────────────

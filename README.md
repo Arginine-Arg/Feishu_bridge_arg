@@ -241,6 +241,7 @@ arg-bridge native --bridge <thread-id> --follow-current-provider [--profile <nam
 arg-bridge codex [thread] [--profile <name>]
 arg-bridge settings --profile codex [--json]
 arg-bridge doctor --profile codex --json
+arg-bridge doctor --profile codex --messages
 arg-bridge doctor --profile codex --json --probe-route <broker-route>
 arg-bridge ps
 arg-bridge kill <id|#>
@@ -731,7 +732,11 @@ Cloud-doc comments do not need a separate workspace binding or document allowlis
 
 ## FAQ
 
-**The bot stays silent or the local CLI never replies.** Usually the local `claude` or `codex` CLI is not logged in, or the current session points to a working directory that no longer exists. Send `/status` to inspect; `/new` often fixes it by starting a fresh session.
+**The bot says it connected but neither a DM nor a group gets a reply.** From the owner's account, send a fresh `/help` in a DM, then actually mention the bot with `/help` in the group. This tests a Bridge card, not the model or tmux. On the bot host, run `arg-bridge doctor --profile codex --messages` (add `--json` if needed). This offline summary of up to 256 KiB of logs from the last ten minutes identifies receive, policy, queue and send events without returning message text, IDs or credentials.
+
+The startup handshake and the local attachment service do not confirm message delivery. No inbound evidence? Check `im.message.receive_v1` on the published app, its long-connection event delivery, and whether another host runs the same app. On receipt-write errors, check disk space, user quota and directory permissions, then send a new message; don't delete the ledger. On access denial, check ownership and allowlists without opening access to everyone. If `/help` works but normal prompts do not, then check the workspace, session and model.
+
+**Bridge cannot verify the original terminal.** `/help`, `/status`, and `/tmux status` still work. Bridge keeps the binding and does not send tasks to a different thread in the same pane. Resume the original thread in its tmux pane and working directory, then send a fresh message. Messages that weren't submitted are not replayed. If the pane is gone, an administrator can verify the intended thread using `/tmux list` and explicitly bind it again.
 
 **The agent subprocess looks frozen (card stuck on the last frame).** The bridge supports an idle watchdog: if the agent emits nothing for N minutes, the process is killed and the card is annotated with the auto-termination reason. Disabled by default. Enable with `/config` globally, or `/timeout 10` for the current session; `/timeout off` disables it for the session; `/timeout default` clears the session override.
 

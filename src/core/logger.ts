@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
-import { open, readdir, rm, stat } from 'node:fs/promises';
+import { constants, createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { telemetry } from './telemetry';
 
@@ -66,6 +66,7 @@ const als = new AsyncLocalStorage<LogContext>();
 
 let stream: WriteStream | null = null;
 let currentDate = '';
+let retryLogAfter = 0;
 
 function todayKey(): string {
   return formatLocalDateKey(loggerOptions.now());
@@ -82,6 +83,7 @@ function logFileName(dateKey: string): string {
 function getStream(): WriteStream | null {
   const dir = logsDir();
   if (!dir) return null;
+  if (Date.now() < retryLogAfter) return null;
   const today = todayKey();
   if (stream && currentDate === today) return stream;
   if (stream) {
@@ -93,10 +95,18 @@ function getStream(): WriteStream | null {
   }
   try {
     mkdirSync(dir, { recursive: true });
-    stream = createWriteStream(join(dir, logFileName(today)), { flags: 'a' });
+    const opened = createWriteStream(join(dir, logFileName(today)), { flags: 'a' });
+    opened.on('error', () => {
+      if (stream !== opened) return;
+      stream = null;
+      retryLogAfter = Date.now() + 5_000;
+      console.warn('⚠ [logs.write-failed] 无法写入本地日志；检查空间、配额和权限。');
+    });
+    stream = opened;
     currentDate = today;
     return stream;
   } catch {
+    retryLogAfter = Date.now() + 5_000;
     return null;
   }
 }
@@ -490,6 +500,7 @@ export function configureLogger(opts: Partial<LoggerOptions>): void {
   }
   stream = null;
   currentDate = '';
+  retryLogAfter = 0;
   loggerOptions = {
     ...(opts.logsDir !== undefined ? { logsDir: opts.logsDir } : { logsDir: loggerOptions.logsDir }),
     retentionDays: Math.max(1, opts.retentionDays ?? loggerOptions.retentionDays),
@@ -637,21 +648,25 @@ function redactResourceText(text: string): string {
 export async function readRecentLogs(opts: { maxBytes: number }): Promise<string> {
   const dir = logsDir();
   if (!dir) return '';
-  const today = todayKey();
-  const yesterday = new Date(loggerOptions.now().getTime() - 86_400_000)
-    .toISOString()
-    .slice(0, 10)
-    .replace(/-/g, '');
-  const todayPath = join(dir, logFileName(today));
-  const yesterdayPath = join(dir, logFileName(yesterday));
+  const now = loggerOptions.now();
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return (await readLogWindow({ logsDir: dir, start: yesterday, end: now, maxBytes: opts.maxBytes })).text;
+}
 
-  const tail = await readTail(todayPath, opts.maxBytes);
-  if (tail.length >= opts.maxBytes / 2) return tail;
-
-  // Top up from yesterday's file if today's is sparse.
-  const remaining = opts.maxBytes - Buffer.byteLength(tail, 'utf8');
-  const earlier = await readTail(yesterdayPath, remaining);
-  return earlier + tail;
+export async function readLogWindow(opts: { logsDir: string; start: Date; end: Date; maxBytes: number }): Promise<{ text: string; limited: boolean }> {
+  const days = new Set([formatLocalDateKey(opts.end), formatLocalDateKey(opts.start)]);
+  let text = '';
+  let limited = false;
+  let remaining = opts.maxBytes;
+  for (const day of days) {
+    if (!remaining) { limited = true; break; }
+    const tail = await readTail(join(opts.logsDir, logFileName(day)), remaining);
+    remaining -= tail.bytes;
+    limited ||= tail.limited;
+    text = tail.text + text;
+  }
+  return { text, limited };
 }
 
 /**
@@ -687,25 +702,26 @@ export async function gcOldLogs(): Promise<number> {
   return removed;
 }
 
-async function readTail(path: string, maxBytes: number): Promise<string> {
+async function readTail(path: string, maxBytes: number): Promise<{ text: string; bytes: number; limited: boolean }> {
   try {
-    const st = await stat(path);
-    const start = Math.max(0, st.size - maxBytes);
-    const handle = await open(path, 'r');
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
     try {
+      const st = await handle.stat();
+      if (!st.isFile()) throw new Error('不是常规日志文件');
+      const start = Math.max(0, st.size - maxBytes);
       const buf = Buffer.alloc(st.size - start);
-      await handle.read(buf, 0, buf.length, start);
-      let content = buf.toString('utf8');
-      if (start > 0) {
-        const nl = content.indexOf('\n');
-        if (nl !== -1) content = content.slice(nl + 1);
-      }
-      return content;
+      const { bytesRead } = await handle.read(buf, 0, buf.length, start);
+      const slice = buf.subarray(0, bytesRead);
+      const first = start ? slice.indexOf(10) : -1;
+      const last = slice.lastIndexOf(10);
+      const partial = start > 0 && first < 0;
+      const text = partial || last <= first ? '' : slice.toString('utf8', first + 1, last + 1);
+      return { text, bytes: bytesRead, limited: start > 0 };
     } finally {
       await handle.close();
     }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { text: '', bytes: 0, limited: false };
     throw err;
   }
 }

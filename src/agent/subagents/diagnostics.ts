@@ -109,12 +109,12 @@ export interface SubagentDiagnostics {
   brokerConfigPath: string;
   selectedRoute: {
     id: string | null;
-    source?: 'explicit' | 'manual' | 'cc-switch' | 'default';
+    source?: 'explicit' | 'manual' | 'cc-switch' | 'magpie' | 'default';
     error?: string;
   };
   selectedWriteRoute: {
     id: string | null;
-    source?: 'explicit' | 'manual' | 'cc-switch' | 'default';
+    source?: 'explicit' | 'manual' | 'cc-switch' | 'magpie' | 'default';
     error?: string;
   };
   readRoutes: Array<{
@@ -470,9 +470,7 @@ export async function collectSubagentDiagnostics(input: {
           ? { source: 'explicit' as const }
           : selection.route
             ? {
-                source: selection.route.source === 'cc-switch'
-                  ? 'cc-switch' as const
-                  : routeSelectionSource(input.config, ccSwitch, routeMapState.config),
+                source: routeSelectionSource(selection.route, input.config, ccSwitch, routeMapState.config),
               }
             : {}),
         ...(selection.error ? { error: redactSecrets(selection.error) } : {}),
@@ -481,9 +479,7 @@ export async function collectSubagentDiagnostics(input: {
         id: writeSelection.route?.id ?? null,
         ...(writeSelection.route
           ? {
-              source: writeSelection.route.source === 'cc-switch'
-                ? 'cc-switch' as const
-                : routeSelectionSource(input.config, ccSwitch, routeMapState.config, 'workspace-write'),
+              source: routeSelectionSource(writeSelection.route, input.config, ccSwitch, routeMapState.config, 'workspace-write'),
             }
           : {}),
         ...(writeSelection.error ? { error: redactSecrets(writeSelection.error) } : {}),
@@ -588,11 +584,13 @@ function describeCredentialState(
 }
 
 function routeSelectionSource(
+  route: SubagentRoute,
   config: SubagentConfig,
   ccSwitch: CcSwitchState,
   map: BrokerRouteMap | undefined,
   access: 'read-only' | 'workspace-write' = 'read-only',
-): 'manual' | 'cc-switch' | 'default' {
+): 'manual' | 'cc-switch' | 'magpie' | 'default' {
+  if (route.source === 'cc-switch' || route.source === 'magpie') return route.source;
   if (config.routeMode === 'manual') return 'manual';
   const mapped = access === 'workspace-write'
     ? map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? '']?.writeRoute

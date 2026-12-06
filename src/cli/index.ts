@@ -95,8 +95,9 @@ program.command('doctor')
   .description('Diagnose cc-switch, MixAgents routes, credentials presence and Project RSI')
   .option('--profile <name>', 'profile to diagnose (defaults to active profile)')
   .option('--json', 'print a machine-readable, secret-free report')
+  .option('--messages', 'inspect recent local Feishu message activity without connecting or running an agent')
   .option('--probe-route <id>', 'explicitly spend one read-only Broker request on this route; never falls back')
-  .action(async (opts: { profile?: string; json?: boolean; probeRoute?: string }) => {
+  .action(async (opts: { profile?: string; json?: boolean; messages?: boolean; probeRoute?: string }) => {
     await runDoctor(opts);
   });
 

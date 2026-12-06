@@ -1694,8 +1694,8 @@ function finalizeIfRunning(state) {
 
 // src/core/logger.ts
 import { AsyncLocalStorage } from "async_hooks";
-import { createWriteStream, mkdirSync } from "fs";
-import { open, readdir, rm, stat } from "fs/promises";
+import { constants, createWriteStream, mkdirSync } from "fs";
+import { open, readdir, rm } from "fs/promises";
 import { join } from "path";
 
 // src/core/telemetry.ts
