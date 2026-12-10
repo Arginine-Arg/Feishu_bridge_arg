@@ -8,7 +8,7 @@ import { threadIsIdle } from './thread-idle';
 
 type Catalog = Map<string, string | undefined>;
 type Binding = { endpoint: string; threadId: string; cwd: string };
-type RefreshResult = 'refreshed' | 'busy' | 'unconfirmed';
+type RefreshResult = 'refreshed' | 'busy' | 'unconfirmed' | 'degraded';
 
 function sameCatalog(left: Catalog, right: Catalog): boolean {
   return left.size === right.size && [...left].every(([id, name]) => right.has(id) && (!name || right.get(id) === name));
@@ -29,6 +29,36 @@ async function readCatalog(path: string): Promise<Catalog> {
     return visible;
   } finally { await file.close(); }
 }
+
+/**
+ * True when the App Server serves none of the configured catalog's models.
+ *
+ * Codex 0.170 refreshes its model list from the account endpoint at startup.
+ * When that request fails (for example an API key that is not valid at
+ * chatgpt.com) it falls back to the built-in OpenAI list and drops every
+ * `model_catalog_json` entry. `config/read` still reports the configured
+ * catalog, so only the served list reveals the loss. An in-place refresh
+ * cannot repair it: the fallback list is cached for the process lifetime.
+ */
+export function catalogIsDegraded(catalog: Catalog, served: Iterable<string>): boolean {
+  const available = new Set(served);
+  return available.size > 0 && ![...catalog.keys()].some(slug => available.has(slug));
+}
+
+/** Reads the configured catalog and reports whether the server lost it. */
+export async function hostCatalogIsDegraded(
+  rpc: RpcClient,
+  home: string | undefined,
+): Promise<boolean> {
+  if (!home) return false;
+  const config = await readCodexConfigSummary(join(home, 'config.toml'));
+  if (!config.modelCatalogJson) return false;
+  const catalog = await readCatalog(resolve(home, config.modelCatalogJson));
+  const page = await rpc.request('model/list', { limit: 100 }, 10_000);
+  if (!Array.isArray(page?.data) || page.nextCursor) return false;
+  return catalogIsDegraded(catalog, page.data.map((model: { id?: unknown }) => String(model?.id ?? '')));
+}
+
 
 async function profileBindings(profileDir: string): Promise<Binding[]> {
   try {
@@ -84,6 +114,10 @@ export async function refreshMagpieCatalog(
       cursors.add(cursor);
     }
   } while (cursor && visible.size <= catalog.size);
+  // Every safety check passed, so no overlap means the server fell back to its
+  // built-in list. The fallback is cached for the process lifetime, so an
+  // in-place refresh cannot restore the catalog.
+  if (!cursor && catalogIsDegraded(catalog, visible.keys())) return 'degraded';
   return !cursor && sameCatalog(catalog, visible) ? 'refreshed' : 'unconfirmed';
 }
 
@@ -96,7 +130,7 @@ export async function refreshNativeMagpieCatalog(rpc: RpcClient, home: string | 
 }
 
 export async function refreshProfileMagpieCatalogs(profileDir: string, codexHome: string): Promise<Record<RefreshResult, number>> {
-  const counts = { refreshed: 0, busy: 0, unconfirmed: 0 };
+  const counts: Record<RefreshResult, number> = { refreshed: 0, busy: 0, unconfirmed: 0, degraded: 0 };
   const config = await readCodexConfigSummary(join(codexHome, 'config.toml'));
   if (config.modelProvider !== 'magpie' || !config.modelCatalogJson) return counts;
   const home = await realpath(codexHome);

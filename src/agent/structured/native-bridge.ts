@@ -45,7 +45,7 @@ import {
   waitForIdleSocket,
 } from './host-registry';
 import { RpcClient, type Wire } from './rpc';
-import { refreshNativeMagpieCatalog } from './magpie-catalog-refresh';
+import { hostCatalogIsDegraded, refreshNativeMagpieCatalog } from './magpie-catalog-refresh';
 import { threadIsIdle } from './thread-idle';
 import { codexRecoveryOptions } from './recovery-controls';
 import { resolveAppServerSocketPath } from './socket-security';
@@ -355,20 +355,27 @@ async function createNativeBridgeSessionInternal(
     ? await findLoadedThreadHost(input.profileDir, existingThread, env)
     : undefined;
   const staleHost = loadedThreadHost;
-  if (
-    staleHost &&
-    existingThread &&
-    await hostCatalogIsStale(input.profileDir, staleHost, env) &&
-    !await refreshNativeMagpieCatalog(staleHost.rpc, env.CODEX_HOME ?? defaultCodexHome(env), {
-      threadId: existingThread, cwd: input.cwd,
-    }).catch(() => false)
-  ) {
+  if (staleHost && existingThread) {
+    const home = env.CODEX_HOME ?? defaultCodexHome(env);
+    const catalogStale = await hostCatalogIsStale(input.profileDir, staleHost, env);
+    const refresh: boolean | 'skipped' = catalogStale
+      ? await refreshNativeMagpieCatalog(staleHost.rpc, home, {
+          threadId: existingThread, cwd: input.cwd,
+        }).catch(() => false)
+      : 'skipped';
+    // A degraded host serves none of the configured models. It cannot be
+    // repaired in place, so it must be reclaimed even when the catalog file
+    // itself was never rewritten.
+    const degraded = await hostCatalogIsDegraded(staleHost.rpc, home).catch(() => false);
+    if (refresh !== true && (catalogStale || degraded)) {
     try {
       await reclaimIdleThreadHost(input.profileDir, staleHost, existingThread);
       if (sourceHost?.directory === staleHost.directory) sourceHost = undefined;
       loadedThreadHost = undefined;
     } catch (error) {
-      log.warn('agent', 'native-model-catalog-refresh-deferred', { threadId: existingThread, reason: redactSecrets(String(error)) });
+      log.warn('agent', 'native-model-catalog-refresh-deferred', {
+        threadId: existingThread, degraded, reason: redactSecrets(String(error)),
+      });
       // reclaimIdleThreadHost closes its probe connection. Reconnect so the
       // stale host stays usable instead of handing a closed RPC to resume.
       try {
@@ -380,6 +387,7 @@ async function createNativeBridgeSessionInternal(
       } catch {
         loadedThreadHost = undefined;
       }
+    }
     }
   }
   if (

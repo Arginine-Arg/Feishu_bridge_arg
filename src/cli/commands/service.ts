@@ -406,9 +406,10 @@ export async function runServiceRestart(opts: ServiceProfileOptions = {}): Promi
     if (config?.agentKind !== 'codex') return;
     const home = config.codex?.codexHome ?? (config.codex?.inheritCodexHome === false ? `${profileDir}/codex-home` : defaultCodexHome());
     if (!home) return;
-    const { refreshed, busy, unconfirmed } = await refreshProfileMagpieCatalogs(profileDir, home);
+    const { refreshed, busy, unconfirmed, degraded } = await refreshProfileMagpieCatalogs(profileDir, home);
     if (refreshed) console.log(`✓ 已核对 ${refreshed} 个后台的 Magpie 模型目录。在原终端重新打开 /model 即可，无需退出或重新绑定。`);
     if (busy) console.log(`ℹ️ 有 ${busy} 个后台尚未空闲，模型目录暂不刷新；当前任务继续运行。`);
+    if (degraded) console.warn(`⚠ 有 ${degraded} 个后台丢失了 Magpie 模型目录（启动时拉取模型列表失败，回落到内置默认模型）。在线刷新无法修复，请重新绑定对应终端以重建后台。`);
     if (unconfirmed) console.warn(`⚠ 有 ${unconfirmed} 个后台不支持在线刷新或未能核对新目录；保留原终端和绑定。`);
   } catch {
     console.warn('⚠ 未能核对 Magpie 模型目录；没有断开终端或更改绑定。');

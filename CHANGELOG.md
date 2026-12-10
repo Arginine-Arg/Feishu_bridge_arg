@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.25.5
+
+- Override Codex's built-in `<multi_agent_mode>` block for Bridge-managed threads. Codex 0.170 defaults to `explicitRequestOnly` and appends that block after the Bridge usage hint, so it silently cancelled the delegation policy and left the main session doing the work itself. The replacement text is shorter than the built-in block and is injected once per thread, not per turn.
+- Detect an App Server that lost its configured model catalog. Codex refreshes its model list from the account endpoint at startup, and a failed request falls back to the built-in OpenAI list, dropping every `model_catalog_json` entry. `config/read` still reports the configured catalog, so only the served list reveals the loss.
+- Reclaim such a degraded App Server even when the catalog file was never rewritten. An in-place refresh cannot repair it, because the fallback list is cached for the process lifetime. The verdict reuses the model pages already fetched and adds no extra request.
+- Report degraded backends separately in `arg-bridge restart` instead of counting them as unverifiable.
+
 ## 1.25.4
 
 - Preserve `supports_websockets = true` or `false` when restoring an existing thread across Codex providers. Include the option in the compatibility configuration only when the current provider explicitly sets it.

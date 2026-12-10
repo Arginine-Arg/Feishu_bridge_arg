@@ -2526,7 +2526,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.25.3",
+  version: "1.25.5",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -6842,6 +6842,7 @@ var INTERESTING_PROVIDER_KEYS = /* @__PURE__ */ new Set([
   "experimental_bearer_token",
   "wire_api",
   "requires_openai_auth",
+  "supports_websockets",
   "supports_standalone_web_search",
   "env_http_headers",
   "http_headers"
@@ -7003,6 +7004,9 @@ function parseCodexConfigSummary(raw) {
       else if (key === "requires_openai_auth") {
         const boolean = parseTomlBoolean(value);
         if (boolean !== void 0) providerEntry.requiresOpenAiAuth = boolean;
+      } else if (key === "supports_websockets") {
+        const boolean = parseTomlBoolean(value);
+        if (boolean !== void 0) providerEntry.supportsWebsockets = boolean;
       } else if (key === "supports_standalone_web_search") {
         const boolean = parseTomlBoolean(value);
         if (boolean !== void 0) {
@@ -7274,6 +7278,19 @@ async function readCatalog(path) {
     await file.close();
   }
 }
+function catalogIsDegraded(catalog, served) {
+  const available = new Set(served);
+  return available.size > 0 && ![...catalog.keys()].some((slug) => available.has(slug));
+}
+async function hostCatalogIsDegraded(rpc, home) {
+  if (!home) return false;
+  const config = await readCodexConfigSummary(join20(home, "config.toml"));
+  if (!config.modelCatalogJson) return false;
+  const catalog = await readCatalog(resolve3(home, config.modelCatalogJson));
+  const page = await rpc.request("model/list", { limit: 100 }, 1e4);
+  if (!Array.isArray(page?.data) || page.nextCursor) return false;
+  return catalogIsDegraded(catalog, page.data.map((model) => String(model?.id ?? "")));
+}
 async function profileBindings(profileDir) {
   try {
     const file = JSON.parse(await readFile14(join20(profileDir, "structured", "tmux-bindings.json"), "utf8"));
@@ -7322,6 +7339,7 @@ async function refreshMagpieCatalog(rpc, catalog, binding) {
       cursors.add(cursor);
     }
   } while (cursor && visible.size <= catalog.size);
+  if (!cursor && catalogIsDegraded(catalog, visible.keys())) return "degraded";
   return !cursor && sameCatalog(catalog, visible) ? "refreshed" : "unconfirmed";
 }
 async function refreshNativeMagpieCatalog(rpc, home, binding) {
@@ -7332,7 +7350,7 @@ async function refreshNativeMagpieCatalog(rpc, home, binding) {
   return await refreshMagpieCatalog(rpc, catalog, binding) === "refreshed";
 }
 async function refreshProfileMagpieCatalogs(profileDir, codexHome) {
-  const counts = { refreshed: 0, busy: 0, unconfirmed: 0 };
+  const counts = { refreshed: 0, busy: 0, unconfirmed: 0, degraded: 0 };
   const config = await readCodexConfigSummary(join20(codexHome, "config.toml"));
   if (config.modelProvider !== "magpie" || !config.modelCatalogJson) return counts;
   const home = await realpath7(codexHome);
@@ -8039,9 +8057,10 @@ async function runServiceRestart(opts = {}) {
     if (config?.agentKind !== "codex") return;
     const home = config.codex?.codexHome ?? (config.codex?.inheritCodexHome === false ? `${profileDir}/codex-home` : defaultCodexHome());
     if (!home) return;
-    const { refreshed, busy, unconfirmed } = await refreshProfileMagpieCatalogs(profileDir, home);
+    const { refreshed, busy, unconfirmed, degraded } = await refreshProfileMagpieCatalogs(profileDir, home);
     if (refreshed) console.log(`\u2713 \u5DF2\u6838\u5BF9 ${refreshed} \u4E2A\u540E\u53F0\u7684 Magpie \u6A21\u578B\u76EE\u5F55\u3002\u5728\u539F\u7EC8\u7AEF\u91CD\u65B0\u6253\u5F00 /model \u5373\u53EF\uFF0C\u65E0\u9700\u9000\u51FA\u6216\u91CD\u65B0\u7ED1\u5B9A\u3002`);
     if (busy) console.log(`\u2139\uFE0F \u6709 ${busy} \u4E2A\u540E\u53F0\u5C1A\u672A\u7A7A\u95F2\uFF0C\u6A21\u578B\u76EE\u5F55\u6682\u4E0D\u5237\u65B0\uFF1B\u5F53\u524D\u4EFB\u52A1\u7EE7\u7EED\u8FD0\u884C\u3002`);
+    if (degraded) console.warn(`\u26A0 \u6709 ${degraded} \u4E2A\u540E\u53F0\u4E22\u5931\u4E86 Magpie \u6A21\u578B\u76EE\u5F55\uFF08\u542F\u52A8\u65F6\u62C9\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF0C\u56DE\u843D\u5230\u5185\u7F6E\u9ED8\u8BA4\u6A21\u578B\uFF09\u3002\u5728\u7EBF\u5237\u65B0\u65E0\u6CD5\u4FEE\u590D\uFF0C\u8BF7\u91CD\u65B0\u7ED1\u5B9A\u5BF9\u5E94\u7EC8\u7AEF\u4EE5\u91CD\u5EFA\u540E\u53F0\u3002`);
     if (unconfirmed) console.warn(`\u26A0 \u6709 ${unconfirmed} \u4E2A\u540E\u53F0\u4E0D\u652F\u6301\u5728\u7EBF\u5237\u65B0\u6216\u672A\u80FD\u6838\u5BF9\u65B0\u76EE\u5F55\uFF1B\u4FDD\u7559\u539F\u7EC8\u7AEF\u548C\u7ED1\u5B9A\u3002`);
   } catch {
     console.warn("\u26A0 \u672A\u80FD\u6838\u5BF9 Magpie \u6A21\u578B\u76EE\u5F55\uFF1B\u6CA1\u6709\u65AD\u5F00\u7EC8\u7AEF\u6216\u66F4\u6539\u7ED1\u5B9A\u3002");
@@ -17767,6 +17786,22 @@ var BrokerToolController = class {
       "- Workers are read-only unless this profile enables write workers AND the user authorizes the exact task with `arg-bridge-write --workspace <canonical-path> --task <task>` for this turn. Tool arguments cannot self-grant write access."
     ].join("\n");
   }
+  /**
+   * Replaces Codex's built-in `<multi_agent_mode>` block, which defaults to
+   * `explicitRequestOnly` and forbids delegation unless the user asks for it.
+   * Codex appends that block after the usage hint, so it silently overrides the
+   * policy above. Overriding the hint is the only switch that replaces the
+   * built-in text outright; it is injected once per thread, not per turn.
+   */
+  static modeInstructions(namespace = DEFAULT_BROKER_TOOL_NAMESPACE) {
+    return [
+      "Proactive delegation is active for this Bridge thread.",
+      `You plan and coordinate; delegate the work itself through the "${namespace}" namespace.`,
+      "- Delegate any task that is independent, parallelizable, read-only investigation, or long-running.",
+      "- Keep only trivial single-step edits and final verification in this session.",
+      "- User requests override this hint."
+    ].join("\n");
+  }
   async call(tool, args, signal) {
     if (this.closed) return failure("Broker tool controller is closed");
     if (signal?.aborted) return failure("Broker tool call aborted");
@@ -18551,7 +18586,8 @@ function brokerCodexThreadConfig(config) {
       multi_agent_v2: {
         enabled: true,
         ...config.nativeToolPolicy === "shadow" ? { disable_native_tools: true } : {},
-        root_agent_usage_hint_text: BrokerToolController.instructions(config.toolNamespace)
+        root_agent_usage_hint_text: BrokerToolController.instructions(config.toolNamespace),
+        multi_agent_mode_hint_text: BrokerToolController.modeInstructions(config.toolNamespace)
       }
     }
   };
@@ -22602,24 +22638,34 @@ async function createNativeBridgeSessionInternal(input) {
   let sourceHost = providerSelection && adoptionSourceThread && !adoptedMarker ? await findLoadedThreadHost(input.profileDir, adoptionSourceThread, env) : void 0;
   let loadedThreadHost = existingThread ? await findLoadedThreadHost(input.profileDir, existingThread, env) : void 0;
   const staleHost = loadedThreadHost;
-  if (staleHost && existingThread && await hostCatalogIsStale(input.profileDir, staleHost, env) && !await refreshNativeMagpieCatalog(staleHost.rpc, env.CODEX_HOME ?? defaultCodexHome(env), {
-    threadId: existingThread,
-    cwd: input.cwd
-  }).catch(() => false)) {
-    try {
-      await reclaimIdleThreadHost(input.profileDir, staleHost, existingThread);
-      if (sourceHost?.directory === staleHost.directory) sourceHost = void 0;
-      loadedThreadHost = void 0;
-    } catch (error) {
-      log.warn("agent", "native-model-catalog-refresh-deferred", { threadId: existingThread, reason: redactSecrets(String(error)) });
+  if (staleHost && existingThread) {
+    const home = env.CODEX_HOME ?? defaultCodexHome(env);
+    const catalogStale = await hostCatalogIsStale(input.profileDir, staleHost, env);
+    const refresh = catalogStale ? await refreshNativeMagpieCatalog(staleHost.rpc, home, {
+      threadId: existingThread,
+      cwd: input.cwd
+    }).catch(() => false) : "skipped";
+    const degraded = await hostCatalogIsDegraded(staleHost.rpc, home).catch(() => false);
+    if (refresh !== true && (catalogStale || degraded)) {
       try {
-        const reconnected = await reconnectCodexRpc(
-          staleHost.endpoint,
-          env.CODEX_HOME ?? defaultCodexHome(env)
-        );
-        loadedThreadHost = { ...staleHost, rpc: reconnected };
-      } catch {
+        await reclaimIdleThreadHost(input.profileDir, staleHost, existingThread);
+        if (sourceHost?.directory === staleHost.directory) sourceHost = void 0;
         loadedThreadHost = void 0;
+      } catch (error) {
+        log.warn("agent", "native-model-catalog-refresh-deferred", {
+          threadId: existingThread,
+          degraded,
+          reason: redactSecrets(String(error))
+        });
+        try {
+          const reconnected = await reconnectCodexRpc(
+            staleHost.endpoint,
+            env.CODEX_HOME ?? defaultCodexHome(env)
+          );
+          loadedThreadHost = { ...staleHost, rpc: reconnected };
+        } catch {
+          loadedThreadHost = void 0;
+        }
       }
     }
   }
@@ -23326,7 +23372,10 @@ async function buildProviderCompatibilityConfig(codexHome, threadId, markerProvi
       model_provider: historicalProvider,
       model: selection.model,
       model_providers: {
-        [historicalProvider]: alias
+        [historicalProvider]: {
+          ...alias,
+          ...current?.supportsWebsockets !== void 0 ? { supports_websockets: current.supportsWebsockets } : {}
+        }
       }
     }
   };

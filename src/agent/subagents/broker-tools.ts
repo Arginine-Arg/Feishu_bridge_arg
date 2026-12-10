@@ -185,6 +185,23 @@ export class BrokerToolController implements BrokerToolHost {
     ].join('\n');
   }
 
+  /**
+   * Replaces Codex's built-in `<multi_agent_mode>` block, which defaults to
+   * `explicitRequestOnly` and forbids delegation unless the user asks for it.
+   * Codex appends that block after the usage hint, so it silently overrides the
+   * policy above. Overriding the hint is the only switch that replaces the
+   * built-in text outright; it is injected once per thread, not per turn.
+   */
+  static modeInstructions(namespace = DEFAULT_BROKER_TOOL_NAMESPACE): string {
+    return [
+      'Proactive delegation is active for this Bridge thread.',
+      `You plan and coordinate; delegate the work itself through the "${namespace}" namespace.`,
+      '- Delegate any task that is independent, parallelizable, read-only investigation, or long-running.',
+      '- Keep only trivial single-step edits and final verification in this session.',
+      '- User requests override this hint.',
+    ].join('\n');
+  }
+
   async call(tool: string, args: unknown, signal?: AbortSignal): Promise<DynamicToolCallResult> {
     if (this.closed) return failure('Broker tool controller is closed');
     if (signal?.aborted) return failure('Broker tool call aborted');
@@ -1066,6 +1083,7 @@ export function brokerCodexThreadConfig(
         enabled: true,
         ...(config.nativeToolPolicy === 'shadow' ? { disable_native_tools: true } : {}),
         root_agent_usage_hint_text: BrokerToolController.instructions(config.toolNamespace),
+        multi_agent_mode_hint_text: BrokerToolController.modeInstructions(config.toolNamespace),
       },
     },
   };

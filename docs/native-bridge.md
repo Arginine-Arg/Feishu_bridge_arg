@@ -106,6 +106,22 @@ is reconnected and initialized before migration continues.
 
 Plain `--adopt` continues to preserve the source thread's provider/model.
 
+### Model gateways and cache troubleshooting
+
+Bridge attaches to a Codex thread through App Server RPC. Codex builds the
+model request, including its session headers and prompt cache key. A gateway
+configured as Codex's provider can still choose a different protocol for the
+next hop. For example, a gateway that receives Responses can translate to Chat
+Completions if that is the upstream endpoint it has been configured to use.
+
+When checking a missing session header, compare what the gateway receives
+with what it forwards. Request-header allowlists and protocol conversion live
+in the gateway. Bridge retains its own client identity; it does not rename
+itself to trigger a gateway's native-client forwarding rules. A local thread
+ID, a Responses continuation ID, and an upstream cache hit are separate
+signals. A long resumed thread still carries its existing Codex context, and
+changing the route or frontend protocol cannot guarantee a cache hit.
+
 ## Why the ID changes
 
 The Codex 0.164 App Server protocol has `dynamicTools` in

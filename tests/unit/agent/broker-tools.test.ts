@@ -201,6 +201,7 @@ describe('Bridge Broker dynamic tools', () => {
           enabled: true,
           disable_native_tools: true,
           root_agent_usage_hint_text: expect.stringContaining('arg_bridge.spawn_agent'),
+          multi_agent_mode_hint_text: expect.stringContaining('Proactive delegation is active'),
         },
       },
     });
@@ -213,6 +214,7 @@ describe('Bridge Broker dynamic tools', () => {
         multi_agent_v2: {
           enabled: true,
           root_agent_usage_hint_text: expect.any(String),
+          multi_agent_mode_hint_text: expect.any(String),
         },
       },
     });

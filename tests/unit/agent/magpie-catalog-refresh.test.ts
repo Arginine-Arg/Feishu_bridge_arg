@@ -4,7 +4,7 @@ import type { RpcClient } from '../../../src/agent/structured/rpc';
 
 const catalog = new Map([['group/new', 'New'], ['provider/model', 'Model']]);
 
-function fixture(options: { active?: boolean; systemError?: boolean; unsupported?: boolean; stale?: boolean; provider?: string } = {}) {
+function fixture(options: { active?: boolean; systemError?: boolean; unsupported?: boolean; stale?: boolean; provider?: string; degraded?: boolean } = {}) {
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === 'thread/loaded/list') return { data: ['first', 'second'] };
     if (method === 'thread/read') return { thread: { id: params.threadId, cwd: process.cwd(), status: { type: options.active && params.threadId === 'second' ? 'active' : options.systemError ? 'systemError' : 'idle' } } };
@@ -14,9 +14,12 @@ function fixture(options: { active?: boolean; systemError?: boolean; unsupported
       if (options.unsupported) throw new Error('method not found');
       return { provider: { id: 'magpie' } };
     }
-    if (method === 'model/list') return params.cursor
-      ? { data: [{ id: 'provider/model', displayName: 'Model' }] }
-      : { data: [{ id: options.stale ? 'group/old' : 'group/new', displayName: 'New' }], nextCursor: 'second-page' };
+    if (method === 'model/list') {
+      if (options.degraded) return { data: [{ id: 'gpt-6.2-sol', displayName: 'Sol' }] };
+      return params.cursor
+        ? { data: [{ id: 'provider/model', displayName: 'Model' }] }
+        : { data: [{ id: options.stale ? 'group/old' : 'group/new', displayName: 'New' }], nextCursor: 'second-page' };
+    }
     throw new Error(`unexpected: ${method}`);
   });
   return { rpc: { request } as unknown as RpcClient, request };
@@ -57,5 +60,12 @@ describe('in-place Magpie catalog refresh', () => {
     const { rpc, request } = fixture({ unsupported: true });
     await expect(refreshMagpieCatalog(rpc, catalog, undefined)).rejects.toThrow('method not found');
     expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/loaded/list', 'thread/read', 'thread/read', 'modelProvider/list', 'modelProvider/config/write']);
+  });
+
+  it('reports a server that serves none of the configured models', async () => {
+    const { rpc, request } = fixture({ degraded: true });
+    expect(await refreshMagpieCatalog(rpc, catalog, undefined)).toBe('degraded');
+    // The verdict reuses the pages already fetched; it adds no extra request.
+    expect(request.mock.calls.filter(([method]) => method === 'model/list')).toHaveLength(1);
   });
 });
