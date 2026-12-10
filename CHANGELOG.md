@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.4
+
+- Preserve `supports_websockets = true` or `false` when restoring an existing thread across Codex providers. Include the option in the compatibility configuration only when the current provider explicitly sets it.
+- Add an isolated local-server regression test confirming that the rebound thread uses Responses WebSocket and keeps its original session ID. Run this test in the release workflow.
+
 ## 1.25.3
 
 - Keep `/help`, `/status`, and `/tmux status` available when a persisted external tmux binding cannot be verified.

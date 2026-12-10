@@ -88,7 +88,9 @@ This is an in-place provider rebind, not an adoption:
 - the new provider-generation host gets a thread-scoped compatibility alias:
   Codex still sees the historical provider ID during thread validation, while
   the endpoint, credential, wire API and headers come from the current
-  cc-switch provider;
+  cc-switch provider. The alias copies `supports_websockets` only when the
+  current Codex provider explicitly sets it to `true` or `false`, preserving
+  that provider's Responses transport setting;
 - the selected model is updated to the current provider's configured model;
 - the marker records the current generation and `compatibilityProvider`, making
   repeated commands idempotent and allowing the compatibility host to be

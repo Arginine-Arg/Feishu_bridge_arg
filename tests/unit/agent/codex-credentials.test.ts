@@ -48,6 +48,27 @@ describe('codex config summary parsing', () => {
     });
   });
 
+  it.each([true, false])('keeps the declared Responses WebSocket capability (%s)', supportsWebsockets => {
+    const summary = parseCodexConfigSummary(`
+model_provider = "test-provider"
+[model_providers.test-provider]
+wire_api = "responses"
+supports_websockets = ${supportsWebsockets}
+`);
+
+    expect(summary.providers.get('test-provider')?.supportsWebsockets).toBe(supportsWebsockets);
+  });
+
+  it('leaves the Responses WebSocket capability unset when omitted', () => {
+    const summary = parseCodexConfigSummary(`
+model_provider = "test-provider"
+[model_providers.test-provider]
+wire_api = "responses"
+`);
+
+    expect(summary.providers.get('test-provider')?.supportsWebsockets).toBeUndefined();
+  });
+
   it('ignores comments and honors the selected profile override', () => {
     const summary = parseCodexConfigSummary(`
 model_provider = "openai" # default stays official

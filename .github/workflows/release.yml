@@ -50,7 +50,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=2 --minWorkers=1
           node scripts/run-vendored-broker-tests.mjs
 
-      - name: Verify restart and reattach in an isolated Codex terminal
+      - name: Verify Codex restart, reattach and provider rebind
         shell: bash
         env:
           ARG_BRIDGE_TEST_NATIVE_CODEX: '1'
@@ -59,6 +59,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/native-codex" --no-fund --no-audit @openai/codex@0.170.0
           export ARG_BRIDGE_TEST_CODEX_BINARY="$RUNNER_TEMP/native-codex/node_modules/.bin/codex"
           pnpm exec vitest run --maxWorkers=1 tests/process/codex-{restart-attached,reopen-bound}-tmux.test.ts
+          ARG_BRIDGE_NATIVE_BRIDGE_E2E=1 pnpm exec vitest run --maxWorkers=1 tests/process/codex-native-websocket-rebind.test.ts
 
       - name: Verify types
         run: pnpm typecheck

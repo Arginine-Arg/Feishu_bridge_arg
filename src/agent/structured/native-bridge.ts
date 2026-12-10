@@ -1318,7 +1318,12 @@ async function buildProviderCompatibilityConfig(
       model_provider: historicalProvider,
       model: selection.model,
       model_providers: {
-        [historicalProvider]: alias,
+        [historicalProvider]: {
+          ...alias,
+          ...(current?.supportsWebsockets !== undefined
+            ? { supports_websockets: current.supportsWebsockets }
+            : {}),
+        },
       },
     },
   };
