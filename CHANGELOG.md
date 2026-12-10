@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.25.6
+
+- Update the restart and service-order fixtures for the `degraded` count added to `refreshProfileMagpieCatalogs`. No runtime behaviour changes.
+
 ## 1.25.5
 
 - Override Codex's built-in `<multi_agent_mode>` block for Bridge-managed threads. Codex 0.170 defaults to `explicitRequestOnly` and appends that block after the Bridge usage hint, so it silently cancelled the delegation policy and left the main session doing the work itself. The replacement text is shorter than the built-in block and is injected once per thread, not per turn.

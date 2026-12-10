@@ -45,7 +45,7 @@ vi.mock('../../../src/config/app-paths', () => ({
 }));
 vi.mock('../../../src/config/profile-store', () => ({ loadRootConfig: vi.fn(async () => ({ profiles: { codex: { agentKind: 'codex', codex: { codexHome: '/test/codex-home' } } } })) }));
 vi.mock('../../../src/agent/structured/magpie-catalog-refresh', () => ({
-  refreshProfileMagpieCatalogs: vi.fn(async () => { order.push('catalog'); return { refreshed: 1, busy: 0, unconfirmed: 0 }; }),
+  refreshProfileMagpieCatalogs: vi.fn(async () => { order.push('catalog'); return { refreshed: 1, busy: 0, unconfirmed: 0, degraded: 0 }; }),
 }));
 vi.mock('../../../src/cli/preflight', () => ({ preFlightChecks: vi.fn() }));
 vi.mock('../../../src/cli/commands/migrate', () => ({

@@ -65,7 +65,7 @@ native('refreshes Magpie in the original idle Codex TUI across bot stop and rest
     host.rpc.close();
     await shutdownProfileHosts(profile);
     expect(await terminateProfileHosts(profile)).toEqual({ terminated: 0, inUse: 1 });
-    expect(await refreshProfileMagpieCatalogs(profile, home)).toEqual({ refreshed: 1, busy: 0, unconfirmed: 0 });
+    expect(await refreshProfileMagpieCatalogs(profile, home)).toEqual({ refreshed: 1, busy: 0, unconfirmed: 0, degraded: 0 });
     expect(await readFile(configPath, 'utf8')).toBe(configBeforeRefresh);
     expect((await stat(configPath)).mtimeMs).toBe(before.mtimeMs);
     await command('/model');
