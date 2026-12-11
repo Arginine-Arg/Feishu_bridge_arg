@@ -456,9 +456,14 @@ describe('structured MixAgents /btw', () => {
     }));
     expect(events.filter(event => event.type === 'error')).toEqual([]);
     expect(prompts).toEqual(['Fix the parser']);
+    // The directive is bound to this turn and thread, so expiry and session
+    // checks can actually fire.
     expect(authorization).toHaveBeenNthCalledWith(1, {
       workspace,
       task: 'Fix the parser',
+      issuedAt: expect.any(Number),
+      issuer: expect.any(String),
+      sessionId: 'main-thread',
     });
     expect(authorization).toHaveBeenLastCalledWith(undefined);
     await main.close();

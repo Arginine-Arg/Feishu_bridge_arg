@@ -195,11 +195,11 @@ async function handleTool(name, args, id) {
       await persist();
       return tool(id, { code: 'route_not_found', message: `route ${args?.route} not found` }, true);
     }
-    if (args.access !== 'read-only') {
-      await persist();
-      return tool(id, { code: 'access_denied', message: 'write requires explicit test authorization' }, true);
-    }
     const route = state.routes.find(item => item.id === args.route);
+    if (args.access !== 'read-only' && route.maxAccess !== 'workspace-write') {
+      await persist();
+      return tool(id, { code: 'access_denied', message: `route ${route.id} is capped at read-only access` }, true);
+    }
     const agentId = `agent-${state.nextAgent++}`;
     const agent = {
       agentId,

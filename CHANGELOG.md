@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.26.0
+
+- Give subagents read/write/execute access by default. `spawn_agent` now requests `workspace-write` unless the model passes `access: "read-only"`, so a worker whose route allows writes can actually modify the workspace and run commands. A route capped at read-only still yields a read-only worker instead of failing.
+- Stop requiring the `arg-bridge-write` directive. It is still accepted and still verified when present, but a missing directive no longer blocks a write.
+- Let a worker use any canonical workspace instead of only the parent workspace or one of its subdirectories.
+- Add subagent permission settings to `arg-bridge settings` under 高级参数: write workers on/off, default access, private-workspace local-only boundary, and the loopback runtime URL/model for the `workspace-local` route. `settings --json` reports the effective values.
+- Report `requested_access`, `route_max_access`, `authorization_status` and `effective_access` together in `spawn_agent` and `list_agents`, and add a `dry_run` preview that states the provider, model, workspace, access and whether data leaves the host before any worker is created.
+- Add the `workspace-local` route, which runs a worker on this host against a loopback model runtime and supports long-running handles, status queries, cancellation and resume.
+- Record every write decision in `structured/subagent-authorizations.jsonl` with the caller, workspace, bounded task summary, agent ID and effective access.
+- Accept a write directive typed into a Bridge-managed native TUI, and bind it to the turn and thread so expiry and session checks can fire.
+
 ## 1.25.6
 
 - Update the restart and service-order fixtures for the `degraded` count added to `refreshProfileMagpieCatalogs`. No runtime behaviour changes.

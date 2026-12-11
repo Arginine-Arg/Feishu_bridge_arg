@@ -559,3 +559,258 @@ Use `arg-bridge native --bridge` for a new Bridge-managed terminal TUI, and
 a new Bridge-managed thread. Ordinary `arg-bridge native` remains vanilla Codex.
 The migration is necessary because Codex 0.164 `thread/resume` has no
 `dynamicTools` parameter. See [Bridge-managed native TUI](./native-bridge.md).
+
+## Permission layers, write authorization and data boundaries
+
+Worker permission is reported as three independent layers. They are never
+collapsed into a single `access` value:
+
+| Field | Meaning |
+| --- | --- |
+| `requested_access` | What `spawn_agent` asked for. |
+| `route_max_access` | The ceiling the selected route allows. |
+| `authorization_status` | Whether this turn carries an exact write authorization. |
+| `effective_access` | What the worker actually received. |
+
+`spawn_agent` and `list_agents` always return all four. The legacy `access`
+field is kept and mirrors `effective_access`.
+
+### Configure it in `arg-bridge settings`
+
+Open **高级参数** to set subagent permissions. Every option is stored in the
+profile, so nothing has to be retyped per turn:
+
+| Prompt | Field | Meaning |
+| --- | --- | --- |
+| 允许子代理读写工作区并执行命令？ | `allowWriteWorkers` | Master switch. Off means no worker may write. |
+| 模型不指定权限时，子代理默认拿到什么权限？ | `defaultAccess` | `workspace-write` (default) or `read-only`. |
+| 带 `.arg-bridge-private` 标记的工作区是否强制只用本机线路？ | `privateWorkspaceLocalOnly` | Keeps a private workspace off third-party routes. |
+| 本机执行地址 | `localRoute.baseUrl` | Loopback runtime for the `workspace-local` route. |
+| 本机运行时提供的标识 | `localRoute.model` | Model served by that runtime. |
+
+`arg-bridge settings --json` reports the effective values as
+`subagent default access`, `privateWorkspaceLocalOnly` and `localRoute`.
+
+### A requested write is rejected, never downgraded
+
+A requested `workspace-write` that cannot be granted fails with a stable error
+code instead of silently becoming read-only. A silently downgraded worker looks
+like a successful spawn and then fails to write.
+
+| Error code | Cause |
+| --- | --- |
+| `route_access_denied` | The route allows at most `read-only`. |
+| `authorization_workspace_mismatch` | The authorization names another workspace. |
+| `authorization_task_mismatch` | The authorization covers different task text. |
+| `authorization_expired` | The authorization is older than 30 minutes. |
+| `authorization_session_mismatch` | The authorization belongs to another session. |
+| `private_workspace_requires_local_route` | A private workspace was sent to a third-party route. |
+| `local_route_unavailable` | No loopback runtime is configured for the local route. |
+
+Workers do not need a per-turn authorization. `spawn_agent` requests
+`workspace-write` by default and the route cap decides: a route that allows
+writes yields a read/write worker, a read-only route yields a read-only worker.
+Pass `access: "read-only"` to opt out explicitly.
+
+The `arg-bridge-write --workspace <canonical-path> --task <task>` directive is
+still accepted, and is still checked when present: it must match the canonical
+workspace, the full task text and the current session, and it expires after 30
+minutes. A mismatched directive is rejected rather than ignored.
+
+### Audit trail
+
+Every write decision is appended to
+`structured/subagent-authorizations.jsonl` in the profile directory and to the
+bridge log. Each record carries the timestamp, event (`granted` or `denied`),
+caller, issue time, session, canonical workspace, route, provider, model,
+whether the data boundary is local, a bounded task summary, requested/route
+max/effective access, the agent ID, and the stable reason for a denial.
+
+Task text is redacted and bounded; credentials never enter the record. Auditing
+cannot grant or deny anything, so a failed write is logged and ignored.
+
+### Preview before spawning
+
+`spawn_agent` accepts `dry_run: true`. It creates no worker and reports the
+route, provider, model, workspace, requested access, effective access and
+whether data leaves the host:
+
+```json
+{
+  "preview": true,
+  "created": false,
+  "provider": "magpie",
+  "workspace": "/srv/anon-dataset",
+  "requested_access": "workspace-write",
+  "effective_access": "workspace-write",
+  "local_data_boundary": false,
+  "data_leaves_host": true
+}
+```
+
+### workspace-local route
+
+The `workspace-local` route runs the worker on this host against a loopback
+model runtime, so workspace files are not sent to a third-party provider. It
+supports `workspace-write`, long-running handles, status queries,
+checkpoints, cancellation and resume.
+
+Set the loopback runtime before using it:
+
+```bash
+export ARG_BRIDGE_LOCAL_BASE_URL=http://127.0.0.1:11434/v1
+export ARG_BRIDGE_LOCAL_MODEL=qwen2.5-coder
+```
+
+A non-loopback `ARG_BRIDGE_LOCAL_BASE_URL` is rejected. Results report
+`local_data_boundary=true`, `provider=local` and `data_leaves_host=false`.
+
+Isolation boundary, verified against `codex-cli 0.170`:
+
+- The model call is made by the `codex` process itself and is never sandboxed,
+  so a read-only worker reaches the loopback runtime as-is.
+- Commands the worker runs are sandboxed. `workspace-write` denies every
+  socket by default, loopback included, so a write worker that must reach the
+  local runtime is given `sandbox_workspace_write.network_access=true`. With
+  it, only the host loopback route resolves; external egress stays blocked.
+- The task is passed after `--`, so task text can never be parsed as a CLI
+  flag.
+
+A local worker never leaves the local route: `followup_task` resolves it
+through the local backend and refuses to move it to a third-party route.
+
+### Long tasks
+
+A local run keeps its handle: `wait_agent` with a deadline returns `timeout`,
+never `completed`, and the run stays alive. `list_agents` reports the real
+status, `interrupt_agent` cancels (SIGTERM, then SIGKILL after a grace period),
+and `followup_task` resumes the same Codex thread from its own checkpoint
+instead of restarting. A worker whose process is gone — bridge restart, crash —
+is resumed from its recorded thread ID.
+
+### Third-party routes keep the default boundary
+
+A Magpie route stays `read-only` unless the user authorizes a write for that
+exact task. Every result states the provider, model, workspace, requested
+access, effective access and whether data leaves the host. `workspace-write`
+on a third-party route grants write-back, **not** data privacy: the worker
+still reads workspace files, and those contents leave the machine.
+
+A workspace containing `.arg-bridge-private` or `.arg-bridge-local-only` may
+only run on the `workspace-local` route.
+
+### Examples
+
+**1. Public reference material — third-party route, read-only**
+
+```json
+{
+  "tool": "spawn_agent",
+  "arguments": {
+    "name": "docs-reader",
+    "task": "Summarize the public API docs in docs/ and list the breaking changes.",
+    "route": "magpie-read",
+    "access": "read-only"
+  }
+}
+```
+
+Result:
+
+```json
+{
+  "logical_name": "docs-reader",
+  "requested_access": "read-only",
+  "route_max_access": "read-only",
+  "authorization_status": "not-required",
+  "effective_access": "read-only",
+  "local_data_boundary": false,
+  "data_leaves_host": true
+}
+```
+
+**2. Anonymized data — third-party route, authorized write**
+
+The user first sends:
+
+```text
+arg-bridge-write --workspace /srv/anon-dataset --task Rewrite the loader to stream the anonymized CSV.
+```
+
+Then the model calls:
+
+```json
+{
+  "tool": "spawn_agent",
+  "arguments": {
+    "name": "loader",
+    "task": "Rewrite the loader to stream the anonymized CSV.",
+    "route": "magpie-write",
+    "access": "workspace-write",
+    "workspace": "/srv/anon-dataset"
+  }
+}
+```
+
+Result:
+
+```json
+{
+  "logical_name": "loader",
+  "requested_access": "workspace-write",
+  "route_max_access": "workspace-write",
+  "authorization_status": "authorized",
+  "effective_access": "workspace-write",
+  "local_data_boundary": false,
+  "data_leaves_host": true
+}
+```
+
+Without that exact authorization the same call fails with
+`write_authorization_required` and creates no worker.
+
+**3. Private data — workspace-local route**
+
+```json
+{
+  "tool": "spawn_agent",
+  "arguments": {
+    "name": "private-run",
+    "task": "Train the sealed model and write checkpoints under runs/.",
+    "route": "workspace-local",
+    "access": "workspace-write"
+  }
+}
+```
+
+Result:
+
+```json
+{
+  "logical_name": "private-run",
+  "provider": "local",
+  "requested_access": "workspace-write",
+  "route_max_access": "workspace-write",
+  "authorization_status": "authorized",
+  "effective_access": "workspace-write",
+  "local_data_boundary": true,
+  "data_leaves_host": false
+}
+```
+
+Long-running work keeps a handle: `wait_agent` reports `pending` with
+`underlying_status: "unknown"` when its deadline elapses, and never reports
+`completed`. Use `list_agents` for real status, `interrupt_agent` to cancel
+and `followup_task` to resume.
+
+### Opt-in end-to-end test
+
+The local route is covered by a real-codex end-to-end test that is skipped by
+default because it needs a loopback model runtime:
+
+```bash
+ARG_BRIDGE_LOCAL_E2E=1 \
+ARG_BRIDGE_LOCAL_BASE_URL=http://127.0.0.1:8794/v1 \
+ARG_BRIDGE_LOCAL_MODEL=local-model \
+npx vitest run tests/unit/agent/local-backend-e2e.test.ts
+```

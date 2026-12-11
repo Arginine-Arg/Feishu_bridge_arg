@@ -127,6 +127,13 @@ export interface SubagentMixAgentsConfig {
   credentialEnvKeys?: string[];
 }
 
+export interface SubagentLocalRouteConfig {
+  /** OpenAI-compatible base URL of a runtime on this host. Must be loopback. */
+  baseUrl?: string;
+  /** Model served by that runtime. */
+  model?: string;
+}
+
 export interface SubagentConfig {
   /** Ordered provider/model candidates for new workers. Credentials stay in the selected provider manager. */
   providerPriority?: Array<{ providerId: string; models: string[] }>;
@@ -162,8 +169,23 @@ export interface SubagentConfig {
    * supports_standalone_web_search capability; `native` force-enables it.
    */
   webSearch: SubagentWebSearchMode;
-  /** Workspace-write workers additionally require per-task authorization. */
+  /** Whether a worker may write at all. Per-task authorization is not required. */
   allowWriteWorkers: boolean;
+  /**
+   * Access a worker gets when the model does not pass `access`.
+   * `workspace-write` prefers a write-capable route and still uses a
+   * read-only route when that is all the route allows. Defaults to
+   * `workspace-write`.
+   */
+  defaultAccess?: SubagentAccess;
+  /**
+   * Keep a workspace that carries `.arg-bridge-private` or
+   * `.arg-bridge-local-only` on the workspace-local route. Turning this off
+   * lets a third-party route read that workspace. Defaults to true.
+   */
+  privateWorkspaceLocalOnly?: boolean;
+  /** Loopback model runtime used by the workspace-local route. */
+  localRoute?: SubagentLocalRouteConfig;
   includeProgressSnapshot: boolean;
   reuse: 'scope-cwd';
   allowForkFallback: boolean;
@@ -505,6 +527,8 @@ export const DEFAULT_SUBAGENT_CONFIG: SubagentConfig = {
   sideReasoningEffort: 'low',
   webSearch: 'auto',
   allowWriteWorkers: true,
+  defaultAccess: 'workspace-write',
+  privateWorkspaceLocalOnly: true,
   includeProgressSnapshot: true,
   reuse: 'scope-cwd',
   allowForkFallback: true,
@@ -566,6 +590,13 @@ function normalizeSubagents(input: unknown): SubagentConfig {
           : {}),
       }
     : undefined;
+  const localRouteRaw = isRecord(raw.localRoute) ? raw.localRoute : undefined;
+  const localRoute = localRouteRaw
+    ? {
+        ...(nonEmptyString(localRouteRaw.baseUrl) ? { baseUrl: nonEmptyString(localRouteRaw.baseUrl)! } : {}),
+        ...(nonEmptyString(localRouteRaw.model) ? { model: nonEmptyString(localRouteRaw.model)! } : {}),
+      }
+    : undefined;
   return {
     enabled: raw.enabled !== false,
     mode,
@@ -587,6 +618,9 @@ function normalizeSubagents(input: unknown): SubagentConfig {
       ? raw.webSearch
       : 'auto',
     allowWriteWorkers: raw.allowWriteWorkers !== false,
+    defaultAccess: raw.defaultAccess === 'read-only' ? 'read-only' : 'workspace-write',
+    privateWorkspaceLocalOnly: raw.privateWorkspaceLocalOnly !== false,
+    ...(localRoute ? { localRoute } : {}),
     includeProgressSnapshot: raw.includeProgressSnapshot !== false,
     reuse: 'scope-cwd',
     allowForkFallback: raw.allowForkFallback !== false,

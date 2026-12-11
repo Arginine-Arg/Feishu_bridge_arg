@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, parse, relative } from 'node:path';
+import { isAbsolute, join, parse, relative } from 'node:path';
 import type { SubagentAccess, SubagentConfig } from '../../config/profile-schema';
 import { loadBrokerRouteMap } from '../../integrations/broker-routes';
 import { readCcSwitchState } from '../../integrations/cc-switch';
@@ -15,16 +15,24 @@ import {
 } from './mixagents';
 import { redactSecrets } from './mcp-client';
 import { selectSubagentRoute } from './registry';
+import { dataBoundary, decideAccess, recordAuthorization } from './authorization';
+import { LOCAL_ROUTE_ID, LocalWorkspaceBackend } from './local';
 import {
   SubagentAgentNotFoundError,
   SubagentUnavailableError,
   subagentRouteFingerprint,
   subagentThreadId,
+  type AccessDecision,
   type SideAgent,
   type SideAgentResult,
   type SubagentBackend,
   type SubagentRoute,
+  type WriteAuthorization,
 } from './types';
+
+// Re-exported so existing importers of broker-tools keep working after the
+// authorization shape moved to the shared type module.
+export type { WriteAuthorization };
 
 export const BROKER_TOOL_VERSION = 1;
 export const DEFAULT_BROKER_TOOL_NAMESPACE = 'arg_bridge';
@@ -35,6 +43,12 @@ const MAX_QUEUED_MESSAGES = 16;
 const MAX_QUEUED_BYTES = 256 * 1024;
 const MAX_IDEMPOTENCY_ENTRIES = 256;
 const MAX_WAIT_MS = 60 * 60_000;
+
+/**
+ * Files that mark a workspace as private. A workspace carrying one of these
+ * may only run on a workspace-local route.
+ */
+const PRIVATE_WORKSPACE_MARKERS = ['.arg-bridge-private', '.arg-bridge-local-only'] as const;
 
 export interface DynamicToolFunctionSpec {
   type: 'function';
@@ -66,11 +80,6 @@ export interface BrokerToolHost {
   close(): Promise<void>;
 }
 
-export interface WriteAuthorization {
-  workspace: string;
-  task: string;
-}
-
 export interface BrokerWorkerProjection {
   logical_name: string;
   logical_path: string;
@@ -81,11 +90,32 @@ export interface BrokerWorkerProjection {
   provider: string;
   model: string;
   access: SubagentAccess;
+  requested_access: SubagentAccess;
+  route_max_access: SubagentAccess;
+  authorization_status: AccessDecision['authorizationStatus'];
+  effective_access: SubagentAccess;
+  reason?: AccessDecision['reason'];
+  local_data_boundary: boolean;
+  data_leaves_host: boolean;
+  data_boundary_notice: string;
   workspace: string;
   status: string;
   result: string | null;
   error: string | null;
   updated_at: string;
+}
+
+/**
+ * Wire shape for every agent-facing result. The three permission layers are
+ * always reported together; a lone `access` field was ambiguous enough that a
+ * requested write looked like a granted write.
+ */
+export interface BrokerWorkerAccessView {
+  requested_access: SubagentAccess;
+  route_max_access: SubagentAccess;
+  authorization_status: AccessDecision['authorizationStatus'];
+  effective_access: SubagentAccess;
+  reason?: AccessDecision['reason'];
 }
 
 interface BrokerWorkerRecord {
@@ -104,6 +134,8 @@ interface BrokerWorkerRecord {
   idempotencyKeys: string[];
   /** Plaintext messages accepted by send_message and delivered by the next followup_task. */
   queuedMessages: string[];
+  /** Permission layers recorded at spawn time. */
+  decision?: AccessDecision;
   backend?: SubagentBackend;
   artifactToken?: string;
 }
@@ -131,11 +163,14 @@ export interface BrokerToolControllerOptions {
   runtimeResolver?: () => Promise<MixAgentsRuntimeOverrides | undefined>;
   /** Test seam. Production resolves routes from cc-switch and Broker MCP. */
   routeResolver?: (input: {
-    access: SubagentAccess;
+    /** Omitted when the caller did not pin an access level. */
+    access?: SubagentAccess;
     requestedRoute?: string;
     signal: AbortSignal;
   }) => Promise<{ backend: SubagentBackend; route: SubagentRoute; routes: SubagentRoute[] }>;
   onEvent?: (event: 'worker_started' | 'worker_completed' | 'worker_failed', worker: BrokerWorkerProjection) => void;
+  /** Append-only JSONL record of every write authorization decision. */
+  auditFile?: string;
 }
 
 /**
@@ -152,6 +187,7 @@ export class BrokerToolController implements BrokerToolHost {
   private completedCalls = new Map<string, PersistedState['completedCalls'][string]>();
   private inFlightCalls = new Map<string, Promise<DynamicToolCallResult>>();
   private backend?: SubagentBackend;
+  private localBackend?: SubagentBackend;
   private backendConfigKey?: string;
   private currentRuntime?: MixAgentsRuntimeOverrides;
   private artifactToken?: string;
@@ -181,7 +217,10 @@ export class BrokerToolController implements BrokerToolHost {
       `- Use ${namespace}.list_agents / ${namespace}.interrupt_agent / ${namespace}.close_agent to inspect or stop workers, and ${namespace}.list_routes before choosing a non-default route.`,
       '- Task text passed to spawn_agent or followup_task is delivered as ordinary user input. Do not depend on native agent_message, encrypted_content, or a Codex child thread.',
       `- ${namespace}.send_message is queue-only: it stores plaintext locally and returns without waking the worker. The next ${namespace}.followup_task delivers the queued text and the new task together.`,
-      '- Workers are read-only unless this profile enables write workers AND the user authorizes the exact task with `arg-bridge-write --workspace <canonical-path> --task <task>` for this turn. Tool arguments cannot self-grant write access.',
+      '- Workers can read, write and run commands in the workspace by default. Pass access="read-only" when a worker must not modify anything.',
+      '- A requested workspace-write is never silently downgraded to read-only. It is rejected with `route_access_denied` when the route forbids writes.',
+      '- Every result reports requested_access, route_max_access, authorization_status and effective_access together. Never infer permission from a single field.',
+      '- A third-party route reads workspace files, so its content leaves this host even when it is granted workspace-write. Use the workspace-local route for private data.',
     ].join('\n');
   }
 
@@ -241,7 +280,9 @@ export class BrokerToolController implements BrokerToolHost {
         this.inFlightCalls.delete(operationKey);
       }
     } catch (error) {
-      return failure(safeError(error));
+      // Preserve the stable error code and structured details. A rejected
+      // request must stay explainable to the model and to an auditor.
+      return failureWithCode(error);
     }
   }
 
@@ -324,14 +365,12 @@ export class BrokerToolController implements BrokerToolHost {
   ): Promise<DynamicToolCallResult> {
     const config = await this.requireConfig();
     const task = requiredString(args.task, 'task', MAX_TASK_BYTES);
-    const access = parseAccess(args.access);
-    if (access === 'workspace-write') {
-      if (!config.allowWriteWorkers) {
-        throw new SubagentUnavailableError(
-          'write-not-authorized',
-          'workspace-write worker 未在 profile 中启用；默认只允许 read-only。',
-        );
-      }
+    const explicitAccess = parseAccess(args.access);
+    if (explicitAccess === 'workspace-write' && !config.allowWriteWorkers) {
+      throw new SubagentUnavailableError(
+        'route_access_denied',
+        'workspace-write worker 未在 profile 中启用（subagents.allowWriteWorkers=false）。',
+      );
     }
     if (this.runningCount() >= config.maxConcurrentWorkers) {
       return failure(`Broker worker concurrency limit reached (${config.maxConcurrentWorkers})`);
@@ -344,41 +383,56 @@ export class BrokerToolController implements BrokerToolHost {
     if (existing) return failure(`Broker worker already exists: ${existing.logicalPath}`);
 
     const workspace = await canonicalWorkspace(optionalString(args.workspace, 'workspace', 4096), this.options.cwd);
-    if (access === 'read-only') {
-      const parentWorkspace = await canonicalWorkspace(undefined, this.options.cwd);
-      const rel = relative(parentWorkspace, workspace);
-      if (rel.startsWith('..') || isAbsolute(rel)) {
-        throw new SubagentUnavailableError(
-          'workspace-denied',
-          'read-only workers may only access the parent workspace or a subdirectory of it.',
-        );
-      }
-    }
-    if (access === 'workspace-write') {
-      await assertWriteAuthorization(this.writeAuthorization, task, workspace);
-    }
     const requestedRoute = optionalString(args.route, 'route', 64);
-    const resolved = await this.resolveRoute(access, requestedRoute, signal);
+    // The profile decides what an omitted access means. `workspace-write`
+    // selects by the route's own capability, so a read-only route is still
+    // usable; a profile that disables write workers pins the request to
+    // read-only so no write-capable route is chosen.
+    const wantsWrite = config.allowWriteWorkers
+      && (config.defaultAccess ?? 'workspace-write') === 'workspace-write';
+    const resolved = await this.resolveRoute(
+      explicitAccess ?? (wantsWrite ? undefined : 'read-only'),
+      requestedRoute,
+      signal,
+    );
+    // A workspace marked private may only ever run on a local route, unless
+    // the profile explicitly opted out of that boundary.
+    if (config.privateWorkspaceLocalOnly !== false) {
+      await assertPrivateWorkspaceBoundary(resolved.route, workspace);
+    }
+    // A route that caps at read-only yields a read-only worker instead of an
+    // error, but only when the caller did not explicitly demand write.
+    const requestedAccess = explicitAccess
+      ?? (resolved.route.maxAccess === 'workspace-write' && wantsWrite
+        ? 'workspace-write'
+        : 'read-only');
+    const decision = await this.decide({
+      requested: requestedAccess,
+      route: resolved.route,
+      workspace,
+      task,
+    });
+    // A preview states the destination and the data boundary before any worker
+    // exists, so "workspace-write" can never be read as "data stays local".
+    if (args.dry_run === true) {
+      return success(JSON.stringify({
+        preview: true,
+        created: false,
+        ...spawnPreview(resolved.route, workspace, decision),
+      }, null, 2));
+    }
     const worker = await this.createWorker({
       name: requestedName,
       task,
-      access,
+      access: decision.effectiveAccess,
       workspace,
       resolved,
       signal,
+      decision,
     });
     this.options.onEvent?.('worker_started', projectWorker(worker));
     return success(JSON.stringify({
-      logical_name: worker.logicalName,
-      logical_path: worker.logicalPath,
-      agent_id: worker.agent.agentId,
-      thread_id: worker.agent.threadId ?? null,
-      route: worker.route.id,
-      route_fingerprint: worker.routeFingerprint,
-      provider: worker.route.provider,
-      model: worker.route.model,
-      access: worker.access,
-      status: worker.agent.status,
+      ...workerInvocation(worker),
       mailbox: `Call wait_agent with this logical_path or agent_id to collect the result.`,
     }, null, 2));
   }
@@ -390,8 +444,19 @@ export class BrokerToolController implements BrokerToolHost {
     const task = requiredString(args.task, 'task', MAX_TASK_BYTES);
     const target = await this.resolveWorker(args);
     const config = await this.requireConfig();
-    const requestedRoute = optionalString(args.route, 'route', 64);
+    const explicitRoute = optionalString(args.route, 'route', 64);
+    // A local worker must stay local. Resolving an existing local worker
+    // through the third-party backend would export a private workspace.
+    const requestedRoute = explicitRoute
+      ?? (target.route.local === true ? LOCAL_ROUTE_ID : undefined);
     const resolved = await this.resolveRoute(target.access, requestedRoute, signal);
+    if (target.route.local === true && resolved.route.local !== true) {
+      throw new SubagentUnavailableError(
+        'private_workspace_requires_local_route',
+        `Worker ${target.logicalName} runs on the local route and cannot be moved to ${resolved.route.id}.`,
+        { route: resolved.route.id },
+      );
+    }
     const delivery = [...target.queuedMessages, task].join('\n\n');
     if (Buffer.byteLength(delivery, 'utf8') > MAX_TASK_BYTES) {
       return failure(`followup_task combined task is larger than ${MAX_TASK_BYTES} bytes`);
@@ -401,14 +466,23 @@ export class BrokerToolController implements BrokerToolHost {
       nextFingerprint !== target.routeFingerprint ||
       target.artifactToken !== this.artifactToken
     ) {
+      // A recreated worker is a new spawn: it must be re-authorized for the
+      // new task text instead of inheriting the previous turn's decision.
+      const decision = await this.decide({
+        requested: target.access,
+        route: resolved.route,
+        workspace: target.workspace,
+        task: delivery,
+      });
       await this.closeRecord(target);
       const replacement = await this.createWorker({
         name: target.logicalName,
         task: delivery,
-        access: target.access,
+        access: decision.effectiveAccess,
         workspace: target.workspace,
         resolved,
         signal,
+        decision,
       });
       return success(JSON.stringify({
         recreated: true,
@@ -422,7 +496,13 @@ export class BrokerToolController implements BrokerToolHost {
       if (!config.allowWriteWorkers) {
         return failure('workspace-write workers are disabled by the current profile');
       }
-      await assertWriteAuthorization(this.writeAuthorization, delivery, target.workspace);
+      // Re-check the route cap on every turn; the route may have changed.
+      target.decision = await this.decide({
+        requested: 'workspace-write',
+        route: resolved.route,
+        workspace: target.workspace,
+        task: delivery,
+      });
     }
     try {
       target.agent = { ...target.agent, status: 'running' };
@@ -453,13 +533,20 @@ export class BrokerToolController implements BrokerToolHost {
       if (error instanceof SubagentAgentNotFoundError) {
         this.workers.delete(workerKey(target.logicalName));
         this.rebuildAliases();
+        const decision = await this.decide({
+          requested: target.access,
+          route: resolved.route,
+          workspace: target.workspace,
+          task: delivery,
+        });
         const replacement = await this.createWorker({
           name: target.logicalName,
           task: delivery,
-          access: target.access,
+          access: decision.effectiveAccess,
           workspace: target.workspace,
           resolved,
           signal,
+          decision,
         });
         return success(JSON.stringify({
           recreated: true,
@@ -515,7 +602,7 @@ export class BrokerToolController implements BrokerToolHost {
     const combined = AbortSignal.any([signal, timeoutSignal]);
     const results = await Promise.all(targets.map(async target => {
       try {
-        const result = await (target.backend ?? backend).wait(
+        const result = await this.backendFor(target, backend, config).wait(
           target.agent,
           combined,
           requestedTimeout,
@@ -575,23 +662,36 @@ export class BrokerToolController implements BrokerToolHost {
     const backend = await this.ensureBackend(config);
     const routes = await backend.listRoutes(signal);
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
+    // The local route is always reported so a private workspace has a visible
+    // destination, even when it is not currently configured.
+    const localRoutes = await this.ensureLocalBackend(config.localRoute).listRoutes(signal).catch(() => []);
+    const allRoutes = [
+      ...visibleRoutes,
+      ...localRoutes.filter(route => !visibleRoutes.some(item => item.id === route.id)),
+    ];
     const ccSwitch = await readCcSwitchState(this.env);
     return success(JSON.stringify({
       configured_main_provider: ccSwitch.currentProviderCodex ?? null,
       runtime_recovery: backend instanceof MixAgentsBrokerBackend
         ? backend.recoveryNotice ?? null
         : null,
-      routes: visibleRoutes.map(route => ({
-        id: route.id,
-        provider: route.provider,
-        model: route.model,
-        max_access: route.maxAccess,
-        available: route.available,
-        missing_environment: route.missingEnvironment,
-        tags: route.tags,
-        revision: route.revision ?? null,
-        target_fingerprint: route.targetFingerprint ?? null,
-      })),
+      routes: allRoutes.map(route => {
+        const boundary = dataBoundary(route);
+        return {
+          id: route.id,
+          provider: boundary.provider,
+          model: route.model,
+          max_access: route.maxAccess,
+          available: route.available,
+          missing_environment: route.missingEnvironment,
+          tags: route.tags,
+          revision: route.revision ?? null,
+          target_fingerprint: route.targetFingerprint ?? null,
+          local_data_boundary: boundary.local_data_boundary,
+          data_leaves_host: boundary.data_leaves_host,
+          data_boundary_notice: boundary.notice,
+        };
+      }),
     }, null, 2));
   }
 
@@ -606,7 +706,7 @@ export class BrokerToolController implements BrokerToolHost {
     const defaultBackend = await this.ensureBackend(config);
     const results: Array<Record<string, unknown>> = [];
     for (const target of targets) {
-      const backend = target.backend ?? defaultBackend;
+      const backend = this.backendFor(target, defaultBackend, config);
       try {
         if (close) await backend.close(target.agent, signal);
         else await backend.interrupt(target.agent, signal);
@@ -636,6 +736,7 @@ export class BrokerToolController implements BrokerToolHost {
     workspace: string;
     resolved: { backend: SubagentBackend; route: SubagentRoute };
     signal: AbortSignal;
+    decision?: AccessDecision;
   }): Promise<BrokerWorkerRecord> {
     const agent = await input.resolved.backend.createOrReuse({
       route: input.resolved.route,
@@ -648,6 +749,18 @@ export class BrokerToolController implements BrokerToolHost {
         : {}),
       signal: input.signal,
     });
+    if (input.decision?.effectiveAccess === 'workspace-write') {
+      await recordAuthorization({
+        ...(this.options.auditFile ? { auditFile: this.options.auditFile } : {}),
+        event: 'granted',
+        ...(this.writeAuthorization ? { authorization: this.writeAuthorization } : {}),
+        sessionId: this.options.threadId,
+        workspace: input.workspace,
+        route: input.resolved.route,
+        decision: input.decision,
+        agentId: agent.agentId,
+      });
+    }
     const record: BrokerWorkerRecord = {
       logicalName: input.name,
       logicalPath: `/root/${input.name}`,
@@ -659,6 +772,7 @@ export class BrokerToolController implements BrokerToolHost {
       workspace: input.workspace,
       scope: this.options.scope,
       task: input.task,
+      ...(input.decision ? { decision: input.decision } : {}),
       updatedAt: Date.now(),
       idempotencyKeys: [],
       queuedMessages: [],
@@ -671,14 +785,66 @@ export class BrokerToolController implements BrokerToolHost {
     return record;
   }
 
+  /**
+   * One authorization decision point. Every denial is audited with its stable
+   * reason so a rejected write stays explainable.
+   */
+  private async decide(input: {
+    requested: SubagentAccess;
+    route: SubagentRoute;
+    workspace: string;
+    task: string;
+  }): Promise<AccessDecision> {
+    try {
+      return await decideAccess({
+        requested: input.requested,
+        route: input.route,
+        workspace: input.workspace,
+        task: input.task,
+        ...(this.writeAuthorization ? { authorization: this.writeAuthorization } : {}),
+        sessionId: this.options.threadId,
+      });
+    } catch (error) {
+      if (error instanceof SubagentUnavailableError) {
+        await recordAuthorization({
+          ...(this.options.auditFile ? { auditFile: this.options.auditFile } : {}),
+          event: 'denied',
+          ...(this.writeAuthorization ? { authorization: this.writeAuthorization } : {}),
+          sessionId: this.options.threadId,
+          workspace: input.workspace,
+          route: input.route,
+          reason: error.code,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** Backend that owns a worker, including after a Bridge restart. */
+  private backendFor(
+    record: BrokerWorkerRecord,
+    fallback: SubagentBackend,
+    config?: SubagentConfig,
+  ): SubagentBackend {
+    if (record.backend) return record.backend;
+    return record.route.local === true ? this.ensureLocalBackend(config?.localRoute) : fallback;
+  }
+
+  /**
+   * Resolves the route for one worker.
+   *
+   * An omitted `access` means "whatever this route can do", so a write-capable
+   * route is preferred and a read-only route is still acceptable. An explicit
+   * access is exact: a route that cannot provide it is not selected.
+   */
   private async resolveRoute(
-    access: SubagentAccess,
+    access: SubagentAccess | undefined,
     requestedRoute: string | undefined,
     signal: AbortSignal,
   ): Promise<{ backend: SubagentBackend; route: SubagentRoute; routes: SubagentRoute[] }> {
     if (this.options.routeResolver) {
       const resolved = await this.options.routeResolver({
-        access,
+        ...(access ? { access } : {}),
         ...(requestedRoute ? { requestedRoute } : {}),
         signal,
       });
@@ -687,6 +853,20 @@ export class BrokerToolController implements BrokerToolHost {
       return resolved;
     }
     const config = await this.requireConfig();
+    // An explicitly requested local route runs on its own backend; it must not
+    // be resolved through the third-party Broker runtime.
+    if (requestedRoute === LOCAL_ROUTE_ID) {
+      const localBackend = this.ensureLocalBackend(config.localRoute);
+      const localRoutes = await localBackend.listRoutes(signal);
+      const route = localRoutes.find(item => item.id === LOCAL_ROUTE_ID);
+      if (!route?.available) {
+        throw new SubagentUnavailableError(
+          'local_route_unavailable',
+          'workspace-local route 未配置本机运行时（ARG_BRIDGE_LOCAL_BASE_URL）。',
+        );
+      }
+      return { backend: localBackend, route, routes: localRoutes };
+    }
     const backend = await this.ensureBackend(config);
     const [routes, ccSwitch, routeMap] = await Promise.all([
       backend.listRoutes(signal),
@@ -697,14 +877,18 @@ export class BrokerToolController implements BrokerToolHost {
     ]);
     if ('error' in routeMap && routeMap.error) throw new Error(routeMap.error);
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
-    const selection = selectSubagentRoute({
+    const select = (wanted: SubagentAccess) => selectSubagentRoute({
       config,
       ccSwitch,
       routeMap: routeMap.config,
       routes: visibleRoutes,
       requestedRoute,
-      access,
+      access: wanted,
     });
+    // Prefer a write-capable route; fall back to read-only only when the
+    // caller did not pin an access level.
+    let selection = select(access ?? 'workspace-write');
+    if (!selection.route && !access) selection = select('read-only');
     if (!selection.route) {
       throw new SubagentUnavailableError('route-unavailable', selection.error ?? 'No Broker route available', {
         access,
@@ -720,6 +904,21 @@ export class BrokerToolController implements BrokerToolHost {
       );
     }
     return { backend, route: selection.route, routes: visibleRoutes };
+  }
+
+  private ensureLocalBackend(localRoute?: SubagentConfig['localRoute']): SubagentBackend {
+    if (this.localBackend) return this.localBackend;
+    // The profile is authoritative; the environment remains a fallback for
+    // deployments that configure the runtime outside the profile.
+    const baseUrl = localRoute?.baseUrl?.trim() || this.env.ARG_BRIDGE_LOCAL_BASE_URL?.trim();
+    const model = localRoute?.model?.trim() || this.env.ARG_BRIDGE_LOCAL_MODEL?.trim();
+    this.localBackend = new LocalWorkspaceBackend({
+      binary: this.env.CODEX_BINARY?.trim() || 'codex',
+      env: this.env,
+      ...(model ? { model } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    });
+    return this.localBackend;
   }
 
   private async ensureBackend(config: SubagentConfig): Promise<SubagentBackend> {
@@ -856,7 +1055,8 @@ export class BrokerToolController implements BrokerToolHost {
     if (timer) clearTimeout(timer);
     this.workerTimers.delete(record.logicalPath);
     const config = await this.requireConfig();
-    const backend = record.backend ?? await this.ensureBackend(config);
+    const backend = record.backend
+      ?? (record.route.local === true ? this.ensureLocalBackend(config.localRoute) : await this.ensureBackend(config));
     await backend.interrupt(record.agent, AbortSignal.timeout(30_000)).catch(() => {});
     await backend.close(record.agent, AbortSignal.timeout(30_000)).catch(() => {});
     this.workers.delete(workerKey(record.logicalName));
@@ -971,15 +1171,27 @@ export function brokerToolSpecs(
       {
         type: 'function',
         name: 'spawn_agent',
-        description: 'Spawn an independent Broker worker. The task is ordinary plaintext user input. Defaults to read-only.',
+        description:
+          'Spawn an independent Broker worker. The task is ordinary plaintext user input. ' +
+          'Workers can read, write and run commands in the workspace by default; pass access="read-only" to prevent changes. ' +
+          'A route that allows only read-only rejects a write with route_access_denied rather than downgrading it. ' +
+          'The result reports requested_access, route_max_access, authorization_status, effective_access and the data boundary.',
         inputSchema: {
           type: 'object',
           properties: {
             name: { type: 'string', description: 'Stable worker name; unique within this parent thread.' },
             task: { type: 'string', description: 'Task body delivered as ordinary user input to the worker.' },
-            route: { type: 'string', description: 'Optional explicit Broker route ID.' },
-            access: { enum: ['read-only', 'workspace-write'], type: 'string' },
+            route: { type: 'string', description: 'Optional explicit Broker route ID. Use "workspace-local" to keep workspace files on this host.' },
+            access: {
+              enum: ['read-only', 'workspace-write'],
+              type: 'string',
+              description: 'Requested access. Defaults to workspace-write; pass read-only for a route that must not modify the workspace.',
+            },
             workspace: { type: 'string', description: 'Optional workspace; defaults to the parent cwd.' },
+            dry_run: {
+              type: 'boolean',
+              description: 'Report provider, model, workspace, requested/effective access and whether data leaves the host without creating a worker.',
+            },
             idempotency_key: { type: 'string' },
           },
           required: ['task'],
@@ -1089,7 +1301,59 @@ export function brokerCodexThreadConfig(
   };
 }
 
+/**
+ * The three permission layers as they must appear in every result. Workers
+ * restored from an older state file have no recorded decision, so the
+ * effective access is derived from what the agent actually holds.
+ */
+function accessView(worker: BrokerWorkerRecord): BrokerWorkerAccessView {
+  const decision = worker.decision;
+  if (decision) {
+    return {
+      requested_access: decision.requestedAccess,
+      route_max_access: decision.routeMaxAccess,
+      authorization_status: decision.authorizationStatus,
+      effective_access: decision.effectiveAccess,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+    };
+  }
+  const effective = worker.agent.access;
+  return {
+    requested_access: effective,
+    route_max_access: worker.route.maxAccess,
+    authorization_status: effective === 'workspace-write' ? 'authorized' : 'not-required',
+    effective_access: effective,
+  };
+}
+
+/**
+ * What a spawn would do, reported before any worker exists. It always states
+ * whether workspace content leaves the host, so a third-party route can never
+ * present itself as local just because it was granted workspace-write.
+ */
+function spawnPreview(
+  route: SubagentRoute,
+  workspace: string,
+  decision: AccessDecision,
+): Record<string, unknown> {
+  const boundary = dataBoundary(route);
+  return {
+    route: route.id,
+    provider: boundary.provider,
+    model: route.model,
+    workspace,
+    requested_access: decision.requestedAccess,
+    route_max_access: decision.routeMaxAccess,
+    authorization_status: decision.authorizationStatus,
+    effective_access: decision.effectiveAccess,
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice,
+  };
+}
+
 function workerInvocation(worker: BrokerWorkerRecord): Record<string, unknown> {
+  const boundary = dataBoundary(worker.route);
   return {
     logical_name: worker.logicalName,
     logical_path: worker.logicalPath,
@@ -1097,14 +1361,20 @@ function workerInvocation(worker: BrokerWorkerRecord): Record<string, unknown> {
     thread_id: worker.agent.threadId ?? null,
     route: worker.route.id,
     route_fingerprint: worker.routeFingerprint,
-    provider: worker.route.provider,
+    provider: boundary.provider,
     model: worker.route.model,
-    access: worker.access,
+    // Kept for existing callers; always mirrors effective_access.
+    access: worker.agent.access,
+    ...accessView(worker),
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice,
     status: worker.agent.status,
   };
 }
 
 function projectWorker(worker: BrokerWorkerRecord): BrokerWorkerProjection {
+  const boundary = dataBoundary(worker.route);
   return {
     logical_name: worker.logicalName,
     logical_path: worker.logicalPath,
@@ -1112,9 +1382,13 @@ function projectWorker(worker: BrokerWorkerRecord): BrokerWorkerProjection {
     thread_id: worker.agent.threadId ?? null,
     route: worker.route.id,
     route_fingerprint: worker.routeFingerprint,
-    provider: worker.route.provider,
+    provider: boundary.provider,
     model: worker.route.model,
-    access: worker.access,
+    access: worker.agent.access,
+    ...accessView(worker),
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice,
     workspace: worker.workspace,
     status: worker.agent.status,
     result: worker.result ?? null,
@@ -1127,9 +1401,11 @@ function workerKey(logicalName: string): string {
   return logicalName;
 }
 
-function parseAccess(value: unknown): SubagentAccess {
-  if (value === undefined || value === null || value === 'read-only') return 'read-only';
-  if (value === 'workspace-write') return 'workspace-write';
+function parseAccess(value: unknown): SubagentAccess | undefined {
+  // Omitted means "whatever the route allows", which is workspace-write on
+  // every generated route. Only an explicit value pins the request.
+  if (value === undefined || value === null) return undefined;
+  if (value === 'read-only' || value === 'workspace-write') return value;
   throw new Error('access must be read-only or workspace-write');
 }
 
@@ -1144,34 +1420,22 @@ async function canonicalWorkspace(requested: string | undefined, fallback: strin
   return canonical;
 }
 
-async function assertWriteAuthorization(
-  authorization: WriteAuthorization | undefined,
-  task: string,
+/**
+ * Keeps a workspace marked private on local routes only. A third-party route
+ * would export its files even when it is granted workspace-write.
+ */
+async function assertPrivateWorkspaceBoundary(
+  route: SubagentRoute,
   workspace: string,
 ): Promise<void> {
-  if (!authorization) {
-    throw new SubagentUnavailableError(
-      'write-not-authorized',
-      'workspace-write requires `arg-bridge-write --workspace <path> --task <task>` before the model turn.',
-    );
-  }
-  const authorizedWorkspace = requiredString(
-    authorization.workspace,
-    'write_authorization.workspace',
-    4096,
+  if (route.local === true) return;
+  if (!(await isPrivateWorkspace(workspace))) return;
+  throw new SubagentUnavailableError(
+    'private_workspace_requires_local_route',
+    'This workspace is marked private and may only run on a workspace-local route. ' +
+      `Route ${route.id} sends workspace content to a third-party model provider.`,
+    { route: route.id, workspace },
   );
-  const authorizedTask = requiredString(
-    authorization.task,
-    'write_authorization.task',
-    MAX_TASK_BYTES,
-  );
-  const canonical = await realpath(authorizedWorkspace).catch(() => undefined);
-  if (canonical !== workspace || authorizedTask !== task) {
-    throw new SubagentUnavailableError(
-      'write-not-authorized',
-      'workspace-write authorization must exactly match the canonical workspace and task.',
-    );
-  }
 }
 
 function requiredString(value: unknown, label: string, maxBytes: number): string {
@@ -1221,6 +1485,38 @@ function success(text: string): DynamicToolCallResult {
 
 function failure(text: string): DynamicToolCallResult {
   return { success: false, text };
+}
+
+/**
+ * A rejected request keeps its stable error code and structured details so
+ * the model and an auditor can tell "route forbids it" from "this turn was
+ * never authorized". Plain text alone made both look like a generic failure.
+ */
+function failureWithCode(error: unknown): DynamicToolCallResult {
+  if (error instanceof SubagentUnavailableError) {
+    return failure(JSON.stringify({
+      error: {
+        code: error.code,
+        message: safeError(error),
+        ...(error.details ? { details: error.details } : {}),
+      },
+    }, null, 2));
+  }
+  return failure(safeError(error));
+}
+
+/**
+ * A workspace is private when it carries an explicit marker. The marker is
+ * checked at the workspace root only, so an unrelated nested file cannot
+ * change a whole project's boundary.
+ */
+async function isPrivateWorkspace(workspace: string): Promise<boolean> {
+  for (const marker of PRIVATE_WORKSPACE_MARKERS) {
+    if (await lstat(join(workspace, marker)).then(info => info.isFile(), () => false)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

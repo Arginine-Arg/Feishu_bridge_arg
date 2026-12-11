@@ -133,12 +133,14 @@ it('uses the same backup provider and model for side, writable worker and review
         expect(runtime.kind).toBe('mixagents');
         expect(runtime.route).toMatchObject({ ccSwitchProviderId: 'backup', model: 'selected-v2' });
         const input = { route: runtime.route!, task: 'unified models', cwd: workspace, scope: role, access, signal };
+        // A write-capable route grants write without any authorization. An
+        // authorization that names another task is still rejected.
         if (access === 'workspace-write') {
-          await expect(runtime.backend!.createOrReuse(input)).rejects.toMatchObject({ code: 'write-not-authorized' });
+          await expect(runtime.backend!.createOrReuse({ ...input,
+            writeAuthorization: { workspace, task: 'a different task' },
+          })).rejects.toMatchObject({ code: 'authorization_task_mismatch' });
         }
-        const agent = await runtime.backend!.createOrReuse({ ...input,
-          ...(access === 'workspace-write' ? { writeAuthorization: { workspace, task: input.task } } : {}),
-        });
+        const agent = await runtime.backend!.createOrReuse(input);
         expect((await runtime.backend!.wait(agent, signal)).status).toBe('completed');
         expect(parseCodexConfigSummary(await readFile(audit, 'utf8')))
           .toMatchObject({ model: 'selected-v2', modelReasoningEffort: 'medium' });

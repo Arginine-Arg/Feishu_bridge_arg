@@ -32,6 +32,52 @@ export interface SubagentRoute {
   ccSwitchProviderId?: string;
   /** Route origin used for deterministic runtime selection. */
   source?: 'cc-switch' | 'magpie' | 'broker-config';
+  /**
+   * True when the route executes on this host and never sends workspace
+   * content to a third-party model provider. Local routes are the only ones
+   * that can be granted workspace-write without exporting private data.
+   */
+  local?: boolean;
+}
+
+/**
+ * Per-turn write authorization, bound to one canonical workspace and the full
+ * task text. Never derived from model-controlled tool arguments.
+ */
+export interface WriteAuthorization {
+  workspace: string;
+  task: string;
+  /** Epoch milliseconds when the user issued the authorization. */
+  issuedAt?: number;
+  /** Identifier of whoever issued it; the user, never the model. */
+  issuer?: string;
+  /** Parent session/thread the authorization is bound to. */
+  sessionId?: string;
+}
+
+/**
+ * The three independent permission layers. They must never be collapsed into a
+ * single `access` field: a route can allow writes while this turn has no
+ * authorization, and a worker can end up read-only for either reason.
+ */
+export interface AccessDecision {
+  /** What spawn_agent was asked for. */
+  requestedAccess: SubagentAccess;
+  /** Ceiling imposed by the selected route. */
+  routeMaxAccess: SubagentAccess;
+  /** Whether a matching per-turn write authorization was presented. */
+  authorizationStatus:
+    | 'not-required'
+    | 'authorized'
+    | 'missing'
+    | 'workspace-mismatch'
+    | 'task-mismatch'
+    | 'expired'
+    | 'session-mismatch';
+  /** What the worker actually received. */
+  effectiveAccess: SubagentAccess;
+  /** Stable machine-readable reason when effectiveAccess was reduced. */
+  reason?: 'route-access-denied' | 'write-authorization-required';
 }
 
 export interface SideAgent {
@@ -47,6 +93,8 @@ export interface SideAgent {
   createdAt: number;
   /** Optional native execution thread exposed by a Broker backend. */
   threadId?: string;
+  /** True when this agent runs on the local host without third-party egress. */
+  local?: boolean;
 }
 
 /** Older Broker snapshots encode the native thread only in their agent ID. */
@@ -79,7 +127,7 @@ export interface SideAgentInput {
   scope: string;
   access: SubagentAccess;
   /** Required for every access other than read-only. */
-  writeAuthorization?: { workspace: string; task: string };
+  writeAuthorization?: WriteAuthorization;
   signal: AbortSignal;
   existing?: SideAgent;
 }
@@ -112,15 +160,29 @@ export interface SubagentBackend {
   closeBackend?(): Promise<void>;
 }
 
+/**
+ * Stable error codes surfaced to the model. Adding a code is additive; the
+ * existing `write-not-authorized` and `route-unavailable` values are kept.
+ */
+export type SubagentErrorCode =
+  | 'mixagents-not-configured'
+  | 'mixagents-incompatible'
+  | 'mixagents-start-failed'
+  | 'route-unavailable'
+  | 'workspace-denied'
+  | 'write-not-authorized'
+  | 'write_authorization_required'
+  | 'route_access_denied'
+  | 'authorization_expired'
+  | 'authorization_workspace_mismatch'
+  | 'authorization_task_mismatch'
+  | 'authorization_session_mismatch'
+  | 'local_route_unavailable'
+  | 'private_workspace_requires_local_route';
+
 export class SubagentUnavailableError extends Error {
   constructor(
-    readonly code:
-      | 'mixagents-not-configured'
-      | 'mixagents-incompatible'
-      | 'mixagents-start-failed'
-      | 'route-unavailable'
-      | 'workspace-denied'
-      | 'write-not-authorized',
+    readonly code: SubagentErrorCode,
     message: string,
     readonly details?: Record<string, unknown>,
   ) {

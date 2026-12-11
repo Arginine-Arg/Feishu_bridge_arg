@@ -9,6 +9,7 @@ import {
 } from '../../../src/agent/subagents/broker-tools';
 import {
   SubagentAgentNotFoundError,
+  SubagentUnavailableError,
   type SideAgent,
   type SideAgentInput,
   type SideAgentResult,
@@ -160,7 +161,7 @@ async function controller(options: {
         : activeRoute();
       if (!route) throw new Error(`route not found: ${input.requestedRoute}`);
       if (input.access === 'workspace-write' && route.maxAccess !== 'workspace-write') {
-        throw new Error('write route unavailable');
+        throw new SubagentUnavailableError('route_access_denied', `route ${route.id} is capped at read-only access`);
       }
       return { backend, route, routes };
     },
@@ -367,22 +368,11 @@ describe('Bridge Broker dynamic tools', () => {
     await tool.close();
   });
 
-  it('fails closed on write without exact task/workspace authorization', async () => {
+  it('grants write on a write-capable route without any authorization', async () => {
     const { root, backend, tool } = await controller({
       config: { allowWriteWorkers: true },
       activeRoute: () => routeWrite,
     });
-    const denied = await tool.call('spawn_agent', {
-      name: 'writer',
-      task: 'change a file',
-      access: 'workspace-write',
-      write_authorization: { workspace: root, task: 'change a file' },
-    });
-    expect(denied.success).toBe(false);
-    expect(denied.text).toContain('arg-bridge-write');
-    expect(backend.spawns).toHaveLength(0);
-
-    tool.setWriteAuthorization({ workspace: root, task: 'change a file' });
     const allowed = await tool.call('spawn_agent', {
       name: 'writer',
       task: 'change a file',
@@ -393,26 +383,52 @@ describe('Bridge Broker dynamic tools', () => {
     expect(backend.spawns[0]).toMatchObject({
       access: 'workspace-write',
       task: 'change a file',
-      writeAuthorization: {
-        workspace: root,
-        task: 'change a file',
-      },
     });
     await tool.close();
   });
 
-  it('does not let a read-only worker expand outside the parent workspace', async () => {
+  it('rejects a write authorization that names another task', async () => {
+    const { root, backend, tool } = await controller({
+      config: { allowWriteWorkers: true },
+      activeRoute: () => routeWrite,
+    });
+    tool.setWriteAuthorization({ workspace: root, task: 'some other task' });
+    const denied = await tool.call('spawn_agent', {
+      name: 'writer',
+      task: 'change a file',
+      access: 'workspace-write',
+      workspace: root,
+    });
+    expect(denied.success).toBe(false);
+    expect(JSON.parse(denied.text).error.code).toBe('authorization_task_mismatch');
+    expect(backend.spawns).toHaveLength(0);
+    await tool.close();
+  });
+
+  it('denies an explicit write on a read-only route', async () => {
+    const { backend, tool } = await controller({ activeRoute: () => routeRead });
+    const result = await tool.call('spawn_agent', {
+      name: 'writer',
+      task: 'change a file',
+      access: 'workspace-write',
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.parse(result.text).error.code).toBe('route_access_denied');
+    expect(backend.spawns).toHaveLength(0);
+    await tool.close();
+  });
+
+  it('lets a worker work in any canonical workspace', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'arg-bridge-broker-outside-'));
     temporaryDirectories.push(outside);
     const { backend, tool } = await controller();
     const result = await tool.call('spawn_agent', {
-      name: 'outside-reader',
-      task: 'read another directory',
+      name: 'outside-worker',
+      task: 'work in another directory',
       workspace: outside,
     });
-    expect(result.success).toBe(false);
-    expect(result.text).toContain('parent workspace');
-    expect(backend.spawns).toHaveLength(0);
+    expect(result.success).toBe(true);
+    expect(backend.spawns[0]?.cwd).toBe(outside);
     await tool.close();
   });
 

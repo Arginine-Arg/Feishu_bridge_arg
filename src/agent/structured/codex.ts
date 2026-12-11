@@ -22,6 +22,7 @@ import { registerThreadHandoffClient } from './thread-handoff';
 import { threadIsIdle } from './thread-idle';
 import { isManualRecoveryCommand } from '../native-commands';
 import { BRIDGE_CODEX_INPUT_PREFIX, isTerminalInput } from './input-origin';
+import { parseWriteAuthorizationPrompt } from './write-authorization';
 
 const toolItems = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'collabAgentToolCall', 'webSearch', 'imageGeneration', 'dynamicToolCall']);
 const FINAL_PROVIDER_ERROR_CHECK_MS = 1_000;
@@ -303,10 +304,15 @@ export class CodexStructuredSession implements StructuredSession {
     }
     if (message.method === 'item/completed') {
       const item = p.item ?? {};
-      if (this.recovery && item.type === 'userMessage' && typeof p.turnId === 'string' && p.turnId === this.turnId &&
-          this.nativeInputTurnId !== p.turnId && !this.emit && !this.stopRequested &&
-          typeof item.clientId === 'string' && item.clientId && !item.clientId.startsWith(BRIDGE_CODEX_INPUT_PREFIX)) {
-        this.observeNativeInput(p.turnId);
+      if (item.type === 'userMessage' && typeof p.turnId === 'string' && p.turnId === this.turnId) {
+        // A directive typed into the native TUI is user input, so it carries
+        // the same authority as one sent through the bridge. The text itself
+        // is never forwarded to the model.
+        this.bindNativeWriteAuthorization(item);
+        if (this.recovery && this.nativeInputTurnId !== p.turnId && !this.emit && !this.stopRequested &&
+            typeof item.clientId === 'string' && item.clientId && !item.clientId.startsWith(BRIDGE_CODEX_INPUT_PREFIX)) {
+          this.observeNativeInput(p.turnId);
+        }
       }
       if (item.type === 'agentMessage') {
         this.completeMessage(p.turnId, item);
@@ -360,6 +366,8 @@ export class CodexStructuredSession implements StructuredSession {
     }
     if (message.method === 'turn/completed' && (!this.turnId || p.turn?.id === this.turnId)) {
       if (!p.turn?.id || this.finishedTurns.has(p.turn.id)) return;
+      // A per-turn grant must not outlive its turn.
+      this.brokerTools?.setWriteAuthorization?.(undefined);
       this.rememberInputOrigin(p.turn.id, p.turn.items);
       this.clearRetryStall();
       this.clearWorkingStall();
@@ -991,6 +999,31 @@ export class CodexStructuredSession implements StructuredSession {
   }
   setBrokerWriteAuthorization(authorization: WriteAuthorization | undefined): void {
     this.brokerTools?.setWriteAuthorization?.(authorization);
+  }
+
+  /**
+   * Binds a write authorization issued from the native TUI.
+   *
+   * Only terminal-originated user messages are honored: a message the model or
+   * a worker produced must never be able to authorize itself.
+   */
+  private bindNativeWriteAuthorization(item: Wire): void {
+    const content = Array.isArray(item.content) ? item.content : [];
+    const text = content.flatMap((entry: unknown): string[] => {
+      if (!entry || typeof entry !== 'object') return [];
+      const value = (entry as Record<string, unknown>).text;
+      return typeof value === 'string' ? [value] : [];
+    }).join('\n');
+    if (!/^\s*arg-bridge-write(?:\s|$)/iu.test(text)) return;
+    if (!isTerminalInput(item.clientId)) return;
+    const parsed = parseWriteAuthorizationPrompt(text);
+    if (!parsed.authorization) return;
+    this.brokerTools?.setWriteAuthorization?.({
+      ...parsed.authorization,
+      issuedAt: Date.now(),
+      issuer: 'native-tui',
+      sessionId: this.id,
+    });
   }
   async refreshBrokerArtifactDelivery(
     artifact: ArtifactDeliveryEnv | undefined,

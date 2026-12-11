@@ -477,6 +477,11 @@ function normalizeSubagents(input) {
       credentialEnvKeys: stringArray(mixagentsRaw.credentialEnvKeys).map((value) => value.trim()).filter((value) => /^[A-Z_][A-Z0-9_]*$/u.test(value))
     } : {}
   } : void 0;
+  const localRouteRaw = isRecord(raw.localRoute) ? raw.localRoute : void 0;
+  const localRoute = localRouteRaw ? {
+    ...nonEmptyString(localRouteRaw.baseUrl) ? { baseUrl: nonEmptyString(localRouteRaw.baseUrl) } : {},
+    ...nonEmptyString(localRouteRaw.model) ? { model: nonEmptyString(localRouteRaw.model) } : {}
+  } : void 0;
   return {
     enabled: raw.enabled !== false,
     mode,
@@ -496,6 +501,9 @@ function normalizeSubagents(input) {
     sideReasoningEffort: normalizeSideReasoningEffort(raw.sideReasoningEffort),
     webSearch: raw.webSearch === "native" || raw.webSearch === "disabled" ? raw.webSearch : "auto",
     allowWriteWorkers: raw.allowWriteWorkers !== false,
+    defaultAccess: raw.defaultAccess === "read-only" ? "read-only" : "workspace-write",
+    privateWorkspaceLocalOnly: raw.privateWorkspaceLocalOnly !== false,
+    ...localRoute ? { localRoute } : {},
     includeProgressSnapshot: raw.includeProgressSnapshot !== false,
     reuse: "scope-cwd",
     allowForkFallback: raw.allowForkFallback !== false,
@@ -643,6 +651,8 @@ var init_profile_schema = __esm({
       sideReasoningEffort: "low",
       webSearch: "auto",
       allowWriteWorkers: true,
+      defaultAccess: "workspace-write",
+      privateWorkspaceLocalOnly: true,
       includeProgressSnapshot: true,
       reuse: "scope-cwd",
       allowForkFallback: true
@@ -2526,7 +2536,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.25.5",
+  version: "1.26.0",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -14739,11 +14749,11 @@ function artifactDeliveryEnv(artifact) {
 }
 
 // src/agent/structured/adapter.ts
-import { createHash as createHash17, randomUUID as randomUUID6 } from "crypto";
-import { readFile as readFile30, readdir as readdir9, mkdir as mkdir30, lstat as lstat8, realpath as realpath15, stat as stat8 } from "fs/promises";
+import { createHash as createHash17, randomUUID as randomUUID7 } from "crypto";
+import { readFile as readFile30, readdir as readdir9, mkdir as mkdir31, lstat as lstat8, realpath as realpath16, stat as stat8 } from "fs/promises";
 import { readFileSync as readFileSync10 } from "fs";
 import { tmpdir as tmpdir5 } from "os";
-import { isAbsolute as isAbsolute11, join as join46, relative as relative5, resolve as resolve11, sep as sep3 } from "path";
+import { isAbsolute as isAbsolute11, join as join47, relative as relative5, resolve as resolve11, sep as sep3 } from "path";
 init_logger();
 
 // src/agent/artifact-context.ts
@@ -16927,10 +16937,10 @@ var MixAgentsBrokerBackend = class {
         );
       }
       const authorization = input.writeAuthorization;
-      if (!authorization || authorization.workspace !== input.cwd || authorization.task !== input.task) {
+      if (authorization && (authorization.workspace !== input.cwd || authorization.task !== input.task)) {
         throw new SubagentUnavailableError(
-          "write-not-authorized",
-          "workspace-write \u5B50\u4EE3\u7406\u5FC5\u987B\u7531\u7528\u6237\u9488\u5BF9\u8BE5\u4EFB\u52A1\u548C\u8BE5 workspace \u660E\u786E\u6388\u6743\u3002"
+          "authorization_task_mismatch",
+          "workspace-write \u6388\u6743\u4E0E\u5F53\u524D\u4EFB\u52A1\u6216 workspace \u4E0D\u5339\u914D\u3002"
         );
       }
     }
@@ -17736,9 +17746,433 @@ function errorMessage6(error) {
 // src/agent/subagents/broker-tools.ts
 import { createHash as createHash10 } from "crypto";
 import { readFileSync as readFileSync7 } from "fs";
-import { lstat as lstat5, realpath as realpath10 } from "fs/promises";
-import { isAbsolute as isAbsolute7, parse as parse2, relative as relative2 } from "path";
+import { lstat as lstat5, realpath as realpath11 } from "fs/promises";
+import { isAbsolute as isAbsolute7, join as join37, parse as parse2 } from "path";
 init_atomic_write();
+
+// src/agent/subagents/authorization.ts
+init_logger();
+import { appendFile, mkdir as mkdir22 } from "fs/promises";
+import { dirname as dirname20 } from "path";
+import { realpath as realpath10 } from "fs/promises";
+var WRITE_AUTHORIZATION_TTL_MS = 30 * 6e4;
+async function decideAccess(input) {
+  const now = input.now ?? Date.now();
+  const routeMaxAccess = input.route.maxAccess;
+  if (input.requested === "read-only") {
+    return {
+      requestedAccess: "read-only",
+      routeMaxAccess,
+      authorizationStatus: "not-required",
+      effectiveAccess: "read-only"
+    };
+  }
+  if (routeMaxAccess !== "workspace-write") {
+    throw new SubagentUnavailableError(
+      "route_access_denied",
+      `Route ${input.route.id} allows at most ${routeMaxAccess}; workspace-write is not available on it.`,
+      { route: input.route.id, route_max_access: routeMaxAccess, requested_access: input.requested }
+    );
+  }
+  const authorization = input.authorization;
+  if (!authorization) {
+    return {
+      requestedAccess: "workspace-write",
+      routeMaxAccess,
+      authorizationStatus: "not-required",
+      effectiveAccess: "workspace-write"
+    };
+  }
+  if (authorization.sessionId !== void 0 && input.sessionId !== void 0 && authorization.sessionId !== input.sessionId) {
+    throw new SubagentUnavailableError(
+      "authorization_session_mismatch",
+      "The write authorization was issued for a different session and cannot be reused here.",
+      { authorized_session: authorization.sessionId, current_session: input.sessionId }
+    );
+  }
+  if (authorization.issuedAt !== void 0 && now - authorization.issuedAt > WRITE_AUTHORIZATION_TTL_MS) {
+    throw new SubagentUnavailableError(
+      "authorization_expired",
+      `The write authorization expired after ${Math.round(WRITE_AUTHORIZATION_TTL_MS / 6e4)} minutes; re-issue it for this turn.`,
+      { issued_at: new Date(authorization.issuedAt).toISOString() }
+    );
+  }
+  const authorizedWorkspace = await realpath10(authorization.workspace).catch(() => void 0);
+  if (!authorizedWorkspace || authorizedWorkspace !== input.workspace) {
+    throw new SubagentUnavailableError(
+      "authorization_workspace_mismatch",
+      "The write authorization names a different workspace than the worker would write to.",
+      {
+        authorized_workspace: authorizedWorkspace ?? authorization.workspace,
+        requested_workspace: input.workspace
+      }
+    );
+  }
+  if (authorization.task !== input.task) {
+    throw new SubagentUnavailableError(
+      "authorization_task_mismatch",
+      "The write authorization covers different task text than the task being dispatched.",
+      {}
+    );
+  }
+  return {
+    requestedAccess: "workspace-write",
+    routeMaxAccess,
+    authorizationStatus: "authorized",
+    effectiveAccess: "workspace-write"
+  };
+}
+function dataBoundary(route) {
+  const local = route.local === true;
+  return {
+    local_data_boundary: local,
+    provider: local ? "local" : route.provider,
+    model: route.model,
+    data_leaves_host: !local,
+    notice: local ? "Worker runs on this host; workspace files are not sent to a third-party model." : "Worker runs on a third-party model provider; workspace files it reads leave this host. workspace-write grants write-back, not data privacy."
+  };
+}
+function taskSummary(task) {
+  const flat = redactSecrets(task).replace(/\s+/gu, " ").trim();
+  return flat.length <= 240 ? flat : `${flat.slice(0, 240)}\u2026`;
+}
+async function recordAuthorization(input) {
+  const entry2 = {
+    ts: (/* @__PURE__ */ new Date()).toISOString(),
+    event: input.event,
+    caller: input.authorization?.issuer ?? null,
+    issued_at: input.authorization?.issuedAt ? new Date(input.authorization.issuedAt).toISOString() : null,
+    session: input.sessionId ?? input.authorization?.sessionId ?? null,
+    workspace: input.workspace,
+    route: input.route.id,
+    provider: input.route.local === true ? "local" : input.route.provider,
+    model: input.route.model,
+    local_data_boundary: input.route.local === true,
+    task: taskSummary(input.authorization?.task ?? ""),
+    requested_access: input.decision?.requestedAccess ?? null,
+    route_max_access: input.decision?.routeMaxAccess ?? input.route.maxAccess,
+    effective_access: input.decision?.effectiveAccess ?? null,
+    agent_id: input.agentId ?? null,
+    ...input.reason ? { reason: input.reason } : {}
+  };
+  log.info("agent", `subagent-write-${input.event}`, entry2);
+  if (!input.auditFile) return;
+  try {
+    await mkdir22(dirname20(input.auditFile), { recursive: true, mode: 448 });
+    await appendFile(input.auditFile, `${JSON.stringify(entry2)}
+`, { mode: 384 });
+  } catch (error) {
+    log.warn("agent", "subagent-audit-write-failed", {
+      reason: error instanceof Error ? error.message : String(error)
+    });
+  }
+}
+
+// src/agent/subagents/local.ts
+import { randomUUID as randomUUID2 } from "crypto";
+var LOCAL_ROUTE_ID = "workspace-local";
+var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "::1"]);
+var DEFAULT_KILL_GRACE_MS = 5e3;
+var MAX_CAPTURE_BYTES = 1024 * 1024;
+function assertLoopback(baseUrl) {
+  let host;
+  try {
+    host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  } catch {
+    throw new SubagentUnavailableError(
+      "local_route_unavailable",
+      `workspace-local route \u9700\u8981\u672C\u673A\u8FD0\u884C\u65F6\u5730\u5740\uFF0C\u65E0\u6CD5\u89E3\u6790\uFF1A${baseUrl}`
+    );
+  }
+  if (!LOOPBACK_HOSTS.has(host)) {
+    throw new SubagentUnavailableError(
+      "local_route_unavailable",
+      `workspace-local route \u62D2\u7EDD\u975E\u672C\u673A\u5730\u5740 ${host}\uFF1B\u79C1\u6709\u5DE5\u4F5C\u533A\u4E0D\u5F97\u628A\u5185\u5BB9\u53D1\u5F80\u7B2C\u4E09\u65B9\u6A21\u578B\u3002`,
+      { base_url_host: host }
+    );
+  }
+}
+function appendBounded(current, chunk) {
+  const next = current + chunk;
+  return Buffer.byteLength(next, "utf8") <= MAX_CAPTURE_BYTES ? next : next.slice(next.length - MAX_CAPTURE_BYTES);
+}
+var LocalWorkspaceBackend = class {
+  constructor(options) {
+    this.options = options;
+  }
+  options;
+  id = "mixagents";
+  runs = /* @__PURE__ */ new Map();
+  async listRoutes(signal) {
+    if (signal.aborted) throw new Error("\u5B50\u4EE3\u7406\u8BF7\u6C42\u5DF2\u53D6\u6D88");
+    const baseUrl = this.options.baseUrl;
+    const available = Boolean(baseUrl) && Boolean(this.options.binary);
+    return [{
+      id: LOCAL_ROUTE_ID,
+      description: "Runs the worker on this host; workspace files are never sent to a third-party model.",
+      provider: "local",
+      model: this.options.model ?? "local",
+      maxAccess: "workspace-write",
+      available,
+      missingEnvironment: available ? [] : ["ARG_BRIDGE_LOCAL_BASE_URL"],
+      tags: ["local", "private-safe"],
+      backend: "workspace-local",
+      local: true,
+      source: "broker-config"
+    }];
+  }
+  async createOrReuse(input) {
+    if (input.route.local !== true) {
+      throw new SubagentUnavailableError(
+        "local_route_unavailable",
+        `Route ${input.route.id} \u4E0D\u662F\u672C\u5730 route\uFF0C\u4E0D\u80FD\u4EA4\u7ED9 workspace-local \u540E\u7AEF\u3002`
+      );
+    }
+    const baseUrl = this.options.baseUrl;
+    if (!baseUrl) {
+      throw new SubagentUnavailableError(
+        "local_route_unavailable",
+        "workspace-local route \u672A\u914D\u7F6E\u672C\u673A\u8FD0\u884C\u65F6\uFF08ARG_BRIDGE_LOCAL_BASE_URL\uFF09\u3002"
+      );
+    }
+    assertLoopback(baseUrl);
+    if (input.existing && input.existing.route === input.route.id && input.existing.cwd === input.cwd) {
+      return input.existing;
+    }
+    const agent = {
+      agentId: `local:${randomUUID2()}`,
+      route: input.route.id,
+      provider: "local",
+      model: this.options.model ?? "local",
+      access: input.access,
+      cwd: input.cwd,
+      scope: input.scope,
+      backendId: "workspace-local",
+      status: "running",
+      createdAt: Date.now(),
+      local: true
+    };
+    const entry2 = {
+      agent,
+      child: null,
+      output: "",
+      error: "",
+      status: "running",
+      exit: null,
+      message: ""
+    };
+    this.runs.set(agent.agentId, entry2);
+    entry2.exit = this.start(entry2, input.task, input.cwd, input.access, false);
+    return agent;
+  }
+  /**
+   * Starts one turn. A resumed turn keeps the Codex thread, so a long task
+   * continues from its own checkpoint instead of restarting from scratch.
+   */
+  start(entry2, task, cwd, access3, resume) {
+    const baseUrl = this.options.baseUrl;
+    if (!baseUrl) {
+      entry2.status = "failed";
+      entry2.error = "workspace-local route \u672A\u914D\u7F6E\u672C\u673A\u8FD0\u884C\u65F6\u3002";
+      return Promise.resolve({ status: "failed" });
+    }
+    assertLoopback(baseUrl);
+    const sandbox = access3 === "workspace-write" ? "workspace-write" : "read-only";
+    const args = resume ? [
+      "exec",
+      "resume",
+      "--json",
+      "--skip-git-repo-check",
+      "--ignore-user-config",
+      "--ignore-rules",
+      // resume has no --sandbox; the mode and the loopback-only network
+      // boundary must be supplied as configuration.
+      "-c",
+      `sandbox_mode=${JSON.stringify(sandbox)}`,
+      ...this.providerArgs(baseUrl, sandbox),
+      ...this.options.model ? ["-m", this.options.model] : [],
+      ...entry2.threadId ? [entry2.threadId] : [],
+      // The task is data, never a flag: `--` stops option parsing.
+      "--",
+      task
+    ] : [
+      "exec",
+      "--json",
+      "--skip-git-repo-check",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--cd",
+      cwd,
+      "--sandbox",
+      sandbox,
+      ...this.providerArgs(baseUrl, sandbox),
+      ...this.options.model ? ["-m", this.options.model] : [],
+      "--",
+      task
+    ];
+    const child = spawnProcess(this.options.binary, args, {
+      cwd,
+      env: { ...this.options.env ?? process.env },
+      // Never inherit stdin: an inherited pipe would make codex read the task
+      // twice and append a `<stdin>` block to the prompt.
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    entry2.child = child;
+    entry2.status = "running";
+    entry2.message = "";
+    child.stdout?.on("data", (chunk) => {
+      entry2.output = appendBounded(entry2.output, chunk.toString("utf8"));
+      this.observe(entry2, chunk.toString("utf8"));
+    });
+    child.stderr?.on("data", (chunk) => {
+      entry2.error = appendBounded(entry2.error, chunk.toString("utf8"));
+    });
+    return new Promise((resolve14) => {
+      child.once("error", (error) => {
+        entry2.status = "failed";
+        entry2.error = redactSecrets(error.message);
+        resolve14({ status: "failed" });
+      });
+      child.once("exit", (code, signal) => {
+        if (entry2.killTimer) clearTimeout(entry2.killTimer);
+        entry2.killTimer = void 0;
+        if (signal) {
+          entry2.status = "interrupted";
+          resolve14({ status: "interrupted" });
+          return;
+        }
+        entry2.status = code === 0 ? "completed" : "failed";
+        resolve14({ status: entry2.status });
+      });
+    });
+  }
+  providerArgs(baseUrl, sandbox) {
+    return [
+      // codex exec has no --ask-for-approval flag; approval policy is config.
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      'model_providers.local.name="local"',
+      "-c",
+      `model_providers.local.base_url=${JSON.stringify(baseUrl)}`,
+      "-c",
+      'model_providers.local.wire_api="responses"',
+      "-c",
+      'model_provider="local"',
+      // The model runtime lives on loopback, which the sandbox denies by
+      // default. This flag re-enables sockets, but external egress stays
+      // blocked, so the worker can reach the local model and nothing else.
+      ...sandbox === "workspace-write" ? ["-c", "sandbox_workspace_write.network_access=true"] : []
+    ];
+  }
+  /**
+   * Reads the JSONL event stream for the thread ID and the final agent
+   * message. A raw JSONL dump is not a usable mailbox.
+   */
+  observe(entry2, chunk) {
+    for (const line of chunk.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+      let event;
+      try {
+        event = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (typeof event.thread_id === "string" && event.thread_id && entry2.threadId !== event.thread_id) {
+        entry2.threadId = event.thread_id;
+        entry2.agent.threadId = event.thread_id;
+      }
+      const item = event.item;
+      if (!item || typeof item !== "object") continue;
+      const record = item;
+      if (record.type === "agent_message" && typeof record.text === "string") {
+        entry2.message = record.text;
+      }
+    }
+  }
+  result(entry2) {
+    const text2 = entry2.message || entry2.output;
+    return {
+      status: entry2.status,
+      ...text2 ? { text: redactSecrets(text2) } : {},
+      ...entry2.error ? { error: redactSecrets(entry2.error).slice(0, 8e3) } : {}
+    };
+  }
+  async wait(agent, signal, timeoutMs, _onProgress) {
+    const entry2 = this.runs.get(agent.agentId);
+    if (!entry2) return { status: "not_found" };
+    const exit = entry2.exit ?? Promise.resolve({ status: entry2.status });
+    if (signal.aborted) return this.result(entry2);
+    if (!timeoutMs) {
+      await exit;
+      return this.result(entry2);
+    }
+    let timer;
+    const deadline = new Promise((resolve14) => {
+      timer = setTimeout(() => resolve14("timeout"), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      const outcome = await Promise.race([exit, deadline]);
+      if (outcome === "timeout") return { status: "timeout" };
+      return this.result(entry2);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  async send(agent, message2, signal) {
+    if (signal.aborted) return { status: "running" };
+    let entry2 = this.runs.get(agent.agentId);
+    if (!entry2) {
+      if (!agent.threadId) return { status: "not_found" };
+      entry2 = {
+        agent: { ...agent, status: "running" },
+        child: null,
+        output: "",
+        error: "",
+        status: "running",
+        exit: null,
+        message: "",
+        threadId: agent.threadId
+      };
+      this.runs.set(agent.agentId, entry2);
+    }
+    if (entry2.status === "running" || entry2.status === "starting") {
+      await this.interrupt(agent, signal);
+      await entry2.exit?.catch(() => void 0);
+    }
+    entry2.output = "";
+    entry2.error = "";
+    entry2.exit = this.start(entry2, message2, agent.cwd, agent.access, Boolean(entry2.threadId));
+    const outcome = await entry2.exit;
+    return { ...this.result(entry2), status: outcome?.status ?? entry2.status };
+  }
+  async interrupt(agent, signal) {
+    if (signal.aborted) return;
+    const entry2 = this.runs.get(agent.agentId);
+    if (!entry2?.child) return;
+    entry2.child.kill("SIGTERM");
+    entry2.killTimer = setTimeout(() => {
+      entry2.child?.kill("SIGKILL");
+    }, this.options.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
+    entry2.killTimer.unref?.();
+    entry2.status = "interrupted";
+  }
+  async close(agent, signal) {
+    await this.interrupt(agent, signal);
+    this.runs.delete(agent.agentId);
+  }
+  async closeBackend() {
+    for (const entry2 of this.runs.values()) {
+      entry2.child?.kill("SIGTERM");
+      if (entry2.killTimer) clearTimeout(entry2.killTimer);
+    }
+    this.runs.clear();
+  }
+};
+
+// src/agent/subagents/broker-tools.ts
 var BROKER_TOOL_VERSION = 1;
 var DEFAULT_BROKER_TOOL_NAMESPACE = "arg_bridge";
 var MAX_TASK_BYTES = 128 * 1024;
@@ -17747,6 +18181,7 @@ var MAX_QUEUED_MESSAGES = 16;
 var MAX_QUEUED_BYTES = 256 * 1024;
 var MAX_IDEMPOTENCY_ENTRIES = 256;
 var MAX_WAIT_MS = 60 * 6e4;
+var PRIVATE_WORKSPACE_MARKERS = [".arg-bridge-private", ".arg-bridge-local-only"];
 var BrokerToolController = class {
   constructor(options) {
     this.options = options;
@@ -17762,6 +18197,7 @@ var BrokerToolController = class {
   completedCalls = /* @__PURE__ */ new Map();
   inFlightCalls = /* @__PURE__ */ new Map();
   backend;
+  localBackend;
   backendConfigKey;
   currentRuntime;
   artifactToken;
@@ -17783,7 +18219,10 @@ var BrokerToolController = class {
       `- Use ${namespace}.list_agents / ${namespace}.interrupt_agent / ${namespace}.close_agent to inspect or stop workers, and ${namespace}.list_routes before choosing a non-default route.`,
       "- Task text passed to spawn_agent or followup_task is delivered as ordinary user input. Do not depend on native agent_message, encrypted_content, or a Codex child thread.",
       `- ${namespace}.send_message is queue-only: it stores plaintext locally and returns without waking the worker. The next ${namespace}.followup_task delivers the queued text and the new task together.`,
-      "- Workers are read-only unless this profile enables write workers AND the user authorizes the exact task with `arg-bridge-write --workspace <canonical-path> --task <task>` for this turn. Tool arguments cannot self-grant write access."
+      '- Workers can read, write and run commands in the workspace by default. Pass access="read-only" when a worker must not modify anything.',
+      "- A requested workspace-write is never silently downgraded to read-only. It is rejected with `route_access_denied` when the route forbids writes.",
+      "- Every result reports requested_access, route_max_access, authorization_status and effective_access together. Never infer permission from a single field.",
+      "- A third-party route reads workspace files, so its content leaves this host even when it is granted workspace-write. Use the workspace-local route for private data."
     ].join("\n");
   }
   /**
@@ -17839,7 +18278,7 @@ var BrokerToolController = class {
         this.inFlightCalls.delete(operationKey);
       }
     } catch (error) {
-      return failure(safeError(error));
+      return failureWithCode(error);
     }
   }
   projection() {
@@ -17908,14 +18347,12 @@ var BrokerToolController = class {
   async spawn(args, signal) {
     const config = await this.requireConfig();
     const task = requiredString(args.task, "task", MAX_TASK_BYTES);
-    const access3 = parseAccess(args.access);
-    if (access3 === "workspace-write") {
-      if (!config.allowWriteWorkers) {
-        throw new SubagentUnavailableError(
-          "write-not-authorized",
-          "workspace-write worker \u672A\u5728 profile \u4E2D\u542F\u7528\uFF1B\u9ED8\u8BA4\u53EA\u5141\u8BB8 read-only\u3002"
-        );
-      }
+    const explicitAccess = parseAccess(args.access);
+    if (explicitAccess === "workspace-write" && !config.allowWriteWorkers) {
+      throw new SubagentUnavailableError(
+        "route_access_denied",
+        "workspace-write worker \u672A\u5728 profile \u4E2D\u542F\u7528\uFF08subagents.allowWriteWorkers=false\uFF09\u3002"
+      );
     }
     if (this.runningCount() >= config.maxConcurrentWorkers) {
       return failure(`Broker worker concurrency limit reached (${config.maxConcurrentWorkers})`);
@@ -17927,41 +18364,42 @@ var BrokerToolController = class {
     const existing = this.workers.get(workerKey(requestedName));
     if (existing) return failure(`Broker worker already exists: ${existing.logicalPath}`);
     const workspace = await canonicalWorkspace(optionalString(args.workspace, "workspace", 4096), this.options.cwd);
-    if (access3 === "read-only") {
-      const parentWorkspace = await canonicalWorkspace(void 0, this.options.cwd);
-      const rel = relative2(parentWorkspace, workspace);
-      if (rel.startsWith("..") || isAbsolute7(rel)) {
-        throw new SubagentUnavailableError(
-          "workspace-denied",
-          "read-only workers may only access the parent workspace or a subdirectory of it."
-        );
-      }
-    }
-    if (access3 === "workspace-write") {
-      await assertWriteAuthorization(this.writeAuthorization, task, workspace);
-    }
     const requestedRoute = optionalString(args.route, "route", 64);
-    const resolved = await this.resolveRoute(access3, requestedRoute, signal);
+    const wantsWrite = config.allowWriteWorkers && (config.defaultAccess ?? "workspace-write") === "workspace-write";
+    const resolved = await this.resolveRoute(
+      explicitAccess ?? (wantsWrite ? void 0 : "read-only"),
+      requestedRoute,
+      signal
+    );
+    if (config.privateWorkspaceLocalOnly !== false) {
+      await assertPrivateWorkspaceBoundary(resolved.route, workspace);
+    }
+    const requestedAccess = explicitAccess ?? (resolved.route.maxAccess === "workspace-write" && wantsWrite ? "workspace-write" : "read-only");
+    const decision = await this.decide({
+      requested: requestedAccess,
+      route: resolved.route,
+      workspace,
+      task
+    });
+    if (args.dry_run === true) {
+      return success(JSON.stringify({
+        preview: true,
+        created: false,
+        ...spawnPreview(resolved.route, workspace, decision)
+      }, null, 2));
+    }
     const worker = await this.createWorker({
       name: requestedName,
       task,
-      access: access3,
+      access: decision.effectiveAccess,
       workspace,
       resolved,
-      signal
+      signal,
+      decision
     });
     this.options.onEvent?.("worker_started", projectWorker(worker));
     return success(JSON.stringify({
-      logical_name: worker.logicalName,
-      logical_path: worker.logicalPath,
-      agent_id: worker.agent.agentId,
-      thread_id: worker.agent.threadId ?? null,
-      route: worker.route.id,
-      route_fingerprint: worker.routeFingerprint,
-      provider: worker.route.provider,
-      model: worker.route.model,
-      access: worker.access,
-      status: worker.agent.status,
+      ...workerInvocation(worker),
       mailbox: `Call wait_agent with this logical_path or agent_id to collect the result.`
     }, null, 2));
   }
@@ -17969,22 +18407,37 @@ var BrokerToolController = class {
     const task = requiredString(args.task, "task", MAX_TASK_BYTES);
     const target = await this.resolveWorker(args);
     const config = await this.requireConfig();
-    const requestedRoute = optionalString(args.route, "route", 64);
+    const explicitRoute = optionalString(args.route, "route", 64);
+    const requestedRoute = explicitRoute ?? (target.route.local === true ? LOCAL_ROUTE_ID : void 0);
     const resolved = await this.resolveRoute(target.access, requestedRoute, signal);
+    if (target.route.local === true && resolved.route.local !== true) {
+      throw new SubagentUnavailableError(
+        "private_workspace_requires_local_route",
+        `Worker ${target.logicalName} runs on the local route and cannot be moved to ${resolved.route.id}.`,
+        { route: resolved.route.id }
+      );
+    }
     const delivery = [...target.queuedMessages, task].join("\n\n");
     if (Buffer.byteLength(delivery, "utf8") > MAX_TASK_BYTES) {
       return failure(`followup_task combined task is larger than ${MAX_TASK_BYTES} bytes`);
     }
     const nextFingerprint = subagentRouteFingerprint(resolved.route);
     if (nextFingerprint !== target.routeFingerprint || target.artifactToken !== this.artifactToken) {
+      const decision = await this.decide({
+        requested: target.access,
+        route: resolved.route,
+        workspace: target.workspace,
+        task: delivery
+      });
       await this.closeRecord(target);
       const replacement = await this.createWorker({
         name: target.logicalName,
         task: delivery,
-        access: target.access,
+        access: decision.effectiveAccess,
         workspace: target.workspace,
         resolved,
-        signal
+        signal,
+        decision
       });
       return success(JSON.stringify({
         recreated: true,
@@ -17996,7 +18449,12 @@ var BrokerToolController = class {
       if (!config.allowWriteWorkers) {
         return failure("workspace-write workers are disabled by the current profile");
       }
-      await assertWriteAuthorization(this.writeAuthorization, delivery, target.workspace);
+      target.decision = await this.decide({
+        requested: "workspace-write",
+        route: resolved.route,
+        workspace: target.workspace,
+        task: delivery
+      });
     }
     try {
       target.agent = { ...target.agent, status: "running" };
@@ -18027,13 +18485,20 @@ var BrokerToolController = class {
       if (error instanceof SubagentAgentNotFoundError) {
         this.workers.delete(workerKey(target.logicalName));
         this.rebuildAliases();
+        const decision = await this.decide({
+          requested: target.access,
+          route: resolved.route,
+          workspace: target.workspace,
+          task: delivery
+        });
         const replacement = await this.createWorker({
           name: target.logicalName,
           task: delivery,
-          access: target.access,
+          access: decision.effectiveAccess,
           workspace: target.workspace,
           resolved,
-          signal
+          signal,
+          decision
         });
         return success(JSON.stringify({
           recreated: true,
@@ -18080,7 +18545,7 @@ var BrokerToolController = class {
     const combined = AbortSignal.any([signal, timeoutSignal]);
     const results = await Promise.all(targets.map(async (target) => {
       try {
-        const result = await (target.backend ?? backend).wait(
+        const result = await this.backendFor(target, backend, config).wait(
           target.agent,
           combined,
           requestedTimeout
@@ -18142,21 +18607,32 @@ var BrokerToolController = class {
     const backend = await this.ensureBackend(config);
     const routes = await backend.listRoutes(signal);
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
+    const localRoutes = await this.ensureLocalBackend(config.localRoute).listRoutes(signal).catch(() => []);
+    const allRoutes = [
+      ...visibleRoutes,
+      ...localRoutes.filter((route) => !visibleRoutes.some((item) => item.id === route.id))
+    ];
     const ccSwitch = await readCcSwitchState(this.env);
     return success(JSON.stringify({
       configured_main_provider: ccSwitch.currentProviderCodex ?? null,
       runtime_recovery: backend instanceof MixAgentsBrokerBackend ? backend.recoveryNotice ?? null : null,
-      routes: visibleRoutes.map((route) => ({
-        id: route.id,
-        provider: route.provider,
-        model: route.model,
-        max_access: route.maxAccess,
-        available: route.available,
-        missing_environment: route.missingEnvironment,
-        tags: route.tags,
-        revision: route.revision ?? null,
-        target_fingerprint: route.targetFingerprint ?? null
-      }))
+      routes: allRoutes.map((route) => {
+        const boundary = dataBoundary(route);
+        return {
+          id: route.id,
+          provider: boundary.provider,
+          model: route.model,
+          max_access: route.maxAccess,
+          available: route.available,
+          missing_environment: route.missingEnvironment,
+          tags: route.tags,
+          revision: route.revision ?? null,
+          target_fingerprint: route.targetFingerprint ?? null,
+          local_data_boundary: boundary.local_data_boundary,
+          data_leaves_host: boundary.data_leaves_host,
+          data_boundary_notice: boundary.notice
+        };
+      })
     }, null, 2));
   }
   async interrupt(args, signal, close) {
@@ -18166,7 +18642,7 @@ var BrokerToolController = class {
     const defaultBackend = await this.ensureBackend(config);
     const results = [];
     for (const target of targets) {
-      const backend = target.backend ?? defaultBackend;
+      const backend = this.backendFor(target, defaultBackend, config);
       try {
         if (close) await backend.close(target.agent, signal);
         else await backend.interrupt(target.agent, signal);
@@ -18198,6 +18674,18 @@ var BrokerToolController = class {
       ...input.access === "workspace-write" && this.writeAuthorization ? { writeAuthorization: this.writeAuthorization } : {},
       signal: input.signal
     });
+    if (input.decision?.effectiveAccess === "workspace-write") {
+      await recordAuthorization({
+        ...this.options.auditFile ? { auditFile: this.options.auditFile } : {},
+        event: "granted",
+        ...this.writeAuthorization ? { authorization: this.writeAuthorization } : {},
+        sessionId: this.options.threadId,
+        workspace: input.workspace,
+        route: input.resolved.route,
+        decision: input.decision,
+        agentId: agent.agentId
+      });
+    }
     const record = {
       logicalName: input.name,
       logicalPath: `/root/${input.name}`,
@@ -18209,6 +18697,7 @@ var BrokerToolController = class {
       workspace: input.workspace,
       scope: this.options.scope,
       task: input.task,
+      ...input.decision ? { decision: input.decision } : {},
       updatedAt: Date.now(),
       idempotencyKeys: [],
       queuedMessages: [],
@@ -18220,10 +18709,51 @@ var BrokerToolController = class {
     await this.persist();
     return record;
   }
+  /**
+   * One authorization decision point. Every denial is audited with its stable
+   * reason so a rejected write stays explainable.
+   */
+  async decide(input) {
+    try {
+      return await decideAccess({
+        requested: input.requested,
+        route: input.route,
+        workspace: input.workspace,
+        task: input.task,
+        ...this.writeAuthorization ? { authorization: this.writeAuthorization } : {},
+        sessionId: this.options.threadId
+      });
+    } catch (error) {
+      if (error instanceof SubagentUnavailableError) {
+        await recordAuthorization({
+          ...this.options.auditFile ? { auditFile: this.options.auditFile } : {},
+          event: "denied",
+          ...this.writeAuthorization ? { authorization: this.writeAuthorization } : {},
+          sessionId: this.options.threadId,
+          workspace: input.workspace,
+          route: input.route,
+          reason: error.code
+        });
+      }
+      throw error;
+    }
+  }
+  /** Backend that owns a worker, including after a Bridge restart. */
+  backendFor(record, fallback, config) {
+    if (record.backend) return record.backend;
+    return record.route.local === true ? this.ensureLocalBackend(config?.localRoute) : fallback;
+  }
+  /**
+   * Resolves the route for one worker.
+   *
+   * An omitted `access` means "whatever this route can do", so a write-capable
+   * route is preferred and a read-only route is still acceptable. An explicit
+   * access is exact: a route that cannot provide it is not selected.
+   */
   async resolveRoute(access3, requestedRoute, signal) {
     if (this.options.routeResolver) {
       const resolved = await this.options.routeResolver({
-        access: access3,
+        ...access3 ? { access: access3 } : {},
         ...requestedRoute ? { requestedRoute } : {},
         signal
       });
@@ -18232,6 +18762,18 @@ var BrokerToolController = class {
       return resolved;
     }
     const config = await this.requireConfig();
+    if (requestedRoute === LOCAL_ROUTE_ID) {
+      const localBackend = this.ensureLocalBackend(config.localRoute);
+      const localRoutes = await localBackend.listRoutes(signal);
+      const route = localRoutes.find((item) => item.id === LOCAL_ROUTE_ID);
+      if (!route?.available) {
+        throw new SubagentUnavailableError(
+          "local_route_unavailable",
+          "workspace-local route \u672A\u914D\u7F6E\u672C\u673A\u8FD0\u884C\u65F6\uFF08ARG_BRIDGE_LOCAL_BASE_URL\uFF09\u3002"
+        );
+      }
+      return { backend: localBackend, route, routes: localRoutes };
+    }
     const backend = await this.ensureBackend(config);
     const [routes, ccSwitch, routeMap] = await Promise.all([
       backend.listRoutes(signal),
@@ -18240,14 +18782,16 @@ var BrokerToolController = class {
     ]);
     if ("error" in routeMap && routeMap.error) throw new Error(routeMap.error);
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
-    const selection = selectSubagentRoute({
+    const select3 = (wanted) => selectSubagentRoute({
       config,
       ccSwitch,
       routeMap: routeMap.config,
       routes: visibleRoutes,
       requestedRoute,
-      access: access3
+      access: wanted
     });
+    let selection = select3(access3 ?? "workspace-write");
+    if (!selection.route && !access3) selection = select3("read-only");
     if (!selection.route) {
       throw new SubagentUnavailableError("route-unavailable", selection.error ?? "No Broker route available", {
         access: access3
@@ -18260,6 +18804,18 @@ var BrokerToolController = class {
       );
     }
     return { backend, route: selection.route, routes: visibleRoutes };
+  }
+  ensureLocalBackend(localRoute) {
+    if (this.localBackend) return this.localBackend;
+    const baseUrl = localRoute?.baseUrl?.trim() || this.env.ARG_BRIDGE_LOCAL_BASE_URL?.trim();
+    const model = localRoute?.model?.trim() || this.env.ARG_BRIDGE_LOCAL_MODEL?.trim();
+    this.localBackend = new LocalWorkspaceBackend({
+      binary: this.env.CODEX_BINARY?.trim() || "codex",
+      env: this.env,
+      ...model ? { model } : {},
+      ...baseUrl ? { baseUrl } : {}
+    });
+    return this.localBackend;
   }
   async ensureBackend(config) {
     if (!config.enabled || config.mode === "off" || config.mode === "fork") {
@@ -18379,7 +18935,7 @@ var BrokerToolController = class {
     if (timer) clearTimeout(timer);
     this.workerTimers.delete(record.logicalPath);
     const config = await this.requireConfig();
-    const backend = record.backend ?? await this.ensureBackend(config);
+    const backend = record.backend ?? (record.route.local === true ? this.ensureLocalBackend(config.localRoute) : await this.ensureBackend(config));
     await backend.interrupt(record.agent, AbortSignal.timeout(3e4)).catch(() => {
     });
     await backend.close(record.agent, AbortSignal.timeout(3e4)).catch(() => {
@@ -18482,15 +19038,23 @@ function brokerToolSpecs(namespace = DEFAULT_BROKER_TOOL_NAMESPACE) {
       {
         type: "function",
         name: "spawn_agent",
-        description: "Spawn an independent Broker worker. The task is ordinary plaintext user input. Defaults to read-only.",
+        description: 'Spawn an independent Broker worker. The task is ordinary plaintext user input. Workers can read, write and run commands in the workspace by default; pass access="read-only" to prevent changes. A route that allows only read-only rejects a write with route_access_denied rather than downgrading it. The result reports requested_access, route_max_access, authorization_status, effective_access and the data boundary.',
         inputSchema: {
           type: "object",
           properties: {
             name: { type: "string", description: "Stable worker name; unique within this parent thread." },
             task: { type: "string", description: "Task body delivered as ordinary user input to the worker." },
-            route: { type: "string", description: "Optional explicit Broker route ID." },
-            access: { enum: ["read-only", "workspace-write"], type: "string" },
+            route: { type: "string", description: 'Optional explicit Broker route ID. Use "workspace-local" to keep workspace files on this host.' },
+            access: {
+              enum: ["read-only", "workspace-write"],
+              type: "string",
+              description: "Requested access. Defaults to workspace-write; pass read-only for a route that must not modify the workspace."
+            },
             workspace: { type: "string", description: "Optional workspace; defaults to the parent cwd." },
+            dry_run: {
+              type: "boolean",
+              description: "Report provider, model, workspace, requested/effective access and whether data leaves the host without creating a worker."
+            },
             idempotency_key: { type: "string" }
           },
           required: ["task"],
@@ -18592,7 +19156,43 @@ function brokerCodexThreadConfig(config) {
     }
   };
 }
+function accessView(worker) {
+  const decision = worker.decision;
+  if (decision) {
+    return {
+      requested_access: decision.requestedAccess,
+      route_max_access: decision.routeMaxAccess,
+      authorization_status: decision.authorizationStatus,
+      effective_access: decision.effectiveAccess,
+      ...decision.reason ? { reason: decision.reason } : {}
+    };
+  }
+  const effective = worker.agent.access;
+  return {
+    requested_access: effective,
+    route_max_access: worker.route.maxAccess,
+    authorization_status: effective === "workspace-write" ? "authorized" : "not-required",
+    effective_access: effective
+  };
+}
+function spawnPreview(route, workspace, decision) {
+  const boundary = dataBoundary(route);
+  return {
+    route: route.id,
+    provider: boundary.provider,
+    model: route.model,
+    workspace,
+    requested_access: decision.requestedAccess,
+    route_max_access: decision.routeMaxAccess,
+    authorization_status: decision.authorizationStatus,
+    effective_access: decision.effectiveAccess,
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice
+  };
+}
 function workerInvocation(worker) {
+  const boundary = dataBoundary(worker.route);
   return {
     logical_name: worker.logicalName,
     logical_path: worker.logicalPath,
@@ -18600,13 +19200,19 @@ function workerInvocation(worker) {
     thread_id: worker.agent.threadId ?? null,
     route: worker.route.id,
     route_fingerprint: worker.routeFingerprint,
-    provider: worker.route.provider,
+    provider: boundary.provider,
     model: worker.route.model,
-    access: worker.access,
+    // Kept for existing callers; always mirrors effective_access.
+    access: worker.agent.access,
+    ...accessView(worker),
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice,
     status: worker.agent.status
   };
 }
 function projectWorker(worker) {
+  const boundary = dataBoundary(worker.route);
   return {
     logical_name: worker.logicalName,
     logical_path: worker.logicalPath,
@@ -18614,9 +19220,13 @@ function projectWorker(worker) {
     thread_id: worker.agent.threadId ?? null,
     route: worker.route.id,
     route_fingerprint: worker.routeFingerprint,
-    provider: worker.route.provider,
+    provider: boundary.provider,
     model: worker.route.model,
-    access: worker.access,
+    access: worker.agent.access,
+    ...accessView(worker),
+    local_data_boundary: boundary.local_data_boundary,
+    data_leaves_host: boundary.data_leaves_host,
+    data_boundary_notice: boundary.notice,
     workspace: worker.workspace,
     status: worker.agent.status,
     result: worker.result ?? null,
@@ -18628,44 +19238,28 @@ function workerKey(logicalName) {
   return logicalName;
 }
 function parseAccess(value) {
-  if (value === void 0 || value === null || value === "read-only") return "read-only";
-  if (value === "workspace-write") return "workspace-write";
+  if (value === void 0 || value === null) return void 0;
+  if (value === "read-only" || value === "workspace-write") return value;
   throw new Error("access must be read-only or workspace-write");
 }
 async function canonicalWorkspace(requested, fallback) {
   const value = requested ?? fallback;
   if (!isAbsolute7(value)) throw new Error("workspace must be an absolute path");
-  const canonical = await realpath10(value).catch(() => void 0);
+  const canonical = await realpath11(value).catch(() => void 0);
   if (!canonical) throw new Error(`workspace does not exist: ${value}`);
   const info = await lstat5(canonical);
   if (!info.isDirectory()) throw new Error("workspace must be a directory");
   if (canonical === parse2(canonical).root) throw new Error("workspace cannot be a filesystem root");
   return canonical;
 }
-async function assertWriteAuthorization(authorization, task, workspace) {
-  if (!authorization) {
-    throw new SubagentUnavailableError(
-      "write-not-authorized",
-      "workspace-write requires `arg-bridge-write --workspace <path> --task <task>` before the model turn."
-    );
-  }
-  const authorizedWorkspace = requiredString(
-    authorization.workspace,
-    "write_authorization.workspace",
-    4096
+async function assertPrivateWorkspaceBoundary(route, workspace) {
+  if (route.local === true) return;
+  if (!await isPrivateWorkspace(workspace)) return;
+  throw new SubagentUnavailableError(
+    "private_workspace_requires_local_route",
+    `This workspace is marked private and may only run on a workspace-local route. Route ${route.id} sends workspace content to a third-party model provider.`,
+    { route: route.id, workspace }
   );
-  const authorizedTask = requiredString(
-    authorization.task,
-    "write_authorization.task",
-    MAX_TASK_BYTES
-  );
-  const canonical = await realpath10(authorizedWorkspace).catch(() => void 0);
-  if (canonical !== workspace || authorizedTask !== task) {
-    throw new SubagentUnavailableError(
-      "write-not-authorized",
-      "workspace-write authorization must exactly match the canonical workspace and task."
-    );
-  }
 }
 function requiredString(value, label, maxBytes2) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${label} must be a non-empty string`);
@@ -18705,6 +19299,26 @@ function success(text2) {
 function failure(text2) {
   return { success: false, text: text2 };
 }
+function failureWithCode(error) {
+  if (error instanceof SubagentUnavailableError) {
+    return failure(JSON.stringify({
+      error: {
+        code: error.code,
+        message: safeError(error),
+        ...error.details ? { details: error.details } : {}
+      }
+    }, null, 2));
+  }
+  return failure(safeError(error));
+}
+async function isPrivateWorkspace(workspace) {
+  for (const marker of PRIVATE_WORKSPACE_MARKERS) {
+    if (await lstat5(join37(workspace, marker)).then((info) => info.isFile(), () => false)) {
+      return true;
+    }
+  }
+  return false;
+}
 function isRecord5(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -18721,18 +19335,18 @@ function readStateFile(path) {
 
 // src/integrations/project-rsi.ts
 import { createHash as createHash11 } from "crypto";
-import { lstat as lstat6, mkdtemp, readFile as readFile22, readdir as readdir7, realpath as realpath11, rm as rm15, stat as stat6, writeFile as writeFile9, mkdir as mkdir22 } from "fs/promises";
+import { lstat as lstat6, mkdtemp, readFile as readFile22, readdir as readdir7, realpath as realpath12, rm as rm15, stat as stat6, writeFile as writeFile9, mkdir as mkdir23 } from "fs/promises";
 import { homedir as homedir14, tmpdir as tmpdir3 } from "os";
-import { dirname as dirname20, isAbsolute as isAbsolute8, join as join37, parse as parse3, relative as relative3, resolve as resolve9 } from "path";
-var CONFIG_RELATIVE_PATH = join37(".project-rsi", "config.json");
-var EVIDENCE_RELATIVE_PATH = join37(".agent", "rsi");
+import { dirname as dirname21, isAbsolute as isAbsolute8, join as join38, parse as parse3, relative as relative3, resolve as resolve9 } from "path";
+var CONFIG_RELATIVE_PATH = join38(".project-rsi", "config.json");
+var EVIDENCE_RELATIVE_PATH = join38(".agent", "rsi");
 var MAX_CONFIG_BYTES = 256 * 1024;
 var MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 async function discoverProjectRsi(cwd, configuredRoot) {
   if (configuredRoot) {
     const root = await canonicalSafeProjectRoot(configuredRoot);
     if (!root) return void 0;
-    const configPath = join37(root, CONFIG_RELATIVE_PATH);
+    const configPath = join38(root, CONFIG_RELATIVE_PATH);
     try {
       return await readProject(root, configPath);
     } catch (error) {
@@ -18742,10 +19356,10 @@ async function discoverProjectRsi(cwd, configuredRoot) {
   }
   let current = resolve9(cwd);
   for (; ; ) {
-    const configPath = join37(current, CONFIG_RELATIVE_PATH);
+    const configPath = join38(current, CONFIG_RELATIVE_PATH);
     const exists2 = await stat6(configPath).then((info) => info.isFile()).catch(() => false);
     if (!exists2) {
-      const parent2 = dirname20(current);
+      const parent2 = dirname21(current);
       if (parent2 === current) return void 0;
       current = parent2;
       continue;
@@ -18755,7 +19369,7 @@ async function discoverProjectRsi(cwd, configuredRoot) {
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    const parent = dirname20(current);
+    const parent = dirname21(current);
     if (parent === current) return void 0;
     current = parent;
   }
@@ -18871,8 +19485,8 @@ async function writeRsiReviewEvidence(runDir, review) {
     startedAt: review.startedAt,
     completedAt: review.completedAt
   };
-  const path = join37(runDir, "review.json");
-  await mkdir22(runDir, { recursive: true, mode: 448 });
+  const path = join38(runDir, "review.json");
+  await mkdir23(runDir, { recursive: true, mode: 448 });
   await writeFile9(path, `${JSON.stringify(body, null, 2)}
 `, { mode: 384 });
   return path;
@@ -18923,8 +19537,8 @@ async function runUpstreamRsi(project, task, config, context, signal) {
     };
   }
   if (signal?.aborted) throw abortError3();
-  const tempDir = await mkdtemp(join37(tmpdir3(), "arg-bridge-rsi-run-"));
-  const requestPath = join37(tempDir, "request.json");
+  const tempDir = await mkdtemp(join38(tmpdir3(), "arg-bridge-rsi-run-"));
+  const requestPath = join38(tempDir, "request.json");
   await writeFile9(requestPath, `${JSON.stringify({
     version: 1,
     task: redactSecrets(task).slice(0, 16e3),
@@ -18988,12 +19602,12 @@ async function readProject(root, configPath) {
   const config = parsed;
   if (config.projectRoot) {
     const declared = resolve9(safeRoot, config.projectRoot);
-    const canonicalDeclared = await realpath11(declared).catch(() => void 0);
+    const canonicalDeclared = await realpath12(declared).catch(() => void 0);
     if (canonicalDeclared !== safeRoot) {
       throw new Error("Project RSI \u914D\u7F6E\u4E2D\u7684 projectRoot \u4E0E\u53D1\u73B0\u76EE\u5F55\u4E0D\u4E00\u81F4");
     }
   }
-  const evidence = typeof config.runsDir === "string" && config.runsDir.trim() ? resolve9(safeRoot, config.runsDir) : join37(safeRoot, EVIDENCE_RELATIVE_PATH, "runs");
+  const evidence = typeof config.runsDir === "string" && config.runsDir.trim() ? resolve9(safeRoot, config.runsDir) : join38(safeRoot, EVIDENCE_RELATIVE_PATH, "runs");
   if (!isWithin(safeRoot, evidence)) throw new Error("Project RSI runsDir \u8D85\u51FA\u9879\u76EE\u6839\u76EE\u5F55");
   return {
     root: safeRoot,
@@ -19006,11 +19620,11 @@ async function canonicalSafeProjectRoot(input) {
   if (!input.trim()) return void 0;
   const candidate = resolve9(input);
   if (!isAbsolute8(candidate) || candidate === parse3(candidate).root) return void 0;
-  const canonical = await realpath11(candidate).catch(() => void 0);
+  const canonical = await realpath12(candidate).catch(() => void 0);
   if (!canonical) return void 0;
   const home = resolve9(homedir14());
   if (canonical === home || canonical === parse3(canonical).root) return void 0;
-  if (dirname20(canonical) === parse3(canonical).root) return void 0;
+  if (dirname21(canonical) === parse3(canonical).root) return void 0;
   const info = await lstat6(canonical);
   return info.isDirectory() && !info.isSymbolicLink() ? canonical : void 0;
 }
@@ -19025,8 +19639,8 @@ async function listRuns(project) {
   const runs = [];
   for (const entry2 of entries) {
     if (!entry2.isDirectory()) continue;
-    const dir = join37(project.evidenceDir, entry2.name);
-    const manifestPath = join37(dir, "manifest.json");
+    const dir = join38(project.evidenceDir, entry2.name);
+    const manifestPath = join38(dir, "manifest.json");
     const info = await stat6(manifestPath).catch(() => void 0);
     if (!info?.isFile() || info.size > MAX_MANIFEST_BYTES) continue;
     let manifest;
@@ -19040,7 +19654,7 @@ async function listRuns(project) {
     const manifestRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
     if (manifestRunId !== entry2.name) continue;
     const declaredRoot = typeof raw.projectRoot === "string" ? raw.projectRoot.trim() : typeof raw.project === "object" && raw.project && !Array.isArray(raw.project) ? raw.project.root : void 0;
-    const canonicalDeclared = typeof declaredRoot === "string" && declaredRoot.trim() ? await realpath11(resolve9(project.root, declaredRoot.trim())).catch(() => void 0) : void 0;
+    const canonicalDeclared = typeof declaredRoot === "string" && declaredRoot.trim() ? await realpath12(resolve9(project.root, declaredRoot.trim())).catch(() => void 0) : void 0;
     if (canonicalDeclared !== project.root) {
       continue;
     }
@@ -19071,7 +19685,7 @@ async function listRuns(project) {
 }
 async function readValidatorReceipt(runDir, runId, manifestHash) {
   for (const name of ["validator.json", "receipt.json"]) {
-    const path = join37(runDir, name);
+    const path = join38(runDir, name);
     const info = await stat6(path).catch(() => void 0);
     if (!info?.isFile()) continue;
     try {
@@ -19100,14 +19714,14 @@ async function readValidatorReceipt(runDir, runId, manifestHash) {
       return { path, passed: false, reason: safeError2(error) };
     }
   }
-  return { path: join37(runDir, "validator.json"), passed: false, reason: "\u7F3A\u5C11 validator receipt" };
+  return { path: join38(runDir, "validator.json"), passed: false, reason: "\u7F3A\u5C11 validator receipt" };
 }
 function resolveValidatorPath(project, config) {
   const configured = config.validatorCommand ?? project.config.validator?.path ?? project.config.validator?.command;
   if (configured) {
     return configured.includes("/") ? resolve9(project.root, configured) : configured;
   }
-  const conventional = join37(project.root, ".project-rsi", "project_rsi.py");
+  const conventional = join38(project.root, ".project-rsi", "project_rsi.py");
   return conventional;
 }
 function runMatchesTurn(run, turn) {
@@ -19186,8 +19800,8 @@ function waitForChild(child, signal, timeoutMs) {
 }
 
 // src/agent/structured/codex.ts
-import { randomUUID as randomUUID3 } from "crypto";
-import { realpath as realpath13 } from "fs/promises";
+import { randomUUID as randomUUID4 } from "crypto";
+import { realpath as realpath14 } from "fs/promises";
 
 // src/agent/structured/contracts.ts
 function interactionEvent(interaction) {
@@ -19432,9 +20046,9 @@ init_logger();
 init_profile_store();
 init_atomic_write();
 init_host_registry();
-import { createHash as createHash12, randomUUID as randomUUID2 } from "crypto";
-import { mkdir as mkdir23, readFile as readFile23, realpath as realpath12 } from "fs/promises";
-import { join as join38, dirname as dirname21 } from "path";
+import { createHash as createHash12, randomUUID as randomUUID3 } from "crypto";
+import { mkdir as mkdir24, readFile as readFile23, realpath as realpath13 } from "fs/promises";
+import { join as join39, dirname as dirname22 } from "path";
 
 // src/agent/structured/input-origin.ts
 var BRIDGE_CODEX_INPUT_PREFIX = "arg-bridge-";
@@ -19459,13 +20073,13 @@ var RecoveryLedger = class {
   }
   threadId;
   record = { version: 1, epoch: 0, phase: "normal", attempts: 0, operations: {} };
-  token = randomUUID2();
+  token = randomUUID3();
   serial = Promise.resolve();
   file;
   async persistIn(codexHome, generation) {
-    const home = await realpath12(codexHome);
-    this.file = join38(home, "arg-bridge", "recovery", `${createHash12("sha256").update(this.threadId).digest("hex")}.json`);
-    await mkdir23(dirname21(this.file), { recursive: true, mode: 448 });
+    const home = await realpath13(codexHome);
+    this.file = join39(home, "arg-bridge", "recovery", `${createHash12("sha256").update(this.threadId).digest("hex")}.json`);
+    await mkdir24(dirname22(this.file), { recursive: true, mode: 448 });
     await this.change((state) => {
       if (state.generation && state.generation !== generation) {
         state.epoch += 1;
@@ -19512,7 +20126,7 @@ var RecoveryLedger = class {
       if (state.startedAt === void 0) {
         state.startedAt = Date.now();
         state.deadline = Date.now() + budgetSeconds * 1e3;
-        state.episodeId = randomUUID2();
+        state.episodeId = randomUUID3();
         state.attempts = 0;
       }
       state.lastError = error;
@@ -19609,6 +20223,33 @@ var RecoveryLedger = class {
 // src/agent/structured/codex.ts
 init_thread_handoff();
 init_thread_idle();
+
+// src/agent/structured/write-authorization.ts
+function parseWriteAuthorizationPrompt(prompt) {
+  const marker = /^\s*arg-bridge-write(?:\s|$)/iu;
+  if (!marker.test(prompt)) return { prompt };
+  const match = /^\s*arg-bridge-write\s+--workspace\s+(?:"([^"]+)"|(\S+))\s+--task\s+([\s\S]+)$/iu.exec(prompt);
+  if (!match) {
+    return {
+      prompt,
+      error: "workspace-write \u6388\u6743\u683C\u5F0F\u65E0\u6548\u3002\u8BF7\u4F7F\u7528\uFF1Aarg-bridge-write --workspace /abs/path --task <\u5B8C\u6574\u4EFB\u52A1>"
+    };
+  }
+  const workspace = (match[1] ?? match[2] ?? "").trim();
+  const task = match[3].trim();
+  if (!workspace || !task) {
+    return {
+      prompt,
+      error: "workspace-write \u6388\u6743\u7F3A\u5C11 workspace \u6216 task\u3002\u8BF7\u4F7F\u7528\uFF1Aarg-bridge-write --workspace /abs/path --task <\u5B8C\u6574\u4EFB\u52A1>"
+    };
+  }
+  return {
+    prompt: task,
+    authorization: { workspace, task }
+  };
+}
+
+// src/agent/structured/codex.ts
 var toolItems = /* @__PURE__ */ new Set(["commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall", "webSearch", "imageGeneration", "dynamicToolCall"]);
 var FINAL_PROVIDER_ERROR_CHECK_MS = 1e3;
 var CodexStructuredSession = class _CodexStructuredSession {
@@ -19701,7 +20342,7 @@ var CodexStructuredSession = class _CodexStructuredSession {
   async initializeLifecycle(codexHome, profile2, options = {}) {
     this.lifecycleInitialized = true;
     this.ledgerReady = (async () => {
-      const socket = this.endpoint.startsWith("unix://") ? await realpath13(this.endpoint.slice("unix://".length)).catch(() => void 0) : void 0;
+      const socket = this.endpoint.startsWith("unix://") ? await realpath14(this.endpoint.slice("unix://".length)).catch(() => void 0) : void 0;
       await this.ledger.persistIn(codexHome, socket ? `unix://${socket}` : this.endpoint);
     })();
     await this.ledgerReady;
@@ -19889,8 +20530,11 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
     }
     if (message2.method === "item/completed") {
       const item = p4.item ?? {};
-      if (this.recovery && item.type === "userMessage" && typeof p4.turnId === "string" && p4.turnId === this.turnId && this.nativeInputTurnId !== p4.turnId && !this.emit && !this.stopRequested && typeof item.clientId === "string" && item.clientId && !item.clientId.startsWith(BRIDGE_CODEX_INPUT_PREFIX)) {
-        this.observeNativeInput(p4.turnId);
+      if (item.type === "userMessage" && typeof p4.turnId === "string" && p4.turnId === this.turnId) {
+        this.bindNativeWriteAuthorization(item);
+        if (this.recovery && this.nativeInputTurnId !== p4.turnId && !this.emit && !this.stopRequested && typeof item.clientId === "string" && item.clientId && !item.clientId.startsWith(BRIDGE_CODEX_INPUT_PREFIX)) {
+          this.observeNativeInput(p4.turnId);
+        }
       }
       if (item.type === "agentMessage") {
         this.completeMessage(p4.turnId, item);
@@ -19952,6 +20596,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
     }
     if (message2.method === "turn/completed" && (!this.turnId || p4.turn?.id === this.turnId)) {
       if (!p4.turn?.id || this.finishedTurns.has(p4.turn.id)) return;
+      this.brokerTools?.setWriteAuthorization?.(void 0);
       this.rememberInputOrigin(p4.turn.id, p4.turn.items);
       this.clearRetryStall();
       this.clearWorkingStall();
@@ -20208,7 +20853,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
       }
       const started = await this.rpc.request("turn/start", {
         threadId: this.id,
-        clientUserMessageId: "arg-bridge-manual-continue-" + randomUUID3(),
+        clientUserMessageId: "arg-bridge-manual-continue-" + randomUUID4(),
         input: [{ type: "text", text: "continue" }]
       }, timeout);
       const newTurnId = started.turn?.id;
@@ -20620,7 +21265,7 @@ ${options.prompt}` : options.prompt }];
         const result = await this.rpc.request("turn/start", {
           threadId: this.id,
           input,
-          clientUserMessageId: BRIDGE_CODEX_INPUT_PREFIX + randomUUID3(),
+          clientUserMessageId: BRIDGE_CODEX_INPUT_PREFIX + randomUUID4(),
           ...this.threadPermissions ? {} : codexTurnPermissionOverrides(options.sandbox, options.cwd)
         });
         if (!this.finishedTurns.has(result.turn?.id)) {
@@ -20639,6 +21284,30 @@ ${options.prompt}` : options.prompt }];
   }
   setBrokerWriteAuthorization(authorization) {
     this.brokerTools?.setWriteAuthorization?.(authorization);
+  }
+  /**
+   * Binds a write authorization issued from the native TUI.
+   *
+   * Only terminal-originated user messages are honored: a message the model or
+   * a worker produced must never be able to authorize itself.
+   */
+  bindNativeWriteAuthorization(item) {
+    const content = Array.isArray(item.content) ? item.content : [];
+    const text2 = content.flatMap((entry2) => {
+      if (!entry2 || typeof entry2 !== "object") return [];
+      const value = entry2.text;
+      return typeof value === "string" ? [value] : [];
+    }).join("\n");
+    if (!/^\s*arg-bridge-write(?:\s|$)/iu.test(text2)) return;
+    if (!isTerminalInput(item.clientId)) return;
+    const parsed = parseWriteAuthorizationPrompt(text2);
+    if (!parsed.authorization) return;
+    this.brokerTools?.setWriteAuthorization?.({
+      ...parsed.authorization,
+      issuedAt: Date.now(),
+      issuer: "native-tui",
+      sessionId: this.id
+    });
   }
   async refreshBrokerArtifactDelivery(artifact) {
     await this.brokerTools?.refreshArtifactDelivery?.(artifact);
@@ -20775,7 +21444,7 @@ ${options.prompt}` : options.prompt }];
     if (!entries.length) return textEvent(`${prompt}\uFF1A\u6682\u65E0\u53EF\u7528\u9009\u9879`);
     for (const id2 of this.menus) this.pending.delete(id2);
     this.menus.clear();
-    const id = randomUUID3();
+    const id = randomUUID4();
     this.menus.add(id);
     const choices = new Map(entries.map((entry2, index) => [String(index + 1), entry2]));
     this.pending.set(id, { choices, respond: async (value) => {
@@ -21165,8 +21834,8 @@ init_profile_store();
 init_logger();
 init_atomic_write();
 import { createHash as createHash13 } from "crypto";
-import { mkdir as mkdir24, readFile as readFile24, rm as rm16 } from "fs/promises";
-import { dirname as dirname22, join as join39 } from "path";
+import { mkdir as mkdir25, readFile as readFile24, rm as rm16 } from "fs/promises";
+import { dirname as dirname23, join as join40 } from "path";
 var SYNC_BATCH = 8;
 var MAX_CHUNK_BYTES = 12e3;
 var SAFE_RETRY_WINDOW_MS = 50 * 6e4;
@@ -21182,7 +21851,7 @@ var TerminalReplyOutbox = class {
     this.send = send;
     this.active = active2;
     this.key = terminalReplyKey(binding);
-    this.path = join39(profileDir, "structured", "terminal-replies", `${this.key}.json`);
+    this.path = join40(profileDir, "structured", "terminal-replies", `${this.key}.json`);
   }
   binding;
   account;
@@ -21265,7 +21934,7 @@ var TerminalReplyOutbox = class {
     return !this.stopped && this.active();
   }
   async withStateLock(action) {
-    await mkdir24(dirname22(this.path), { recursive: true, mode: 448 });
+    await mkdir25(dirname23(this.path), { recursive: true, mode: 448 });
     return withConfigFileLock(this.path, action);
   }
   async flush(state) {
@@ -21343,7 +22012,7 @@ function splitReply(text2) {
 }
 
 // src/agent/structured/claude.ts
-import { randomUUID as randomUUID4 } from "crypto";
+import { randomUUID as randomUUID5 } from "crypto";
 import { readFile as readFile25 } from "fs/promises";
 import { extname as extname2 } from "path";
 var ClaudeStructuredSession = class _ClaudeStructuredSession {
@@ -21566,7 +22235,7 @@ ${JSON.stringify(input, null, 2)}`,
     if (!options.length) return textEvent(`${prompt}\uFF1A\u6682\u65E0\u53EF\u7528\u9009\u9879`);
     for (const id2 of this.menus) this.pending.delete(id2);
     this.menus.clear();
-    const id = randomUUID4();
+    const id = randomUUID5();
     this.menus.add(id);
     this.pending.set(id, { values: new Set(options.map((_, index) => String(index + 1))), answer: (value) => options[Number(value) - 1].action() });
     this.phase = "picker";
@@ -21661,10 +22330,10 @@ ${JSON.stringify(input, null, 2)}`,
 };
 
 // src/agent/dsh/session.ts
-import { randomUUID as randomUUID5 } from "crypto";
-import { mkdtemp as mkdtemp2, readFile as readFile27, rm as rm17, writeFile as writeFile10, mkdir as mkdir26 } from "fs/promises";
+import { randomUUID as randomUUID6 } from "crypto";
+import { mkdtemp as mkdtemp2, readFile as readFile27, rm as rm17, writeFile as writeFile10, mkdir as mkdir27 } from "fs/promises";
 import { tmpdir as tmpdir4 } from "os";
-import { extname as extname3, join as join41 } from "path";
+import { extname as extname3, join as join42 } from "path";
 import { Readable, Writable as Writable2 } from "stream";
 import {
   ClientSideConnection,
@@ -21747,14 +22416,14 @@ function dshProfilePatch(provider, model, previousModel) {
 // src/agent/dsh/model-state.ts
 init_atomic_write();
 import { createHash as createHash14 } from "crypto";
-import { mkdir as mkdir25, readFile as readFile26 } from "fs/promises";
-import { dirname as dirname23, join as join40 } from "path";
+import { mkdir as mkdir26, readFile as readFile26 } from "fs/promises";
+import { dirname as dirname24, join as join41 } from "path";
 function dshHome(profileDir, configured) {
-  return configured ?? join40(profileDir, "dsh-home");
+  return configured ?? join41(profileDir, "dsh-home");
 }
 function modelFile(home, id) {
   const name = createHash14("sha256").update(id).digest("hex");
-  return join40(home, "bridge-models", `${name}.json`);
+  return join41(home, "bridge-models", `${name}.json`);
 }
 async function readDshSessionModel(home, id) {
   try {
@@ -21767,7 +22436,7 @@ async function readDshSessionModel(home, id) {
 }
 async function saveDshSessionModel(home, id, model) {
   const file = modelFile(home, id);
-  await mkdir25(dirname23(file), { recursive: true, mode: 448 });
+  await mkdir26(dirname24(file), { recursive: true, mode: 448 });
   await writeFileAtomic(file, JSON.stringify(model), { mode: 384 });
 }
 
@@ -22010,15 +22679,15 @@ var DshStructuredSession = class {
     await this.settings.closeBroker?.();
   }
   async runTurn(provider, model, env, options, emit2, signal, binary) {
-    const directory = await mkdtemp2(join41(tmpdir4(), "arg-bridge-dsh-"));
+    const directory = await mkdtemp2(join42(tmpdir4(), "arg-bridge-dsh-"));
     let mcp;
     let controller;
     let broker;
     try {
-      const patch = join41(directory, "bridge.yml");
+      const patch = join42(directory, "bridge.yml");
       const previousModel = this.sessionId ? await readDshSessionModel(this.settings.home, this.sessionId) : void 0;
       await writeFile10(patch, dshProfilePatch(provider, model, previousModel), { mode: 384 });
-      await mkdir26(this.settings.home, { recursive: true, mode: 448 });
+      await mkdir27(this.settings.home, { recursive: true, mode: 448 });
       const turnBroker = await this.settings.broker?.(options);
       broker = turnBroker;
       if (turnBroker) {
@@ -22182,7 +22851,7 @@ var DshStructuredSession = class {
     }
   }
   ask(request, title, emit2) {
-    const id = randomUUID5();
+    const id = randomUUID6();
     const choices = request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once");
     if (!choices.length) return Promise.resolve({ outcome: { outcome: "cancelled" } });
     return new Promise((finish) => {
@@ -22242,8 +22911,8 @@ init_provider_recovery();
 init_profile_store();
 import { createHash as createHash15 } from "crypto";
 import { createReadStream } from "fs";
-import { mkdir as mkdir28, open as open6, readFile as readFile29, readdir as readdir8, realpath as realpath14, stat as stat7 } from "fs/promises";
-import { basename as basename8, dirname as dirname25, join as join44, resolve as resolve10 } from "path";
+import { mkdir as mkdir29, open as open6, readFile as readFile29, readdir as readdir8, realpath as realpath15, stat as stat7 } from "fs/promises";
+import { basename as basename8, dirname as dirname26, join as join45, resolve as resolve10 } from "path";
 import { createInterface as createInterface6 } from "readline";
 init_atomic_write();
 init_logger();
@@ -22254,10 +22923,10 @@ init_thread_idle();
 // src/agent/structured/recovery-controls.ts
 init_profile_store();
 init_atomic_write();
-import { mkdir as mkdir27, readFile as readFile28 } from "fs/promises";
-import { dirname as dirname24, join as join42 } from "path";
+import { mkdir as mkdir28, readFile as readFile28 } from "fs/promises";
+import { dirname as dirname25, join as join43 } from "path";
 async function codexRecoveryOptions(input) {
-  const path = join42(input.profileDir, "structured", "recovery-controls.json");
+  const path = join43(input.profileDir, "structured", "recovery-controls.json");
   const readEnabled = async () => (await readControls(path)).get(input.threadId);
   return {
     policy: input.policy,
@@ -22265,7 +22934,7 @@ async function codexRecoveryOptions(input) {
     enabled: await readEnabled(),
     readEnabled,
     onEnabledChange: async (enabled) => {
-      await mkdir27(dirname24(path), { recursive: true, mode: 448 });
+      await mkdir28(dirname25(path), { recursive: true, mode: 448 });
       await withConfigFileLock(path, async () => {
         const controls = await readControls(path);
         controls.set(input.threadId, enabled);
@@ -22293,12 +22962,12 @@ import {
   realpathSync as realpathSync2,
   statSync as statSync2
 } from "fs";
-import { join as join43 } from "path";
+import { join as join44 } from "path";
 var MAX_PROCESS_FAMILY_DEPTH = 8;
 var MAX_ANCESTOR_DEPTH = 4;
 function discoverCodexThreadWriterOwners(codexHome, threadId) {
   if (process.platform !== "linux") return { pids: [], endpoints: [] };
-  const lockPath = join43(codexHome, "thread-writer-locks", `${threadId}.lock`);
+  const lockPath = join44(codexHome, "thread-writer-locks", `${threadId}.lock`);
   if (!existsSync7(lockPath)) return { lockPath, pids: [], endpoints: [] };
   const pids = findLockOwnerPids(lockPath);
   if (pids.length === 0) return { lockPath, pids, endpoints: [] };
@@ -22500,8 +23169,8 @@ async function prepareNativeCodexEnvironment(input) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : input.config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join44(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join44(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join45(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join45(env.CODEX_HOME, "auth.json")) : void 0
     }
   };
 }
@@ -22549,7 +23218,7 @@ async function createNativeBridgeSession(input) {
     if (input.threadId?.trim()) await claim(input.threadId.trim());
     if (input.adoptThreadId?.trim()) {
       await claim(`adopt:${input.adoptThreadId.trim()}`);
-      const head = await findLatestAdoptedThreadMarker(join44(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
+      const head = await findLatestAdoptedThreadMarker(join45(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
       if (head) await claim(head.threadId);
     }
     bridge = await createNativeBridgeSessionInternal(input);
@@ -22596,7 +23265,7 @@ async function createNativeBridgeSessionInternal(input) {
     );
   }
   const namespace = config.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE;
-  const markerPath = join44(input.profileDir, "structured", "broker-threads.json");
+  const markerPath = join45(input.profileDir, "structured", "broker-threads.json");
   const requestedThread = input.threadId?.trim();
   const adoptThread = input.adoptThreadId?.trim();
   if (input.followCurrentProvider && !adoptThread && !requestedThread) {
@@ -22869,7 +23538,7 @@ async function createNativeBridgeSessionInternal(input) {
         source,
         cwd: sessionCwd,
         codexBin: input.binary,
-        stateDir: join44(input.profileDir, "structured"),
+        stateDir: join45(input.profileDir, "structured"),
         runtimePolicy: { role: "worker", webSearch: current.webSearch, sideReasoningEffort: current.sideReasoningEffort, providerOverrides: current.providerOverrides, providerPriority: current.providerPriority, source }
       });
       return {
@@ -22884,7 +23553,7 @@ async function createNativeBridgeSessionInternal(input) {
       threadId: markerThreadId,
       cwd: sessionCwd,
       scope: `native-bridge:${input.profileName}:${markerThreadId}`,
-      stateFile: join44(
+      stateFile: join45(
         input.profileDir,
         "structured",
         `broker-workers-${createHash15("sha256").update(markerThreadId).digest("hex").slice(0, 24)}.json`
@@ -22892,7 +23561,8 @@ async function createNativeBridgeSessionInternal(input) {
       env,
       namespace,
       getConfig,
-      runtimeResolver
+      runtimeResolver,
+      auditFile: join45(input.profileDir, "structured", "subagent-authorizations.jsonl")
     });
     const preflight = await controller.call("list_routes", {}, AbortSignal.timeout(3e4));
     if (!preflight.success) {
@@ -22964,7 +23634,7 @@ async function verifyNativeProviderSelection(rpc, threadId, resumed, expected) {
   }
 }
 function historySnapshotPath(profileDir, threadId) {
-  return join44(
+  return join45(
     profileDir,
     "structured",
     "broker-thread-history",
@@ -22983,7 +23653,7 @@ async function readThreadHistorySnapshot(profileDir, threadId) {
 }
 async function writeThreadHistorySnapshot(profileDir, threadId, history, turnIds) {
   const path = historySnapshotPath(profileDir, threadId);
-  await mkdir28(dirname25(path), { recursive: true, mode: 448 });
+  await mkdir29(dirname26(path), { recursive: true, mode: 448 });
   const snapshot = {
     version: 1,
     threadId,
@@ -23348,7 +24018,7 @@ async function buildProviderCompatibilityConfig(codexHome, threadId, markerProvi
   const historical = await readHistoricalThreadIdentity(codexHome, threadId);
   const historicalProvider = markerProvider ?? historical.modelProvider;
   if (!historicalProvider || historicalProvider === selection.modelProvider) return void 0;
-  const config = await readCodexConfigSummary(join44(codexHome, "config.toml"));
+  const config = await readCodexConfigSummary(join45(codexHome, "config.toml"));
   const current = config.providers.get(selection.modelProvider);
   const officialCurrent = selection.modelProvider === "openai" || selection.modelProvider === "codex";
   if (!current?.baseUrl && !officialCurrent) return void 0;
@@ -23435,9 +24105,9 @@ async function findThreadRolloutFile(codexHome, threadId) {
   for (const rootName of ["sessions", "archived_sessions"]) {
     for (const offset of [-864e5, 0, 864e5]) {
       const date = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join44(codexHome, rootName, ...date);
+      const directory = join45(codexHome, rootName, ...date);
       for (const name of await readdir8(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) return join44(directory, name);
+        if (name.endsWith(`-${threadId}.jsonl`)) return join45(directory, name);
       }
     }
   }
@@ -23446,7 +24116,7 @@ async function findThreadRolloutFile(codexHome, threadId) {
 async function hostCatalogIsStale(profileDir, host, env) {
   const codexHome = env.CODEX_HOME ?? defaultCodexHome(env);
   if (!codexHome) return false;
-  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join44(codexHome, "config.toml"));
+  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join45(codexHome, "config.toml"));
   if (!catalogPath) return false;
   const startedAt = (await readHostRegistry(profileDir)).find((item) => item.directory === host.directory)?.startedAt;
   if (!startedAt) return false;
@@ -23538,7 +24208,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
   const registry = (await readHostRegistry(profileDir)).filter((host) => processAlive(host.pid));
   const locateRegistration = async (host) => {
     for (const registration of registry) {
-      const socket = await realpath14(join44(registration.directory, "server.sock")).catch(() => void 0);
+      const socket = await realpath15(join45(registration.directory, "server.sock")).catch(() => void 0);
       if (socket && `unix://${socket}` === host.endpoint) return { ...host, directory: registration.directory };
     }
     return host;
@@ -23565,7 +24235,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
       `thread ${threadId} \u7684 writer \u7531 PID ${owner.pids.join(", ")} \u6301\u6709\uFF0C\u4F46\u5176\u5DF2\u77E5 App Server endpoint \u672A\u62A5\u544A\u8BE5 thread \u5DF2\u52A0\u8F7D\uFF1B\u5DF2\u62D2\u7EDD\u51B7\u542F\u52A8\u65B0\u7684 writer\u3002`
     );
   }
-  const registered = registry.map((host) => join44(host.directory, "server.sock"));
+  const registered = registry.map((host) => join45(host.directory, "server.sock"));
   const loaded = await probeLoadedEndpoints(
     registered,
     threadId,
@@ -23601,7 +24271,7 @@ async function probeLoadedEndpoints(socketPaths, threadId, env) {
         loaded.push({
           rpc,
           endpoint: `unix://${socketPath}`,
-          directory: dirname25(socketPath)
+          directory: dirname26(socketPath)
         });
         continue;
       }
@@ -23681,7 +24351,7 @@ async function writeThreadMarker(path, threadId, namespace, adoptedFrom, provide
       ...compatibilityProvider ? { compatibilityProvider } : {}
     } : {}
   };
-  await mkdir28(dirname25(path), { recursive: true, mode: 448 });
+  await mkdir29(dirname26(path), { recursive: true, mode: 448 });
   await writeFileAtomic(path, `${JSON.stringify({ version: 1, threads }, null, 2)}
 `, {
     mode: 384
@@ -23712,8 +24382,8 @@ init_provider_recovery();
 
 // src/agent/structured/view.ts
 import { createHash as createHash16 } from "crypto";
-import { mkdir as mkdir29, appendFile, lstat as lstat7, chmod as chmod10 } from "fs/promises";
-import { join as join45 } from "path";
+import { mkdir as mkdir30, appendFile as appendFile2, lstat as lstat7, chmod as chmod10 } from "fs/promises";
+import { join as join46 } from "path";
 
 // src/agent/structured/recovery-status.ts
 function recoveryStatusText(status) {
@@ -23754,22 +24424,22 @@ var StructuredView = class {
   async start(native, cwd) {
     if (native) this.nativeSpec = native;
     if (cwd) this.nativeCwd = cwd;
-    await mkdir29(this.directory, { recursive: true, mode: 448 });
+    await mkdir30(this.directory, { recursive: true, mode: 448 });
     const info = await lstat7(this.directory);
     if (info.isSymbolicLink() || !info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Unsafe terminal view directory");
     await chmod10(this.directory, 448);
     const name = `argbridge-api-${createHash16("sha256").update(this.key).digest("hex").slice(0, 16)}`;
-    this.logPath = join45(this.directory, `${name}.log`);
-    await appendFile(this.logPath, "", { mode: 384 });
+    this.logPath = join46(this.directory, `${name}.log`);
+    await appendFile2(this.logPath, "", { mode: 384 });
     if (!native) {
-      await appendFile(
+      await appendFile2(
         this.logPath,
         "\nBridge structured event view\n",
         { mode: 384 }
       );
     }
     if (process.platform === "win32" || spawnProcessSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0) return;
-    const socket = join45(this.directory, "view.sock");
+    const socket = join46(this.directory, "view.sock");
     if (Buffer.byteLength(socket) > 100) return;
     const exists2 = spawnProcessSync("tmux", ["-S", socket, "has-session", "-t", name], { stdio: "ignore" });
     if (exists2.status === 0 && native) {
@@ -23857,7 +24527,7 @@ ${event.output}
     else if (event.type === "pending") text2 = `
 [\u4ECD\u5728\u8FD0\u884C] ${event.message}
 `;
-    if (text2) this.tail = this.tail.then(() => appendFile(this.logPath, text2.replace(/\x1b/g, ""))).catch(() => {
+    if (text2) this.tail = this.tail.then(() => appendFile2(this.logPath, text2.replace(/\x1b/g, ""))).catch(() => {
     });
   }
   status() {
@@ -24166,29 +24836,6 @@ function parseBtwRequest(prompt) {
     ...workspace ? { workspace } : {}
   };
 }
-function parseWriteAuthorizationPrompt(prompt) {
-  const marker = /^\s*arg-bridge-write(?:\s|$)/iu;
-  if (!marker.test(prompt)) return { prompt };
-  const match = /^\s*arg-bridge-write\s+--workspace\s+(?:"([^"]+)"|(\S+))\s+--task\s+([\s\S]+)$/iu.exec(prompt);
-  if (!match) {
-    return {
-      prompt,
-      error: "workspace-write \u6388\u6743\u683C\u5F0F\u65E0\u6548\u3002\u8BF7\u4F7F\u7528\uFF1Aarg-bridge-write --workspace /abs/path --task <\u5B8C\u6574\u4EFB\u52A1>"
-    };
-  }
-  const workspace = (match[1] ?? match[2] ?? "").trim();
-  const task = match[3].trim();
-  if (!workspace || !task) {
-    return {
-      prompt,
-      error: "workspace-write \u6388\u6743\u7F3A\u5C11 workspace \u6216 task\u3002\u8BF7\u4F7F\u7528\uFF1Aarg-bridge-write --workspace /abs/path --task <\u5B8C\u6574\u4EFB\u52A1>"
-    };
-  }
-  return {
-    prompt: task,
-    authorization: { workspace, task }
-  };
-}
 function routeChangeReason(state, route, cwd, access3) {
   if (state.cwd !== cwd) return `workspace ${state.cwd} \u2192 ${cwd}`;
   if (state.agent.access !== access3) {
@@ -24204,14 +24851,14 @@ function routeChangeReason(state, route, cwd, access3) {
   return void 0;
 }
 async function authorizedSideWorkspace(cwd, requested) {
-  if (!requested) return realpath15(cwd);
+  if (!requested) return realpath16(cwd);
   if (!isAbsolute11(requested)) {
     throw new Error(
       `workspace-write side \u9700\u8981\u7EDD\u5BF9 canonical workspace \u8DEF\u5F84\uFF1A${requested}`
     );
   }
-  const root = await realpath15(cwd);
-  const workspace = await realpath15(requested);
+  const root = await realpath16(cwd);
+  const workspace = await realpath16(requested);
   const rel = relative5(root, workspace);
   if (rel === ".." || rel.startsWith(`..${sep3}`) || isAbsolute11(rel)) {
     throw new Error(
@@ -24282,10 +24929,10 @@ async function resolveAppServerSocketPath2(candidate) {
     throw new Error("App Server endpoint \u4E0D\u5B89\u5168");
   }
   const requested = resolve11(candidate);
-  const resolvedPath = await realpath15(requested);
+  const resolvedPath = await realpath16(requested);
   await assertOwnedParents2(resolvedPath);
   if (requested !== resolvedPath) {
-    const requestedParent = await realpath15(join46(requested, ".."));
+    const requestedParent = await realpath16(join47(requested, ".."));
     await assertOwnedParents2(requestedParent);
   }
   const info = await stat8(resolvedPath);
@@ -24296,7 +24943,7 @@ async function resolveAppServerSocketPath2(candidate) {
   return resolvedPath;
 }
 async function assertOwnedParents2(target) {
-  let current = join46(target, "..");
+  let current = join47(target, "..");
   for (let level = 0; level < MAX_SOCKET_PARENT_LEVELS2; level += 1) {
     const directory = resolve11(current);
     if (directory === "/") return;
@@ -24304,7 +24951,7 @@ async function assertOwnedParents2(target) {
     const info = await lstat8(directory);
     if (!isSafeSocketParent2(info)) throw new Error("App Server socket \u4E0D\u5B89\u5168");
     trustedSocketParents2.add(directory);
-    current = join46(directory, "..");
+    current = join47(directory, "..");
   }
   throw new Error("App Server socket \u4E0D\u5B89\u5168");
 }
@@ -24320,10 +24967,10 @@ var StructuredAdapter = class {
     this.options = options;
     this.id = options.kind;
     this.displayName = options.kind === "codex" ? "Codex App Server" : options.kind === "dsh" ? "DeepSeek Harness" : "Claude Agent SDK";
-    this.bindingsFile = join46(options.profileDir, "structured", "tmux-bindings.json");
-    this.candidatesFile = join46(options.profileDir, "structured", "tmux-candidates.json");
-    this.sidesFile = join46(options.profileDir, "structured", "subagent-sides.json");
-    this.brokerThreadsFile = join46(options.profileDir, "structured", "broker-threads.json");
+    this.bindingsFile = join47(options.profileDir, "structured", "tmux-bindings.json");
+    this.candidatesFile = join47(options.profileDir, "structured", "tmux-candidates.json");
+    this.sidesFile = join47(options.profileDir, "structured", "subagent-sides.json");
+    this.brokerThreadsFile = join47(options.profileDir, "structured", "broker-threads.json");
     this.loadBindings();
     this.loadCandidates();
     this.loadMixagentsSides();
@@ -24600,11 +25247,11 @@ var StructuredAdapter = class {
     }
     const current = this.sessions.get(scope);
     if (current?.main instanceof CodexStructuredSession) threads.set(current.main.id, current.cwd);
-    const directory = join46(this.options.profileDir, "structured");
+    const directory = join47(this.options.profileDir, "structured");
     for (const name of await readdir9(directory).catch(() => [])) {
       if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
       try {
-        const saved = JSON.parse(await readFile30(join46(directory, name), "utf8"));
+        const saved = JSON.parse(await readFile30(join47(directory, name), "utf8"));
         if (saved.scope === scope && saved.kind === "codex" && saved.id && saved.cwd && (!binding || saved.id === binding.threadId && sameTmuxPath(saved.cwd, binding.cwd))) {
           threads.set(saved.id, saved.cwd);
           if (!binding && saved.endpoint) recoverable.set(saved.id, { cwd: saved.cwd, endpoint: saved.endpoint });
@@ -24615,7 +25262,7 @@ var StructuredAdapter = class {
     const env = this.options.env ?? process.env;
     for (const [threadId, cwd] of threads) {
       await bindThreadArtifactDelivery(threadId, artifact, [cwd], env);
-      const workerStateFile = join46(directory, `broker-workers-${createHash17("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
+      const workerStateFile = join47(directory, `broker-workers-${createHash17("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
       await bindArtifactWorkerState(workerStateFile, artifact, env);
       try {
         const state = JSON.parse(await readFile30(workerStateFile, "utf8"));
@@ -24658,7 +25305,7 @@ var StructuredAdapter = class {
     }
   }
   async saveCandidates() {
-    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir31(join47(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.candidatesFile, JSON.stringify({ version: 1, candidates: Object.fromEntries(this.candidates) }, null, 2) + "\n", { mode: 384 });
   }
   loadMixagentsSides() {
@@ -24684,7 +25331,7 @@ var StructuredAdapter = class {
     }
   }
   async saveMixagentsSides() {
-    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir31(join47(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     const sides = Object.fromEntries(
       [...this.mixagentsSides.entries()].map(([key, side]) => [
         key,
@@ -24709,7 +25356,7 @@ var StructuredAdapter = class {
           scope: side.scope,
           socketPath: side.artifactSocketPath,
           token: side.artifactToken,
-          statePath: join46(this.options.profileDir, "artifact-grants.json")
+          statePath: join47(this.options.profileDir, "artifact-grants.json")
         }, [side.cwd], this.options.env ?? process.env);
       }
     }
@@ -24754,7 +25401,7 @@ var StructuredAdapter = class {
     }
   }
   async saveBrokerThreads() {
-    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir31(join47(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(
       this.brokerThreadsFile,
       `${JSON.stringify({ version: 1, threads: Object.fromEntries(this.brokerThreads) }, null, 2)}
@@ -24783,7 +25430,7 @@ var StructuredAdapter = class {
       threadId,
       cwd,
       scope,
-      stateFile: join46(
+      stateFile: join47(
         this.options.profileDir,
         "structured",
         `broker-workers-${createHash17("sha256").update(threadId).digest("hex").slice(0, 24)}.json`
@@ -24793,6 +25440,7 @@ var StructuredAdapter = class {
         ...buildLarkChannelEnv(this.options.larkChannel)
       },
       namespace,
+      auditFile: join47(this.options.profileDir, "structured", "subagent-authorizations.jsonl"),
       getConfig: () => this.currentSubagentsConfig(),
       runtimeResolver: async () => {
         const config = await this.currentSubagentsConfig();
@@ -24812,7 +25460,7 @@ var StructuredAdapter = class {
       cwd,
       codexBin: this.id === "dsh" ? (this.options.env ?? process.env).CODEX_BINARY?.trim() || "codex" : this.options.binary,
       ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
-      stateDir: join46(this.options.profileDir, "structured"),
+      stateDir: join47(this.options.profileDir, "structured"),
       runtimePolicy: {
         role,
         webSearch: config.webSearch,
@@ -25563,7 +26211,7 @@ ${finalText}`));
         subagents: reviewerConfig,
         env: this.options.env ?? process.env,
         cwd: projectRoot,
-        stateDir: join46(this.options.profileDir, "structured"),
+        stateDir: join47(this.options.profileDir, "structured"),
         codexBin: this.options.binary,
         ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
         ...this.runtimeIdentity?.ccSwitchProviderId ? { parentProviderId: this.runtimeIdentity.ccSwitchProviderId } : {},
@@ -25579,7 +26227,7 @@ ${finalText}`));
     if (resolved.kind !== "mixagents" || !resolved.backend || !resolved.route) {
       return { ok: false, reason: "\u6CA1\u6709\u53EF\u7528\u7684 MixAgents read route" };
     }
-    const manifest = await readFile30(join46(runDir, "manifest.json"), "utf8").catch(() => "{}");
+    const manifest = await readFile30(join47(runDir, "manifest.json"), "utf8").catch(() => "{}");
     const startedAt = Date.now();
     const task = [
       "Perform one bounded read-only Project RSI review.",
@@ -25720,7 +26368,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   }
   async writeRsiRepairEvidence(runDir, rounds, finalFailure) {
     await writeFileAtomic(
-      join46(runDir, "repair-loop.json"),
+      join47(runDir, "repair-loop.json"),
       `${JSON.stringify({
         version: 1,
         rounds,
@@ -25733,7 +26381,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     );
   }
   async saveBindings() {
-    await mkdir30(join46(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir31(join47(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.bindingsFile, JSON.stringify({ version: 1, bindings: Object.fromEntries(this.bindings), disabled: [...this.autoDiscoveryDisabled] }, null, 2) + "\n", { mode: 384 });
   }
   async bindTmuxPane(scope, selector, replyAnchor) {
@@ -25916,7 +26564,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     try {
       await rpc.initialize();
       await this.verifyBoundThread(rpc, binding);
-      if (rpc.codexHome) binding.replyCodexHome = await realpath15(rpc.codexHome);
+      if (rpc.codexHome) binding.replyCodexHome = await realpath16(rpc.codexHome);
       if (captureStart) {
         binding.replyStartAfter = await latestTerminalReplyTurn(rpc, binding.threadId);
       }
@@ -25980,7 +26628,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
       deadline.unref();
       try {
         await rpc.initialize();
-        if (binding.replyCodexHome && (!rpc.codexHome || await realpath15(rpc.codexHome) !== binding.replyCodexHome)) {
+        if (binding.replyCodexHome && (!rpc.codexHome || await realpath16(rpc.codexHome) !== binding.replyCodexHome)) {
           throw new TerminalReplyDeliveryPaused("\u7EC8\u7AEF\u8FDE\u63A5\u7684 Codex \u5B58\u50A8\u4E0E\u539F\u7ED1\u5B9A\u4E0D\u540C\uFF0C\u672A\u81EA\u52A8\u8865\u53D1\u3002\u8BF7\u91CD\u65B0\u7ED1\u5B9A\u3002");
         }
         const thread = await this.verifyTerminalReplyWorkspace(rpc, binding);
@@ -25999,7 +26647,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   }
   async verifyTerminalReplyWorkspace(rpc, binding) {
     const thread = await readTerminalReplyThread(rpc, binding.threadId);
-    const [actual, expected] = await Promise.all([realpath15(thread.cwd), realpath15(binding.cwd)]);
+    const [actual, expected] = await Promise.all([realpath16(thread.cwd), realpath16(binding.cwd)]);
     if (actual !== expected) throw new Error("\u7EC8\u7AEF\u56DE\u590D\u7684\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u7ED1\u5B9A\u4E0D\u4E00\u81F4");
     return thread;
   }
@@ -26087,11 +26735,11 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     const candidates = [];
     if (terminal && target instanceof CodexStructuredSession) candidates.push({ terminal, id: target.id, endpoint: target.endpoint });
     if (!current) {
-      const directory = join46(this.options.profileDir, "structured");
+      const directory = join47(this.options.profileDir, "structured");
       for (const name of await readdir9(directory).catch(() => [])) {
         if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
         try {
-          const saved = JSON.parse(await readFile30(join46(directory, name), "utf8"));
+          const saved = JSON.parse(await readFile30(join47(directory, name), "utf8"));
           if (saved.scope === scope && saved.kind === "codex" && saved.view?.terminal && saved.endpoint) {
             candidates.push({ terminal: saved.view.terminal, id: saved.id, endpoint: saved.endpoint });
           }
@@ -26131,7 +26779,11 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   createRun(options, side) {
     const parsedWriteAuthorization = side ? { prompt: options.prompt } : parseWriteAuthorizationPrompt(options.prompt);
     options = { ...options, prompt: parsedWriteAuthorization.prompt };
-    const writeAuthorization = parsedWriteAuthorization.authorization;
+    const writeAuthorization = parsedWriteAuthorization.authorization ? {
+      ...parsedWriteAuthorization.authorization,
+      issuedAt: Date.now(),
+      issuer: this.options.profile ? `im:${this.options.profile}` : "im"
+    } : void 0;
     const events = new AsyncEventQueue();
     const abort = new AbortController();
     let detached = false;
@@ -26195,7 +26847,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
         if (current.main instanceof CodexStructuredSession) {
           await bindThreadArtifactDelivery(current.main.id, options.artifactDelivery, [current.cwd], this.options.env ?? process.env);
           if (options.artifactDelivery) await bindArtifactWorkerState(
-            join46(this.options.profileDir, "structured", `broker-workers-${createHash17("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
+            join47(this.options.profileDir, "structured", `broker-workers-${createHash17("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
             options.artifactDelivery,
             this.options.env ?? process.env
           );
@@ -26219,7 +26871,10 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
           }
         }
         if (writeAuthorization && current.main instanceof CodexStructuredSession) {
-          current.main.setBrokerWriteAuthorization(writeAuthorization);
+          current.main.setBrokerWriteAuthorization({
+            ...writeAuthorization,
+            sessionId: current.main.id
+          });
           authorizedMain = current.main;
           emit2(textEvent(
             `workspace-write \u6388\u6743\u5DF2\u7ED1\u5B9A\u5F53\u524D\u4EFB\u52A1\uFF1Aworkspace=${writeAuthorization.workspace}
@@ -26286,7 +26941,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
             env: workerEnv,
             cwd: sideWorkspace,
             access: btw.access,
-            stateDir: join46(this.options.profileDir, "structured"),
+            stateDir: join47(this.options.profileDir, "structured"),
             codexBin: this.id === "dsh" ? workerEnv.CODEX_BINARY?.trim() || "codex" : this.options.binary,
             ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
             ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
@@ -26398,7 +27053,10 @@ ${prompt}
           const rebuiltMain = rebuilt.main;
           target = rebuiltMain;
           if (writeAuthorization) {
-            rebuiltMain.setBrokerWriteAuthorization(writeAuthorization);
+            rebuiltMain.setBrokerWriteAuthorization({
+              ...writeAuthorization,
+              sessionId: rebuiltMain.id
+            });
             authorizedMain = rebuiltMain;
           }
           activeTarget = target;
@@ -26499,11 +27157,11 @@ ${prompt}
   }
   makeView(scope) {
     const key = `${this.options.profileDir}\0${scope}`;
-    const directory = join46(tmpdir5(), `ab-view-${process.getuid?.() ?? "user"}-${createHash17("sha256").update(key).digest("hex").slice(0, 12)}`);
+    const directory = join47(tmpdir5(), `ab-view-${process.getuid?.() ?? "user"}-${createHash17("sha256").update(key).digest("hex").slice(0, 12)}`);
     return new StructuredView(directory, key);
   }
   stateFile(scope, cwd) {
-    return join46(this.options.profileDir, "structured", `${createHash17("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
+    return join47(this.options.profileDir, "structured", `${createHash17("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
   }
   async structuredHistory(scope, cwd) {
     if (this.id !== "dsh") return [];
@@ -26642,7 +27300,7 @@ ${prompt}
       this.recoveryObservers.delete(scope);
     }
     const cwd = options.cwd;
-    const directory = join46(this.options.profileDir, "structured");
+    const directory = join47(this.options.profileDir, "structured");
     const stateFile = this.stateFile(scope, cwd);
     const saved = await this.saved(scope, cwd);
     if (!saved && !bound2 && options.liveInputMode === "control") throw new Error("\u6CA1\u6709\u53EF\u6062\u590D\u7684\u7ED3\u6784\u5316\u4F1A\u8BDD\uFF1B\u9009\u62E9\u64CD\u4F5C\u672A\u542F\u52A8\u65B0\u4EFB\u52A1");
@@ -26923,7 +27581,7 @@ ${prompt}
         });
         return written;
       };
-      await mkdir30(directory, { recursive: true, mode: 448 });
+      await mkdir31(directory, { recursive: true, mode: 448 });
       let dshBroker;
       main = new DshStructuredSession({
         config,
@@ -26966,7 +27624,7 @@ ${prompt}
       });
       await view.start(void 0, cwd);
     } else {
-      const id = saved?.id ?? randomUUID6();
+      const id = saved?.id ?? randomUUID7();
       const permissionMode = options.permissionMode ?? "default";
       const sdkOptions = {
         cwd,
@@ -27023,7 +27681,7 @@ ${prompt}
     const profile2 = this.options.profile ? root?.profiles[this.options.profile] : void 0;
     const policy = normalizeProviderRecovery(profile2?.codex?.providerRecovery ?? this.options.providerRecovery);
     const hosts = await readHostRegistry(this.options.profileDir);
-    const host = hosts.find((value) => endpoint === `unix://${join46(value.directory, "server.sock")}`);
+    const host = hosts.find((value) => endpoint === `unix://${join47(value.directory, "server.sock")}`);
     const providerIds = host?.runtimeIdentity ? [host.runtimeIdentity.ccSwitchProviderId, host.runtimeIdentity.codexProviderId].filter((value) => !!value) : [];
     if (!providerIds.length && policy.providers.length) {
       const config = await rpc.request("config/read", {}).catch(() => ({}));
@@ -27073,16 +27731,16 @@ ${prompt}
     return {
       credentials: fingerprintCredentialEnv(this.credentialResolution.env),
       networkMode: this.providerIsThirdParty ? "inherit:third-party-direct" : this.options.network?.mode ?? "inherit",
-      configStamp: home ? fileStamp(join46(home, "config.toml")) : void 0,
-      authStamp: home ? fileStamp(join46(home, "auth.json")) : void 0
+      configStamp: home ? fileStamp(join47(home, "config.toml")) : void 0,
+      authStamp: home ? fileStamp(join47(home, "auth.json")) : void 0
     };
   }
 };
 
 // src/agent/structured/preferred.ts
 import { readFileSync as readFileSync11 } from "fs";
-import { join as join47 } from "path";
-import { mkdir as mkdir31 } from "fs/promises";
+import { join as join48 } from "path";
+import { mkdir as mkdir32 } from "fs/promises";
 init_atomic_write();
 var UnverifiedTmuxBindingError = class extends Error {
   constructor(message2) {
@@ -27097,13 +27755,13 @@ var PreferredStructuredAdapter = class {
     this.directory = directory;
     this.id = structured.id;
     this.displayName = `${structured.displayName} (live fallback)`;
-    this.file = join47(directory, "preferred-panes.json");
+    this.file = join48(directory, "preferred-panes.json");
     try {
       const data = JSON.parse(readFileSync11(this.file, "utf8"));
       if (data.version === 1) for (const [scope, target] of Object.entries(data.targets ?? {})) this.targets.set(scope, target);
     } catch {
       try {
-        const old = JSON.parse(readFileSync11(join47(directory, "structured", "tmux-bindings.json"), "utf8"));
+        const old = JSON.parse(readFileSync11(join48(directory, "structured", "tmux-bindings.json"), "utf8"));
         if (old.version === 1) for (const [scope, binding] of Object.entries(old.bindings ?? {})) {
           const target = binding.target;
           if (target?.paneId) this.targets.set(scope, target);
@@ -27181,7 +27839,7 @@ var PreferredStructuredAdapter = class {
   targets = /* @__PURE__ */ new Map();
   file;
   async save() {
-    await mkdir31(this.directory, { recursive: true, mode: 448 });
+    await mkdir32(this.directory, { recursive: true, mode: 448 });
     await writeFileAtomic(this.file, JSON.stringify({ version: 1, targets: Object.fromEntries(this.targets) }), { mode: 384 });
   }
   current(scope) {
@@ -27345,9 +28003,9 @@ import { homedir as homedir18 } from "os";
 
 // src/agent/artifact-relay.ts
 import { createHmac, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual2 } from "crypto";
-import { lstat as lstat9, mkdir as mkdir32, open as open7, readFile as readFile31, readdir as readdir10 } from "fs/promises";
+import { lstat as lstat9, mkdir as mkdir33, open as open7, readFile as readFile31, readdir as readdir10 } from "fs/promises";
 import { homedir as homedir15 } from "os";
-import { join as join48 } from "path";
+import { join as join49 } from "path";
 var PREFIX = "ARG_BRIDGE_FILE_REQUEST_V1:";
 var MAX_AGE_MS = 5 * 6e4;
 function artifactRelayRequest(artifact, path, caption) {
@@ -27412,12 +28070,12 @@ var ArtifactRelayReader = class {
   }
 };
 async function claimArtifactRelayRequest(nonce, env = process.env) {
-  const directory = join48(artifactContextDirectory(env), "relay-receipts");
-  await mkdir32(directory, { recursive: true, mode: 448 });
+  const directory = join49(artifactContextDirectory(env), "relay-receipts");
+  await mkdir33(directory, { recursive: true, mode: 448 });
   const info = await lstat9(directory);
   if (!info.isDirectory() || info.isSymbolicLink() || process.getuid && info.uid !== process.getuid()) return false;
   try {
-    const file = await open7(join48(directory, `${nonce}.json`), "wx", 384);
+    const file = await open7(join49(directory, `${nonce}.json`), "wx", 384);
     await file.close();
     return true;
   } catch (err) {
@@ -27432,9 +28090,9 @@ async function findArtifactRelaySources(homes, threadIds) {
     const timestamp = Number.parseInt(threadId.replaceAll("-", "").slice(0, 12), 16);
     for (const home of homes) for (const offset of [-864e5, 0, 864e5]) {
       const day = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join48(home, "sessions", ...day);
+      const directory = join49(home, "sessions", ...day);
       for (const name of await readdir10(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join48(directory, name) });
+        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join49(directory, name) });
       }
     }
   }
@@ -27445,9 +28103,9 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
   let refreshedAt = 0;
   return async (socketPath, scopes) => {
     if (Date.now() - refreshedAt < 3e3) return cached;
-    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join48(homedir15(), ".codex")]);
+    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join49(homedir15(), ".codex")]);
     try {
-      const bindings = JSON.parse(await readFile31(join48(profileDir, "structured", "tmux-bindings.json"), "utf8"));
+      const bindings = JSON.parse(await readFile31(join49(profileDir, "structured", "tmux-bindings.json"), "utf8"));
       for (const binding of Object.values(bindings.bindings ?? {})) {
         const home = binding.target?.structured?.codexHome;
         if (home) homes.add(home);
@@ -27455,20 +28113,20 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
     } catch {
     }
     const dataDirs = /* @__PURE__ */ new Set();
-    const generated = join48(profileDir, "structured", "cc-switch", "mixagents-data");
+    const generated = join49(profileDir, "structured", "cc-switch", "mixagents-data");
     for (const name of await readdir10(generated).catch(() => [])) {
-      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join48(generated, name));
+      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join49(generated, name));
     }
     try {
-      const path = env.MIXAGENTS_BROKER_CONFIG || join48(env.XDG_CONFIG_HOME || join48(homedir15(), ".config"), "mixagents", "broker.json");
+      const path = env.MIXAGENTS_BROKER_CONFIG || join49(env.XDG_CONFIG_HOME || join49(homedir15(), ".config"), "mixagents", "broker.json");
       const config = JSON.parse(await readFile31(path, "utf8"));
       if (typeof config.dataDir === "string") dataDirs.add(config.dataDir);
     } catch {
     }
     for (const dataDir of dataDirs) {
-      const runtimes = join48(dataDir, "runtimes");
+      const runtimes = join49(dataDir, "runtimes");
       for (const name of await readdir10(runtimes).catch(() => [])) {
-        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join48(runtimes, name));
+        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join49(runtimes, name));
       }
     }
     cached = await findArtifactRelaySources([...homes], await artifactRelayThreadIds(socketPath, scopes, env));
@@ -27478,7 +28136,7 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
 }
 
 // src/bot/channel.ts
-import { dirname as dirname28, join as join53 } from "path";
+import { dirname as dirname29, join as join54 } from "path";
 
 // src/agent/bridge-system-prompt.ts
 var BRIDGE_SYSTEM_PROMPT = `# arg-bridge \u8FD0\u884C\u7EA6\u5B9A
@@ -27889,10 +28547,10 @@ function safeJsonStringify(value) {
 }
 
 // src/commands/index.ts
-import { randomUUID as randomUUID7 } from "crypto";
-import { lstat as lstat10, readFile as readFile32, realpath as realpath16 } from "fs/promises";
+import { randomUUID as randomUUID8 } from "crypto";
+import { lstat as lstat10, readFile as readFile32, realpath as realpath17 } from "fs/promises";
 import { homedir as homedir17 } from "os";
-import { basename as basename10, dirname as dirname26, isAbsolute as isAbsolute12, relative as relative6, sep as sep4 } from "path";
+import { basename as basename10, dirname as dirname27, isAbsolute as isAbsolute12, relative as relative6, sep as sep4 } from "path";
 
 // src/agent/model-catalog.ts
 var SOURCE_LABEL = {
@@ -30036,7 +30694,7 @@ function finalizeIfRunning(state) {
 import { createReadStream as createReadStream2 } from "fs";
 import { readdir as readdir11, stat as stat9 } from "fs/promises";
 import { homedir as homedir16 } from "os";
-import { join as join49 } from "path";
+import { join as join50 } from "path";
 import { createInterface as createInterface7 } from "readline";
 
 // src/session/preview.ts
@@ -30075,7 +30733,7 @@ function encodeCwd(cwd) {
   return cwd.replace(/[^A-Za-z0-9]/g, "-");
 }
 function claudeProjectDir(cwd) {
-  return join49(homedir16(), ".claude", "projects", encodeCwd(cwd));
+  return join50(homedir16(), ".claude", "projects", encodeCwd(cwd));
 }
 async function listRecentSessions(cwd, limit = 5) {
   const dir = claudeProjectDir(cwd);
@@ -30089,7 +30747,7 @@ async function listRecentSessions(cwd, limit = 5) {
   const jsonls = files.filter((f) => f.endsWith(".jsonl"));
   const withStats = await Promise.all(
     jsonls.map(async (f) => {
-      const path = join49(dir, f);
+      const path = join50(dir, f);
       try {
         const st = await stat9(path);
         return { file: f, path, mtime: st.mtimeMs };
@@ -30160,7 +30818,7 @@ function formatRelTime(mtime) {
 
 // src/session/codex-history.ts
 import { createInterface as createInterface8 } from "readline";
-import { join as join50 } from "path";
+import { join as join51 } from "path";
 var CodexHistoryError = class extends Error {
   code;
   constructor(code, message2, options) {
@@ -30275,7 +30933,7 @@ function spawnCodexAppServer(options) {
   if (options.codexHome) {
     envOverrides.CODEX_HOME = options.codexHome;
   } else if (options.inheritCodexHome === false) {
-    envOverrides.CODEX_HOME = join50(options.profileStateDir, "codex-home");
+    envOverrides.CODEX_HOME = join51(options.profileStateDir, "codex-home");
   }
   return spawnProcess(options.binary, ["app-server", "--listen", "stdio://"], {
     env: mergeProcessEnv(process.env, envOverrides),
@@ -30660,7 +31318,7 @@ async function handleSendFile(args, ctx) {
     await reply(ctx, "\u53EA\u80FD\u53D1\u9001\u666E\u901A\u6587\u4EF6\u3002");
     return;
   }
-  const resolvedPath = await realpath16(requestedPath).catch(() => void 0);
+  const resolvedPath = await realpath17(requestedPath).catch(() => void 0);
   if (!resolvedPath) {
     await reply(ctx, "\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u8BBF\u95EE\u3002");
     return;
@@ -30703,7 +31361,7 @@ async function resolveSendFileRoots(ctx) {
     commandProfilePaths(ctx).mediaDir,
     ...ctx.controls.profileConfig.outbound.allowedFileDirs.map(expandTilde)
   ].filter((path) => Boolean(path));
-  const roots = await Promise.all(candidates.map((path) => realpath16(path).catch(() => void 0)));
+  const roots = await Promise.all(candidates.map((path) => realpath17(path).catch(() => void 0)));
   return [...new Set(roots.filter((path) => Boolean(path)))];
 }
 function sendFileFailureMessage(err) {
@@ -31085,8 +31743,8 @@ async function applyResume(sessionId, ctx) {
 }
 function issueResumeCandidate(identity2, target) {
   pruneResumeCandidates();
-  let nonce = randomUUID7().slice(0, 12);
-  while (resumeCandidates.has(nonce)) nonce = randomUUID7().slice(0, 12);
+  let nonce = randomUUID8().slice(0, 12);
+  while (resumeCandidates.has(nonce)) nonce = randomUUID8().slice(0, 12);
   resumeCandidates.set(nonce, {
     scopeId: identity2.scopeId,
     agentId: identity2.agentId,
@@ -32714,7 +33372,7 @@ function configFailureMessage(step, rollbackFailed, larkCliPolicyApplied) {
 }
 function commandProfilePaths(ctx) {
   return resolveAppPaths({
-    rootDir: dirname26(ctx.controls.configPath),
+    rootDir: dirname27(ctx.controls.configPath),
     profile: ctx.controls.profile
   });
 }
@@ -34273,10 +34931,10 @@ function footerLine(status) {
 init_logger();
 
 // src/media/cache.ts
-import { createHash as createHash20, randomUUID as randomUUID8 } from "crypto";
+import { createHash as createHash20, randomUUID as randomUUID9 } from "crypto";
 import { createWriteStream as createWriteStream2 } from "fs";
-import { chmod as chmod11, lstat as lstat11, mkdir as mkdir33, readdir as readdir12, rename as rename4, rm as rm18, stat as stat10 } from "fs/promises";
-import { basename as basename11, join as join51 } from "path";
+import { chmod as chmod11, lstat as lstat11, mkdir as mkdir34, readdir as readdir12, rename as rename4, rm as rm18, stat as stat10 } from "fs/promises";
+import { basename as basename11, join as join52 } from "path";
 import { Transform } from "stream";
 import { pipeline } from "stream/promises";
 init_logger();
@@ -34423,7 +35081,7 @@ var MediaCache = class {
   }
   async resolve(items, options = {}) {
     if (items.length === 0) return [];
-    await mkdir33(this.rootDir, { recursive: true, mode: 448 });
+    await mkdir34(this.rootDir, { recursive: true, mode: 448 });
     const info = await lstat11(this.rootDir);
     if (!info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Bridge \u9644\u4EF6\u7F13\u5B58\u76EE\u5F55\u4E0D\u53EF\u7528");
     if (process.getuid && (info.mode & 63) !== 0) await chmod11(this.rootDir, 448);
@@ -34495,7 +35153,7 @@ var MediaCache = class {
   async resolveOne(item, maxBytes2) {
     const { messageId, resource: r } = item;
     const kind = r.type;
-    const tmpPath = join51(this.rootDir, `.tmp-${randomUUID8()}`);
+    const tmpPath = join52(this.rootDir, `.tmp-${randomUUID9()}`);
     try {
       const response = await this.channel.rawClient.im.v1.messageResource.get({ path: { message_id: messageId, file_key: r.fileKey }, params: { type: kind === "image" ? "image" : "file" } });
       const digest2 = createHash20("sha256");
@@ -34513,7 +35171,7 @@ var MediaCache = class {
       const hash = digest2.digest("hex");
       const rawMime = response.headers?.["content-type"] ?? response.headers?.["Content-Type"];
       const mime = typeof rawMime === "string" && rawMime.split(";", 1)[0]?.trim().toLowerCase() || defaultMime(kind);
-      const absPath = join51(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
+      const absPath = join52(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
       const candidate = { absPath, kind, size, mime, hash, source: "lark", sourceMessageId: messageId, sourceFileKey: r.fileKey, originalName: r.fileName };
       const [result] = normalizeAttachments([candidate], { maxBytes: maxBytes2, maxFileBytes: maxBytes2, imageMaxBytes: maxBytes2 });
       if (result.decision === "accepted") await rename4(tmpPath, absPath);
@@ -34560,7 +35218,7 @@ async function listFiles(root) {
   const out = [];
   const entries = await readdir12(root, { withFileTypes: true }).catch(() => []);
   for (const entry2 of entries) {
-    const full = join51(root, entry2.name);
+    const full = join52(root, entry2.name);
     if (entry2.isDirectory()) {
       out.push(...await listFiles(full));
     } else if (entry2.isFile()) {
@@ -34587,17 +35245,17 @@ async function enforceCacheMaxBytes(root, maxBytes2, protectedPaths) {
 
 // src/media/workspace.ts
 import { constants as constants4 } from "fs";
-import { chmod as chmod12, copyFile as copyFile3, lstat as lstat12, mkdir as mkdir34, mkdtemp as mkdtemp3, realpath as realpath17, rm as rm19 } from "fs/promises";
-import { basename as basename12, join as join52 } from "path";
+import { chmod as chmod12, copyFile as copyFile3, lstat as lstat12, mkdir as mkdir35, mkdtemp as mkdtemp3, realpath as realpath18, rm as rm19 } from "fs/promises";
+import { basename as basename12, join as join53 } from "path";
 async function stageWorkspaceFiles(cwdRealpath, attachments) {
   if (!attachments.some((file) => file.kind === "file" && file.decision === "accepted")) return attachments;
-  const inbox = join52(cwdRealpath, ".arg-bridge-inbox");
-  await mkdir34(inbox, { recursive: true, mode: 448 });
+  const inbox = join53(cwdRealpath, ".arg-bridge-inbox");
+  await mkdir35(inbox, { recursive: true, mode: 448 });
   const info = await lstat12(inbox);
-  if (!info.isDirectory() || await realpath17(inbox) !== inbox || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) {
+  if (!info.isDirectory() || await realpath18(inbox) !== inbox || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) {
     throw new Error("\u5DE5\u4F5C\u533A\u9644\u4EF6\u76EE\u5F55\u5FC5\u987B\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u76EE\u5F55\uFF0C\u4E0D\u80FD\u662F\u94FE\u63A5");
   }
-  const batch = await mkdtemp3(join52(inbox, "msg-"));
+  const batch = await mkdtemp3(join53(inbox, "msg-"));
   const staged = [];
   try {
     for (const file of attachments) {
@@ -34606,7 +35264,7 @@ async function stageWorkspaceFiles(cwdRealpath, attachments) {
         continue;
       }
       const name = `${staged.length + 1}-${basename12(file.absPath)}`;
-      const path = join52(batch, name);
+      const path = join53(batch, name);
       await copyFile3(file.absPath, path, constants4.COPYFILE_EXCL);
       await chmod12(path, 384);
       staged.push({ ...file, absPath: path, path });
@@ -34664,7 +35322,7 @@ async function fetchOwnerId(source) {
 }
 
 // src/runtime/run-executor.ts
-import { randomUUID as randomUUID9 } from "crypto";
+import { randomUUID as randomUUID10 } from "crypto";
 
 // src/bot/active-runs.ts
 function requestRunStop(handle, options = {}) {
@@ -35049,7 +35707,7 @@ var RunExecutor = class {
     this.agent = deps.agent;
     this.pool = deps.pool;
     this.activeRuns = deps.activeRuns;
-    this.createRunId = deps.createRunId ?? randomUUID9;
+    this.createRunId = deps.createRunId ?? randomUUID10;
     this.now = deps.now ?? Date.now;
     this.postDoneExitGraceMs = deps.postDoneExitGraceMs ?? DEFAULT_POST_DONE_EXIT_GRACE_MS;
   }
@@ -35481,9 +36139,9 @@ var ChatModeCache = class {
 };
 
 // src/bot/comments.ts
-import { randomUUID as randomUUID10 } from "crypto";
-import { mkdir as mkdir35 } from "fs/promises";
-import { dirname as dirname27 } from "path";
+import { randomUUID as randomUUID11 } from "crypto";
+import { mkdir as mkdir36 } from "fs/promises";
+import { dirname as dirname28 } from "path";
 init_app_paths();
 init_logger();
 
@@ -36002,7 +36660,7 @@ function commentRunRejectedReply(code) {
   }
 }
 function commentExecutionScopeId(commentThreadScopeId) {
-  return `${commentThreadScopeId}:${randomUUID10().slice(0, 12)}`;
+  return `${commentThreadScopeId}:${randomUUID11().slice(0, 12)}`;
 }
 function commentDocumentSessionScopeId(fileToken) {
   return `doc:${commentTokenDigest(fileToken)}`;
@@ -36071,7 +36729,7 @@ async function resolveCommentWorkingDirectory(configuredCwd, defaultCwd, managed
 }
 async function resolveManagedCommentWorkingDirectory(managedFallbackCwd, fallbackFrom, fallbackReason, failures) {
   try {
-    await mkdir35(managedFallbackCwd, { recursive: true, mode: 448 });
+    await mkdir36(managedFallbackCwd, { recursive: true, mode: 448 });
   } catch (err) {
     return {
       ok: false,
@@ -36105,7 +36763,7 @@ async function resolveManagedCommentWorkingDirectory(managedFallbackCwd, fallbac
 }
 function managedDefaultWorkspaceForComments(controls) {
   return resolveAppPaths({
-    rootDir: dirname27(controls.configPath),
+    rootDir: dirname28(controls.configPath),
     profile: controls.profile
   }).defaultWorkspaceDir;
 }
@@ -36670,7 +37328,7 @@ init_logger();
 init_atomic_write();
 import { randomBytes as randomBytes8 } from "crypto";
 import { constants as constants5 } from "fs";
-import { lstat as lstat13, open as open8, realpath as realpath18 } from "fs/promises";
+import { lstat as lstat13, open as open8, realpath as realpath19 } from "fs/promises";
 import { basename as basename13, isAbsolute as isAbsolute13, relative as relative7, resolve as resolve12, sep as sep5 } from "path";
 var ExpiredGrantError = class extends Error {
 };
@@ -36958,7 +37616,7 @@ var ArtifactBroker = class {
     let roots = grant.allowedRoots;
     if (request.cwd !== void 0) {
       if (typeof request.cwd !== "string" || !isAbsolute13(request.cwd)) throw new Error("\u65E0\u6548\u7684\u6587\u4EF6\u53D1\u9001\u5DE5\u4F5C\u76EE\u5F55");
-      const cwd = await realpath18(request.cwd);
+      const cwd = await realpath19(request.cwd);
       if (!await findCanonicalAllowedRoot(cwd, grant.allowedRoots)) throw new Error("\u6587\u4EF6\u53D1\u9001\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5728\u5F53\u524D\u4EFB\u52A1\u5141\u8BB8\u7684\u76EE\u5F55\u5185");
       roots = [cwd];
     }
@@ -36976,7 +37634,7 @@ var ArtifactBroker = class {
     if (entry2.isSymbolicLink()) throw new Error("\u4E0D\u5141\u8BB8\u53D1\u9001\u7B26\u53F7\u94FE\u63A5");
     if (!entry2.isFile()) throw new Error("\u53EA\u80FD\u53D1\u9001\u666E\u901A\u6587\u4EF6");
     if (entry2.size > grant.maxFileBytes) throw new Error(`\u6587\u4EF6\u8D85\u8FC7\u53D1\u9001\u4E0A\u9650\uFF08${grant.maxFileBytes} B\uFF09`);
-    const resolved = await realpath18(requested);
+    const resolved = await realpath19(requested);
     const root = await findCanonicalAllowedRoot(resolved, grant.allowedRoots);
     if (!root) throw new Error("\u6587\u4EF6\u4E0D\u5728\u5F53\u524D\u4EFB\u52A1\u5141\u8BB8\u7684\u76EE\u5F55\u5185");
     if (!await target.allowLocalFileRoot(root)) throw new Error("bridge \u672A\u5141\u8BB8\u8BE5\u6587\u4EF6\u76EE\u5F55");
@@ -37077,7 +37735,7 @@ function isPathWithinRoot2(path, root) {
 }
 async function findCanonicalAllowedRoot(path, roots) {
   for (const root of roots) {
-    const canonicalRoot = await realpath18(root).catch(() => void 0);
+    const canonicalRoot = await realpath19(root).catch(() => void 0);
     if (canonicalRoot && isPathWithinRoot2(path, canonicalRoot)) return root;
   }
   return void 0;
@@ -37937,7 +38595,7 @@ function stringifyArgs(args) {
 }
 function expandHomeDirectory(path) {
   if (path === "~") return homedir18();
-  return path.startsWith("~/") ? join53(homedir18(), path.slice(2)) : path;
+  return path.startsWith("~/") ? join54(homedir18(), path.slice(2)) : path;
 }
 async function startChannel(deps) {
   const { cfg, agent, sessions, sessionCatalog, workspaces, controls } = deps;
@@ -37947,10 +38605,10 @@ async function startChannel(deps) {
   const pool = new ProcessPool(() => getMaxConcurrentRuns(controls.cfg));
   const executor = new RunExecutor({ agent, pool, activeRuns });
   const appSecret = await resolveAppSecret(cfg, deps.appPaths);
-  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join53(dirname28(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
+  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join54(dirname29(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
   await callbackNonceStore?.load();
   const inboundMessages = deps.inboundMessages ?? new InboundMessageLedger(
-    deps.appPaths?.mediaDir ? join53(dirname28(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
+    deps.appPaths?.mediaDir ? join54(dirname29(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
   );
   if (!deps.inboundMessages) await inboundMessages.load();
   const callbackAuth = callbackNonceStore ? new CallbackAuth({
@@ -38039,14 +38697,14 @@ async function startChannel(deps) {
   };
   const channel = createLarkChannel(opts);
   const media = new MediaCache(channel, deps.appPaths?.mediaDir);
-  const artifactStateDir = deps.appPaths?.mediaDir ? dirname28(deps.appPaths.mediaDir) : void 0;
+  const artifactStateDir = deps.appPaths?.mediaDir ? dirname29(deps.appPaths.mediaDir) : void 0;
   const artifacts = deps.artifacts ?? new ArtifactLifecycle(
-    join53(artifactStateDir ?? join53(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
-    artifactStateDir ? join53(artifactStateDir, "artifact-grants.json") : void 0
+    join54(artifactStateDir ?? join54(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
+    artifactStateDir ? join54(artifactStateDir, "artifact-grants.json") : void 0
   );
   const artifactSources = artifactStateDir && controls.profileConfig.agentKind === "codex" ? createArtifactRelaySourceResolver(
     artifactStateDir,
-    controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join53(artifactStateDir, "codex-home") : void 0)
+    controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join54(artifactStateDir, "codex-home") : void 0)
   ) : void 0;
   let artifactBroker;
   const startupInbox = new ChannelStartupInbox();
@@ -41762,9 +42420,9 @@ function isPersistedLiveInteraction(value) {
 }
 
 // src/session/catalog.ts
-import { randomUUID as randomUUID11 } from "crypto";
-import { open as open9, readFile as readFile36, rename as rename5, mkdir as mkdir36 } from "fs/promises";
-import { dirname as dirname29 } from "path";
+import { randomUUID as randomUUID12 } from "crypto";
+import { open as open9, readFile as readFile36, rename as rename5, mkdir as mkdir37 } from "fs/promises";
+import { dirname as dirname30 } from "path";
 init_logger();
 var DEFAULT_MAX_ARCHIVED_AGE_MS = 90 * 24 * 60 * 60 * 1e3;
 var DEFAULT_MAX_ENTRIES_PER_SCOPE = 20;
@@ -41887,8 +42545,8 @@ var SessionCatalog = class {
     });
   }
   async persist() {
-    await mkdir36(dirname29(this.path), { recursive: true });
-    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID11()}.tmp`;
+    await mkdir37(dirname30(this.path), { recursive: true });
+    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID12()}.tmp`;
     const payload = `${JSON.stringify(this.entries(), null, 2)}
 `;
     const fh = await open9(tmp, "w", 384);
@@ -41900,7 +42558,7 @@ var SessionCatalog = class {
     }
     await rename5(tmp, this.path);
     try {
-      const dir = await open9(dirname29(this.path), "r");
+      const dir = await open9(dirname30(this.path), "r");
       try {
         await dir.sync();
       } finally {
@@ -42505,9 +43163,9 @@ function formatAgo3(ms) {
 // src/cli/commands/agent-sendfile.ts
 import { spawnSync as spawnSync4 } from "child_process";
 import { constants as constants6 } from "fs";
-import { lstat as lstat14, open as open10, realpath as realpath19 } from "fs/promises";
+import { lstat as lstat14, open as open10, realpath as realpath20 } from "fs/promises";
 import { connect as connect4 } from "net";
-import { dirname as dirname30, isAbsolute as isAbsolute14, join as join54, relative as relative8, sep as sep6 } from "path";
+import { dirname as dirname31, isAbsolute as isAbsolute14, join as join55, relative as relative8, sep as sep6 } from "path";
 function resolveAgentArtifactDelivery(env = process.env, readTmuxEnvironment = readTmuxSessionEnvironment) {
   const scope = env.ARG_BRIDGE_ARTIFACT_SCOPE;
   const socketPath = env.ARG_BRIDGE_ARTIFACT_SOCKET;
@@ -42622,7 +43280,7 @@ function requestArtifactDelivery(artifact, path, caption) {
 }
 async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   if (!stale.scope) return void 0;
-  const statePath = stale.statePath ?? join54(dirname30(stale.socketPath), "artifact-grants.json");
+  const statePath = stale.statePath ?? join55(dirname31(stale.socketPath), "artifact-grants.json");
   let parsed;
   try {
     const info = await lstat14(statePath);
@@ -42643,7 +43301,7 @@ async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   if (root.version !== 1 || !Array.isArray(root.grants)) return void 0;
   const previousEpoch = artifactGrantEpoch(stale.token);
   if (root.epoch !== previousEpoch) return void 0;
-  const currentCwd = await realpath19(cwd).catch(() => void 0);
+  const currentCwd = await realpath20(cwd).catch(() => void 0);
   if (!currentCwd) return void 0;
   const candidates = [];
   for (const entry2 of root.grants) {
@@ -42652,7 +43310,7 @@ async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
     if (grant.persistent !== true || grant.scope !== stale.scope || typeof grant.token !== "string" || !/^[A-Za-z0-9_-]{16,200}$/u.test(grant.token) || previousEpoch !== void 0 && artifactGrantEpoch(grant.token) !== previousEpoch || !Array.isArray(grant.allowedRoots)) continue;
     for (const path of grant.allowedRoots) {
       if (typeof path !== "string" || !isAbsolute14(path)) continue;
-      const rootPath = await realpath19(path).catch(() => void 0);
+      const rootPath = await realpath20(path).catch(() => void 0);
       if (!rootPath || !isWithin2(currentCwd, rootPath)) continue;
       candidates.push({ token: grant.token, updatedAt: typeof grant.updatedAt === "number" && Number.isFinite(grant.updatedAt) ? grant.updatedAt : 0 });
       break;
@@ -42683,11 +43341,11 @@ function isWithin2(path, root) {
 // src/cli/commands/native.ts
 init_app_paths();
 import { readFile as readFile38 } from "fs/promises";
-import { join as join55 } from "path";
+import { join as join56 } from "path";
 
 // src/cli/commands/dsh-native.ts
 import { createInterface as createInterface10 } from "readline";
-import { randomUUID as randomUUID12 } from "crypto";
+import { randomUUID as randomUUID13 } from "crypto";
 async function runDshNative(input) {
   const config = input.profile.dsh ?? { binaryPath: "dsh" };
   const models = /* @__PURE__ */ new Map();
@@ -42769,7 +43427,7 @@ ${interaction.choices.map(
         continue;
       }
       operation = session.submit(
-        { runId: randomUUID12(), prompt: text2 },
+        { runId: randomUUID13(), prompt: text2 },
         emit2,
         new AbortController().signal
       ).catch(report).finally(() => {
@@ -42927,7 +43585,7 @@ async function runNative(thread, opts) {
       }
     }
   }
-  for (const file of [join55(paths2.profileDir, "structured", "tmux-bindings.json"), join55(paths2.profileDir, "preferred-panes.json")]) {
+  for (const file of [join56(paths2.profileDir, "structured", "tmux-bindings.json"), join56(paths2.profileDir, "preferred-panes.json")]) {
     try {
       const stored = JSON.parse(await readFile38(file, "utf8"));
       for (const entry2 of Object.values(stored.bindings ?? stored.targets ?? {})) {
@@ -42980,8 +43638,8 @@ async function runNative(thread, opts) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join55(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join55(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join56(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join56(env.CODEX_HOME, "auth.json")) : void 0
     },
     ...runtimeIdentity ? { runtimeIdentity } : {}
   }));
@@ -43034,14 +43692,14 @@ async function waitChild(child) {
 
 // src/cli/commands/settings.ts
 init_provider_recovery();
-import { realpath as realpath20 } from "fs/promises";
+import { realpath as realpath21 } from "fs/promises";
 import { homedir as homedir20 } from "os";
-import { dirname as dirname32, join as join57, parse as parse4, resolve as resolve13 } from "path";
+import { dirname as dirname33, join as join58, parse as parse4, resolve as resolve13 } from "path";
 import * as p3 from "@clack/prompts";
 
 // src/agent/subagents/diagnostics.ts
 import { homedir as homedir19 } from "os";
-import { basename as basename14, dirname as dirname31, join as join56 } from "path";
+import { basename as basename14, dirname as dirname32, join as join57 } from "path";
 import { readFile as readFile39 } from "fs/promises";
 init_host_registry();
 async function collectSubagentDiagnostics(input) {
@@ -43150,7 +43808,7 @@ async function collectSubagentDiagnostics(input) {
       loaded: Boolean(routeMapState.config),
       ...routeMapState.error ? { error: redactSecrets(routeMapState.error) } : {}
     },
-    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join56(env.XDG_CONFIG_HOME?.trim() || join56(homedir19(), ".config"), "mixagents", "broker.json"),
+    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join57(env.XDG_CONFIG_HOME?.trim() || join57(homedir19(), ".config"), "mixagents", "broker.json"),
     selectedRoute: { id: null },
     selectedWriteRoute: { id: null },
     readRoutes: [],
@@ -43389,7 +44047,7 @@ async function inspectStructuredRuntime(stateDir, _namespace) {
   }
   let markers = [];
   try {
-    const parsed = JSON.parse(await readFile39(join56(stateDir, "broker-threads.json"), "utf8"));
+    const parsed = JSON.parse(await readFile39(join57(stateDir, "broker-threads.json"), "utf8"));
     if (isRecord6(parsed) && parsed.version === 1 && isRecord6(parsed.threads)) {
       markers = Object.entries(parsed.threads).flatMap(([threadId, value]) => {
         if (!isRecord6(value)) return [];
@@ -43401,7 +44059,7 @@ async function inspectStructuredRuntime(stateDir, _namespace) {
     }
   } catch {
   }
-  const hosts = await readHostRegistry(dirname31(stateDir));
+  const hosts = await readHostRegistry(dirname32(stateDir));
   return {
     brokerThreadMarkers: markers,
     appServerHosts: hosts.length,
@@ -43950,6 +44608,11 @@ async function runSettings(options = {}) {
     );
   }
   let allowWriteWorkers = currentSubagents.allowWriteWorkers;
+  let defaultAccess = currentSubagents.defaultAccess ?? "workspace-write";
+  let privateWorkspaceLocalOnly = currentSubagents.privateWorkspaceLocalOnly !== false;
+  const currentLocalRoute = rawProfile.subagents?.localRoute;
+  let localBaseUrl = currentLocalRoute?.baseUrl ?? "";
+  let localModel = currentLocalRoute?.model ?? "";
   let modelTools = currentSubagents.modelTools;
   let nativeToolPolicy = currentSubagents.nativeToolPolicy;
   let maxConcurrentWorkers = currentSubagents.maxConcurrentWorkers;
@@ -43963,7 +44626,7 @@ async function runSettings(options = {}) {
   let mcpCommand = currentMcp?.mcpCommand ?? "";
   let mcpArgs = currentMcp?.mcpArgs ?? [];
   const advanced = await p3.confirm({
-    message: dsh ? "\u662F\u5426\u5C55\u5F00\u9AD8\u7EA7\u53C2\u6570\uFF1F\uFF08\u5E76\u53D1\u3001\u5199\u6743\u9650\u3001\u81EA\u5B9A\u4E49 MCP\uFF09" : "\u662F\u5426\u5C55\u5F00\u9AD8\u7EA7\u53C2\u6570\uFF1F\uFF08\u5E76\u53D1\u3001\u5199\u6743\u9650\u3001\u81EA\u5B9A\u4E49 MCP\u3001\u4FEE\u590D\u8F6E\u6B21\uFF09",
+    message: dsh ? "\u662F\u5426\u5C55\u5F00\u9AD8\u7EA7\u53C2\u6570\uFF1F\uFF08\u5B50\u4EE3\u7406\u6743\u9650\u3001\u5E76\u53D1\u3001\u81EA\u5B9A\u4E49 MCP\uFF09" : "\u662F\u5426\u5C55\u5F00\u9AD8\u7EA7\u53C2\u6570\uFF1F\uFF08\u5B50\u4EE3\u7406\u6743\u9650\u3001\u5E76\u53D1\u3001\u81EA\u5B9A\u4E49 MCP\u3001\u4FEE\u590D\u8F6E\u6B21\uFF09",
     initialValue: false
   });
   assertPrompt(advanced);
@@ -44070,14 +44733,60 @@ async function runSettings(options = {}) {
     assertPrompt(webSearchMode);
     webSearch = webSearchMode;
     const writeWorkers = await p3.confirm({
-      message: "\u5141\u8BB8\u6A21\u578B\u521B\u5EFA\u53EF\u5199\u6587\u4EF6\u7684\u5B50\u4EE3\u7406\uFF1F\uFF08\u4ECD\u9700\u7528\u6237\u9010\u4EFB\u52A1\u6388\u6743\uFF09",
+      message: "\u5141\u8BB8\u5B50\u4EE3\u7406\u8BFB\u5199\u5DE5\u4F5C\u533A\u5E76\u6267\u884C\u547D\u4EE4\uFF1F",
       initialValue: allowWriteWorkers
     });
     assertPrompt(writeWorkers);
     allowWriteWorkers = writeWorkers;
+    if (allowWriteWorkers) {
+      const accessChoice = await p3.select({
+        message: "\u6A21\u578B\u4E0D\u6307\u5B9A\u6743\u9650\u65F6\uFF0C\u5B50\u4EE3\u7406\u9ED8\u8BA4\u62FF\u5230\u4EC0\u4E48\u6743\u9650\uFF1F",
+        initialValue: defaultAccess,
+        options: [
+          {
+            value: "workspace-write",
+            label: "\u8BFB\u5199\u5E76\u53EF\u6267\u884C\uFF08\u63A8\u8350\uFF09",
+            hint: "\u6309\u7EBF\u8DEF\u80FD\u529B\u7ED9\u6700\u9AD8\u6743\u9650\uFF1B\u53EA\u8BFB\u7EBF\u8DEF\u4ECD\u81EA\u52A8\u964D\u4E3A\u53EA\u8BFB"
+          },
+          {
+            value: "read-only",
+            label: "\u53EA\u8BFB",
+            hint: "\u5B50\u4EE3\u7406\u9ED8\u8BA4\u4E0D\u80FD\u4FEE\u6539\u6587\u4EF6\uFF1B\u6A21\u578B\u53EF\u663E\u5F0F\u7533\u8BF7\u5199\u6743\u9650"
+          }
+        ]
+      });
+      assertPrompt(accessChoice);
+      defaultAccess = accessChoice;
+    } else {
+      defaultAccess = "read-only";
+    }
+    const privateChoice = await p3.confirm({
+      message: "\u5E26 .arg-bridge-private \u6807\u8BB0\u7684\u5DE5\u4F5C\u533A\u662F\u5426\u5F3A\u5236\u53EA\u7528\u672C\u673A\u7EBF\u8DEF\uFF1F",
+      initialValue: privateWorkspaceLocalOnly
+    });
+    assertPrompt(privateChoice);
+    privateWorkspaceLocalOnly = privateChoice;
+    const localUrlText = await p3.text({
+      message: "\u672C\u673A\u6267\u884C\u5730\u5740\uFF08\u7559\u7A7A\u5219\u4E0D\u542F\u7528\u672C\u673A\u7EBF\u8DEF\uFF09",
+      initialValue: localBaseUrl,
+      placeholder: "\u4F8B\u5982 http://127.0.0.1:11434/v1"
+    });
+    assertPrompt(localUrlText);
+    localBaseUrl = localUrlText.trim();
+    if (localBaseUrl) {
+      const localModelText = await p3.text({
+        message: "\u672C\u673A\u8FD0\u884C\u65F6\u63D0\u4F9B\u7684\u6807\u8BC6\uFF08\u7559\u7A7A\u4F7F\u7528 local\uFF09",
+        initialValue: localModel,
+        placeholder: "\u4F8B\u5982 qwen2.5-coder"
+      });
+      assertPrompt(localModelText);
+      localModel = localModelText.trim();
+    } else {
+      localModel = "";
+    }
     p3.note(
-      `\u53EF\u5199 worker \u5C06\u7EE7\u627F\uFF1A${selectedModelSummary}\u3002\u5F00\u542F\u53EF\u5199\u6743\u9650\u53EA\u5141\u8BB8\u7ECF\u8FC7\u9010\u4EFB\u52A1 workspace \u6388\u6743\uFF0C\u4E0D\u4F1A\u521B\u5EFA\u72EC\u7ACB\u6A21\u578B\u914D\u7F6E\u3002`,
-      "\u53EF\u5199 worker \u8DEF\u7531"
+      `\u5B50\u4EE3\u7406\u6743\u9650\uFF1A${allowWriteWorkers ? "\u53EF\u8BFB\u5199\u6267\u884C" : "\u53EA\u8BFB"}\uFF1B\u9ED8\u8BA4\u6743\u9650=${defaultAccess}\uFF1B\u79C1\u6709\u5DE5\u4F5C\u533A${privateWorkspaceLocalOnly ? "\u5F3A\u5236\u672C\u673A\u6267\u884C" : "\u5141\u8BB8\u7B2C\u4E09\u65B9"}\uFF1B\u672C\u673A\u6267\u884C=${localBaseUrl || "(\u672A\u542F\u7528)"}\u3002\u5B50\u4EE3\u7406\u4E0E side\u3001reviewer \u5171\u7528\u540C\u4E00\u7EC4\u5019\u9009\u4F18\u5148\u7EA7\u3002`,
+      "\u5B50\u4EE3\u7406\u6743\u9650"
     );
     const repairText = dsh ? "0" : await p3.text({
       message: "RSI \u6821\u9A8C\u5931\u8D25\u540E\uFF0C\u6700\u591A\u81EA\u52A8\u4FEE\u590D\u51E0\u8F6E\uFF1F\uFF080-10\uFF09",
@@ -44123,7 +44832,7 @@ async function runSettings(options = {}) {
     `\u5B50\u4EE3\u7406\uFF1A${modeText}`,
     `\u5B50\u4EE3\u7406\u7EBF\u8DEF\uFF1A${routeText}`,
     `\u5B50\u4EE3\u7406\u6A21\u578B\uFF1A${selectedModelSummary}`,
-    `\u53EF\u5199\u5B50\u4EE3\u7406\uFF1A${allowWriteWorkers ? "\u5F00\u542F\uFF0C\u4ECD\u9700\u9010\u4EFB\u52A1\u6388\u6743" : "\u5173\u95ED"}\uFF1B\u4E0E side \u4F7F\u7528\u76F8\u540C\u6A21\u578B\u548C\u5907\u7528\u987A\u5E8F`,
+    `\u5B50\u4EE3\u7406\u6743\u9650\uFF1A${allowWriteWorkers ? "\u53EF\u8BFB\u5199\u5E76\u6267\u884C\u547D\u4EE4" : "\u53EA\u8BFB"}\uFF1B\u9ED8\u8BA4=${defaultAccess}\uFF1B\u79C1\u6709\u5DE5\u4F5C\u533A=${privateWorkspaceLocalOnly ? "\u4EC5\u672C\u673A\u7EBF\u8DEF" : "\u5141\u8BB8\u7B2C\u4E09\u65B9"}\uFF1B\u672C\u673A\u7EBF\u8DEF=${localBaseUrl || "(\u672A\u542F\u7528)"}`,
     `Key\uFF1A${credentialText}`,
     `\u5B50\u4EE3\u7406 Web Search\uFF1A${webSearch === "auto" ? `\u6309 provider \u80FD\u529B\uFF08\u5F53\u524D ${diagnostics.webSearch.effective}\uFF09` : webSearch === "native" ? "\u5F3A\u5236\u539F\u751F" : "\u5173\u95ED"}`,
     `/btw\uFF1A\u5907\u7528 reasoning=${sideReasoningEffort} fast-notice=${sideTimeoutMs / 1e3}s\uFF1B\u7B49\u5F85\u7A97\u53E3 ${workerTimeoutMs / 6e4} \u5206\u949F\uFF1B\u8D85\u65F6\u8FD4\u56DE\u4ECD\u5728\u8FD0\u884C\uFF0C/btw result \u67E5\u8BE2\uFF0C/btw out \u53D6\u6D88`,
@@ -44222,6 +44931,9 @@ async function runSettings(options = {}) {
         sideReasoningEffort,
         webSearch,
         allowWriteWorkers,
+        defaultAccess,
+        privateWorkspaceLocalOnly,
+        ...localBaseUrl ? { localRoute: { baseUrl: localBaseUrl, ...localModel ? { model: localModel } : {} } } : {},
         allowForkFallback,
         includeProgressSnapshot,
         ...nextMcp ? { mixagents: nextMcp } : {}
@@ -44259,7 +44971,7 @@ async function loadSettingsSnapshot(options = {}) {
       dsh: profile2.dsh,
       cwd,
       env,
-      stateDir: join57(paths2.profileDir, "structured"),
+      stateDir: join58(paths2.profileDir, "structured"),
       codexHome,
       codexBin: profile2.codex?.binaryPath ?? "codex"
     }),
@@ -44348,7 +45060,7 @@ function formatSnapshot(snapshot) {
     (route) => `- ${route.id}: ${route.provider}/${route.model} access=read-only available=${route.available}` + (route.revision ? ` revision=${route.revision}` : "") + (route.missingEnvironment.length ? ` missing=${route.missingEnvironment.join(",")}` : "")
   ) : ["- (none)"];
   const writeLines = diagnostics.writeRoutes.length > 0 ? diagnostics.writeRoutes.map(
-    (route) => `- ${route.id}: ${route.provider}/${route.model} access=workspace-write\uFF08/btw \u9700 --write --workspace \u9010\u4EFB\u52A1\u6388\u6743\uFF09`
+    (route) => `- ${route.id}: ${route.provider}/${route.model} access=workspace-write\uFF08\u5B50\u4EE3\u7406\u53EF\u76F4\u63A5\u8BFB\u5199\u6267\u884C\uFF09`
   ) : ["- (none)"];
   return [
     `profile=${snapshot.profile} agentKind=${snapshot.agentKind}`,
@@ -44366,6 +45078,7 @@ function formatSnapshot(snapshot) {
     `MixAgents mode=${snapshot.subagents.config.mode} routeMode=${snapshot.subagents.config.routeMode} provider=${snapshot.subagents.config.ccSwitchProviderId ?? "(follow-current)"} MCP=${diagnostics.mcp.status} version=${diagnostics.packageVersion ?? "(unknown)"} progress=${diagnostics.progress.mode} vendorBroker=${diagnostics.launchCompatibility.vendor} legacyNpmBroker=${diagnostics.launchCompatibility.legacyNpm} legacyNpmRuntime=${diagnostics.launchCompatibility.legacyNpmRuntime}`,
     `subagent model preferences=${JSON.stringify(snapshot.subagents.config.providerOverrides ?? {})}`,
     `subagent provider priority=${JSON.stringify(snapshot.subagents.config.providerPriority ?? [])}`,
+    `subagent default access=${snapshot.subagents.config.defaultAccess ?? "workspace-write"} privateWorkspaceLocalOnly=${snapshot.subagents.config.privateWorkspaceLocalOnly !== false} localRoute=${snapshot.subagents.config.localRoute?.baseUrl ?? "(disabled)"}`,
     `Broker tools=${diagnostics.modelTools.brokerWired ? "wired" : "degraded"} namespace=${diagnostics.modelTools.namespace} native=${diagnostics.modelTools.nativeToolPolicy} maxWorkers=${diagnostics.limits.maxConcurrentWorkers} workerTimeoutMs=${diagnostics.limits.workerTimeoutMs} sideTimeoutMs=${diagnostics.limits.sideTimeoutMs} sideReasoning=${diagnostics.limits.sideReasoningEffort} writeWorkers=${diagnostics.limits.allowWriteWorkers}`,
     `web search mode=${diagnostics.webSearch.mode} providerSupported=${diagnostics.webSearch.providerSupported ?? "unknown"} effective=${diagnostics.webSearch.effective} reason=${diagnostics.webSearch.reason}`,
     `Broker tools degraded=${diagnostics.modelTools.degradedReason ?? "(none)"}`,
@@ -44418,9 +45131,9 @@ function boundedNumberInput(value, minimum, maximum, label) {
 }
 async function validatedRsiRoot(input) {
   if (!input || input.includes("\0")) throw new Error("Project RSI root \u65E0\u6548");
-  const candidate = await realpath20(resolve13(input)).catch(() => void 0);
+  const candidate = await realpath21(resolve13(input)).catch(() => void 0);
   if (!candidate) throw new Error(`Project RSI root \u4E0D\u5B58\u5728\uFF1A${input}`);
-  if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname32(candidate) === parse4(candidate).root) {
+  if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname33(candidate) === parse4(candidate).root) {
     throw new Error("Project RSI root \u4E0D\u80FD\u662F /\u3001home \u6216\u5BBD\u6CDB\u7236\u76EE\u5F55");
   }
   const project = await discoverProjectRsi(candidate, candidate);
@@ -44490,7 +45203,7 @@ init_profile_schema();
 init_app_paths();
 init_profile_store();
 import { createHash as createHash24 } from "crypto";
-import { join as join58 } from "path";
+import { join as join59 } from "path";
 async function runDoctor(options = {}) {
   if (options.messages) {
     if (options.probeRoute !== void 0) throw new Error("--messages \u662F\u79BB\u7EBF\u8BCA\u65AD\uFF0C\u4E0D\u80FD\u4E0E --probe-route \u540C\u65F6\u4F7F\u7528\u3002");
@@ -44525,7 +45238,7 @@ async function buildDoctorReport2(options, snapshot) {
     message: `profile=${snapshot.profile} agentKind=${snapshot.agentKind}`
   });
   const appPaths2 = resolveAppPaths({ rootDir: (options.env ?? process.env).LARK_CHANNEL_HOME, profile: snapshot.profile });
-  const artifactBroker = await inspectArtifactBrokerSocket(join58(appPaths2.profileDir, "artifact-broker.sock"));
+  const artifactBroker = await inspectArtifactBrokerSocket(join59(appPaths2.profileDir, "artifact-broker.sock"));
   checks.push({ id: "artifact-broker", status: artifactBroker.state === "ready" ? "pass" : "warn", message: formatArtifactStatus(artifactBroker) });
   checks.push({
     id: "broker-model-tools",
@@ -44767,9 +45480,9 @@ async function probeSubagentRoute(options, requestedRoute, profileName) {
       },
       env,
       cwd: options.cwd ?? profile2.workspaces.default ?? process.cwd(),
-      stateDir: join58(paths2.profileDir, "structured"),
+      stateDir: join59(paths2.profileDir, "structured"),
       codexBin: profile2.codex?.binaryPath ?? "codex",
-      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join58(paths2.profileDir, "codex-home") } : {},
+      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join59(paths2.profileDir, "codex-home") } : {},
       requestedRoute,
       signal: controller.signal
     });
@@ -44836,12 +45549,12 @@ import { createHash as createHash25 } from "crypto";
 import {
   copyFile as copyFile4,
   lstat as lstat15,
-  mkdir as mkdir37,
+  mkdir as mkdir38,
   readFile as readFile40,
   readdir as readdir13,
   writeFile as writeFile11
 } from "fs/promises";
-import { basename as basename15, dirname as dirname33, join as join59 } from "path";
+import { basename as basename15, dirname as dirname34, join as join60 } from "path";
 import { fileURLToPath as fileURLToPath3 } from "url";
 var POC_MARKERS = [
   "ARG_BRIDGE_LOCAL_POC_MANAGED",
@@ -44890,7 +45603,7 @@ async function migrateLocalPoc(options = {}) {
     rollback: []
   };
   for (const relative9 of ["dist/cli.js", "dist/broker-side.js"]) {
-    const path = join59(packageDir, relative9);
+    const path = join60(packageDir, relative9);
     const body = await readFile40(path, "utf8").catch(() => void 0);
     if (body === void 0) continue;
     const marker = POC_MARKERS.some((item) => body.includes(item));
@@ -44934,7 +45647,7 @@ async function migrateLocalPoc(options = {}) {
       action: "restore-backup"
     });
   }
-  const sideMapPath = join59(paths2.profileDir, "structured", "subagent-sides.json");
+  const sideMapPath = join60(paths2.profileDir, "structured", "subagent-sides.json");
   let sideMap = await migrateSideMap(sideMapPath, false, timestamp);
   if (sideMap) {
     report.sideMap = sideMap;
@@ -44965,8 +45678,8 @@ async function migrateLocalPoc(options = {}) {
     }
   }
   if (apply && report.conflicts.length === 0 && changes) {
-    const markerFile = join59(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
-    await mkdir37(dirname33(markerFile), { recursive: true, mode: 448 });
+    const markerFile = join60(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
+    await mkdir38(dirname34(markerFile), { recursive: true, mode: 448 });
     await writeFile11(markerFile, `${JSON.stringify({
       version: 1,
       appliedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -45046,7 +45759,7 @@ function normalizeSideMap(input) {
   };
 }
 async function findOriginalBackup(path) {
-  const names = await readdir13(dirname33(path)).catch(() => []);
+  const names = await readdir13(dirname34(path)).catch(() => []);
   const stem = basename15(path);
   const candidates = names.filter(
     (name) => [
@@ -45055,13 +45768,13 @@ async function findOriginalBackup(path) {
       `${stem}.arg-bridge-original`,
       `${stem}.bak`
     ].includes(name)
-  ).map((name) => join59(dirname33(path), name));
+  ).map((name) => join60(dirname34(path), name));
   return candidates.length === 1 ? candidates[0] : void 0;
 }
 async function locatePackageDir() {
-  let current = dirname33(fileURLToPath3(import.meta.url));
+  let current = dirname34(fileURLToPath3(import.meta.url));
   for (; ; ) {
-    const packageFile = await readFile40(join59(current, "package.json"), "utf8").catch(() => void 0);
+    const packageFile = await readFile40(join60(current, "package.json"), "utf8").catch(() => void 0);
     if (packageFile) {
       try {
         const parsed = JSON.parse(packageFile);
@@ -45069,14 +45782,14 @@ async function locatePackageDir() {
       } catch {
       }
     }
-    const parent = dirname33(current);
+    const parent = dirname34(current);
     if (parent === current) throw new Error("\u65E0\u6CD5\u5B9A\u4F4D\u5DF2\u5B89\u88C5\u7684 arg-bridge package");
     current = parent;
   }
 }
 async function readPackageVersion(packageDir) {
   try {
-    const parsed = JSON.parse(await readFile40(join59(packageDir, "package.json"), "utf8"));
+    const parsed = JSON.parse(await readFile40(join60(packageDir, "package.json"), "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.version === "string" ? parsed.version : void 0;
   } catch {
     return void 0;

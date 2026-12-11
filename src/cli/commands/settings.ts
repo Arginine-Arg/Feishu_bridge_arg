@@ -690,6 +690,11 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
   // Write permission is independent from routing. A writable worker uses the
   // same provider/model candidates as a read-only side and reviewer.
   let allowWriteWorkers = currentSubagents.allowWriteWorkers;
+  let defaultAccess = currentSubagents.defaultAccess ?? 'workspace-write';
+  let privateWorkspaceLocalOnly = currentSubagents.privateWorkspaceLocalOnly !== false;
+  const currentLocalRoute = rawProfile.subagents?.localRoute;
+  let localBaseUrl = currentLocalRoute?.baseUrl ?? '';
+  let localModel = currentLocalRoute?.model ?? '';
   let modelTools = currentSubagents.modelTools;
   let nativeToolPolicy = currentSubagents.nativeToolPolicy;
   let maxConcurrentWorkers = currentSubagents.maxConcurrentWorkers;
@@ -703,8 +708,8 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
   let mcpCommand = currentMcp?.mcpCommand ?? '';
   let mcpArgs = currentMcp?.mcpArgs ?? [];
   const advanced = await p.confirm({
-    message: dsh ? '是否展开高级参数？（并发、写权限、自定义 MCP）'
-      : '是否展开高级参数？（并发、写权限、自定义 MCP、修复轮次）',
+    message: dsh ? '是否展开高级参数？（子代理权限、并发、自定义 MCP）'
+      : '是否展开高级参数？（子代理权限、并发、自定义 MCP、修复轮次）',
     initialValue: false,
   });
   assertPrompt(advanced);
@@ -814,14 +819,62 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     assertPrompt(webSearchMode);
     webSearch = webSearchMode;
     const writeWorkers = await p.confirm({
-      message: '允许模型创建可写文件的子代理？（仍需用户逐任务授权）',
+      message: '允许子代理读写工作区并执行命令？',
       initialValue: allowWriteWorkers,
     });
     assertPrompt(writeWorkers);
     allowWriteWorkers = writeWorkers;
+    if (allowWriteWorkers) {
+      const accessChoice = await p.select<'workspace-write' | 'read-only'>({
+        message: '模型不指定权限时，子代理默认拿到什么权限？',
+        initialValue: defaultAccess,
+        options: [
+          {
+            value: 'workspace-write',
+            label: '读写并可执行（推荐）',
+            hint: '按线路能力给最高权限；只读线路仍自动降为只读',
+          },
+          {
+            value: 'read-only',
+            label: '只读',
+            hint: '子代理默认不能修改文件；模型可显式申请写权限',
+          },
+        ],
+      });
+      assertPrompt(accessChoice);
+      defaultAccess = accessChoice;
+    } else {
+      defaultAccess = 'read-only';
+    }
+    const privateChoice = await p.confirm({
+      message: '带 .arg-bridge-private 标记的工作区是否强制只用本机线路？',
+      initialValue: privateWorkspaceLocalOnly,
+    });
+    assertPrompt(privateChoice);
+    privateWorkspaceLocalOnly = privateChoice;
+    const localUrlText = await p.text({
+      message: '本机执行地址（留空则不启用本机线路）',
+      initialValue: localBaseUrl,
+      placeholder: '例如 http://127.0.0.1:11434/v1',
+    });
+    assertPrompt(localUrlText);
+    localBaseUrl = localUrlText.trim();
+    if (localBaseUrl) {
+      const localModelText = await p.text({
+        message: '本机运行时提供的标识（留空使用 local）',
+        initialValue: localModel,
+        placeholder: '例如 qwen2.5-coder',
+      });
+      assertPrompt(localModelText);
+      localModel = localModelText.trim();
+    } else {
+      localModel = '';
+    }
     p.note(
-      `可写 worker 将继承：${selectedModelSummary}。开启可写权限只允许经过逐任务 workspace 授权，不会创建独立模型配置。`,
-      '可写 worker 路由',
+      `子代理权限：${allowWriteWorkers ? '可读写执行' : '只读'}；默认权限=${defaultAccess}；` +
+      `私有工作区${privateWorkspaceLocalOnly ? '强制本机执行' : '允许第三方'}；` +
+      `本机执行=${localBaseUrl || '(未启用)'}。子代理与 side、reviewer 共用同一组候选优先级。`,
+      '子代理权限',
     );
     const repairText = dsh ? '0' : await p.text({
       message: 'RSI 校验失败后，最多自动修复几轮？（0-10）',
@@ -899,7 +952,8 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     `子代理：${modeText}`,
     `子代理线路：${routeText}`,
     `子代理模型：${selectedModelSummary}`,
-    `可写子代理：${allowWriteWorkers ? '开启，仍需逐任务授权' : '关闭'}；与 side 使用相同模型和备用顺序`,
+    `子代理权限：${allowWriteWorkers ? '可读写并执行命令' : '只读'}；默认=${defaultAccess}；` +
+    `私有工作区=${privateWorkspaceLocalOnly ? '仅本机线路' : '允许第三方'}；本机线路=${localBaseUrl || '(未启用)'}`,
     `Key：${credentialText}`,
     `子代理 Web Search：${webSearch === 'auto'
       ? `按 provider 能力（当前 ${diagnostics.webSearch.effective}）`
@@ -1016,6 +1070,11 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
         sideReasoningEffort,
         webSearch,
         allowWriteWorkers,
+        defaultAccess,
+        privateWorkspaceLocalOnly,
+        ...(localBaseUrl
+          ? { localRoute: { baseUrl: localBaseUrl, ...(localModel ? { model: localModel } : {}) } }
+          : {}),
         allowForkFallback,
         includeProgressSnapshot,
         ...(nextMcp ? { mixagents: nextMcp } : {}),
@@ -1185,7 +1244,7 @@ function formatSnapshot(snapshot: SettingsSnapshot): string {
   const writeLines = diagnostics.writeRoutes.length > 0
     ? diagnostics.writeRoutes.map(route =>
         `- ${route.id}: ${route.provider}/${route.model} access=workspace-write` +
-        '（/btw 需 --write --workspace 逐任务授权）'
+        '（子代理可直接读写执行）'
       )
     : ['- (none)'];
   return [
@@ -1216,6 +1275,9 @@ function formatSnapshot(snapshot: SettingsSnapshot): string {
       ` legacyNpmRuntime=${diagnostics.launchCompatibility.legacyNpmRuntime}`,
     `subagent model preferences=${JSON.stringify(snapshot.subagents.config.providerOverrides ?? {})}`,
     `subagent provider priority=${JSON.stringify(snapshot.subagents.config.providerPriority ?? [])}`,
+    `subagent default access=${snapshot.subagents.config.defaultAccess ?? 'workspace-write'}` +
+      ` privateWorkspaceLocalOnly=${snapshot.subagents.config.privateWorkspaceLocalOnly !== false}` +
+      ` localRoute=${snapshot.subagents.config.localRoute?.baseUrl ?? '(disabled)'}`,
     `Broker tools=${diagnostics.modelTools.brokerWired ? 'wired' : 'degraded'}` +
       ` namespace=${diagnostics.modelTools.namespace}` +
       ` native=${diagnostics.modelTools.nativeToolPolicy}` +

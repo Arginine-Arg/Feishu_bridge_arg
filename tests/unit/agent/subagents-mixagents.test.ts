@@ -393,7 +393,27 @@ describe('MixAgentsBrokerBackend', () => {
     }
   });
 
-  it('rejects workspace-write without an exact per-task authorization', async () => {
+  it('allows workspace-write on a write-capable route without an authorization', async () => {
+    const { root, config, env } = await setup();
+    const backend = new MixAgentsBrokerBackend(config, env);
+    try {
+      const routes = await backend.listRoutes(new AbortController().signal);
+      const route = routes.find(item => item.maxAccess === 'workspace-write');
+      const agent = await backend.createOrReuse({
+        route: route!,
+        task: 'Edit a file',
+        cwd: root,
+        scope: 'scope-write',
+        access: 'workspace-write',
+        signal: new AbortController().signal,
+      });
+      expect(agent.access).toBe('workspace-write');
+    } finally {
+      await backend.closeBackend();
+    }
+  });
+
+  it('rejects a write authorization that names another task or workspace', async () => {
     const { root, config, env } = await setup();
     const backend = new MixAgentsBrokerBackend(config, env);
     try {
@@ -405,10 +425,11 @@ describe('MixAgentsBrokerBackend', () => {
         cwd: root,
         scope: 'scope-write',
         access: 'workspace-write',
+        writeAuthorization: { workspace: root, task: 'A different task' },
         signal: new AbortController().signal,
       })).rejects.toMatchObject({
         name: 'SubagentUnavailableError',
-        code: 'write-not-authorized',
+        code: 'authorization_task_mismatch',
       });
     } finally {
       await backend.closeBackend();

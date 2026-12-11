@@ -180,37 +180,6 @@ function parseBtwRequest(prompt: string): {
   };
 }
 
-export function parseWriteAuthorizationPrompt(prompt: string): {
-  prompt: string;
-  authorization?: WriteAuthorization;
-  error?: string;
-} {
-  const marker = /^\s*arg-bridge-write(?:\s|$)/iu;
-  if (!marker.test(prompt)) return { prompt };
-  const match = /^\s*arg-bridge-write\s+--workspace\s+(?:"([^"]+)"|(\S+))\s+--task\s+([\s\S]+)$/iu
-    .exec(prompt);
-  if (!match) {
-    return {
-      prompt,
-      error:
-        'workspace-write 授权格式无效。请使用：arg-bridge-write --workspace /abs/path --task <完整任务>',
-    };
-  }
-  const workspace = (match[1] ?? match[2] ?? '').trim();
-  const task = match[3]!.trim();
-  if (!workspace || !task) {
-    return {
-      prompt,
-      error:
-        'workspace-write 授权缺少 workspace 或 task。请使用：arg-bridge-write --workspace /abs/path --task <完整任务>',
-    };
-  }
-  return {
-    prompt: task,
-    authorization: { workspace, task },
-  };
-}
-
 function routeChangeReason(
   state: MixAgentsSideState,
   route: SubagentRoute,
@@ -292,6 +261,8 @@ export function isTransportUnavailable(error: unknown): boolean {
 
 export { isMainScopedNativeCommand } from '../native-commands';
 import { isMainScopedNativeCommand } from '../native-commands';
+import { parseWriteAuthorizationPrompt } from './write-authorization';
+export { parseWriteAuthorizationPrompt };
 
 /**
  * Open a `/btw` side conversation, rebuilding the structured session once when
@@ -947,6 +918,7 @@ export class StructuredAdapter implements AgentAdapter {
         ...buildLarkChannelEnv(this.options.larkChannel),
       },
       namespace,
+      auditFile: join(this.options.profileDir, 'structured', 'subagent-authorizations.jsonl'),
       getConfig: () => this.currentSubagentsConfig(),
       runtimeResolver: async () => {
         const config = await this.currentSubagentsConfig();
@@ -2407,7 +2379,16 @@ export class StructuredAdapter implements AgentAdapter {
       ? { prompt: options.prompt }
       : parseWriteAuthorizationPrompt(options.prompt);
     options = { ...options, prompt: parsedWriteAuthorization.prompt };
-    const writeAuthorization = parsedWriteAuthorization.authorization;
+    // Bind the directive to this turn and this thread. Without an issue time
+    // and a session the expiry and session checks in decideAccess can never
+    // fire, so a stale grant would stay usable indefinitely.
+    const writeAuthorization = parsedWriteAuthorization.authorization
+      ? {
+          ...parsedWriteAuthorization.authorization,
+          issuedAt: Date.now(),
+          issuer: this.options.profile ? `im:${this.options.profile}` : 'im',
+        }
+      : undefined;
     const events = new AsyncEventQueue<AgentEvent>();
     const abort = new AbortController();
     let detached = false;
@@ -2497,7 +2478,10 @@ export class StructuredAdapter implements AgentAdapter {
           writeAuthorization &&
           current.main instanceof CodexStructuredSession
         ) {
-          current.main.setBrokerWriteAuthorization(writeAuthorization);
+          current.main.setBrokerWriteAuthorization({
+            ...writeAuthorization,
+            sessionId: current.main.id,
+          });
           authorizedMain = current.main;
           emit(textEvent(
             `workspace-write 授权已绑定当前任务：workspace=${writeAuthorization.workspace}\n`,
@@ -2676,7 +2660,10 @@ export class StructuredAdapter implements AgentAdapter {
           const rebuiltMain = rebuilt.main;
           target = rebuiltMain;
           if (writeAuthorization) {
-            rebuiltMain.setBrokerWriteAuthorization(writeAuthorization);
+            rebuiltMain.setBrokerWriteAuthorization({
+              ...writeAuthorization,
+              sessionId: rebuiltMain.id,
+            });
             authorizedMain = rebuiltMain;
           }
           activeTarget = target;

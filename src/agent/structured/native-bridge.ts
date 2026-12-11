@@ -641,6 +641,7 @@ async function createNativeBridgeSessionInternal(
       namespace,
       getConfig,
       runtimeResolver,
+      auditFile: join(input.profileDir, 'structured', 'subagent-authorizations.jsonl'),
     });
     const preflight = await controller.call('list_routes', {}, AbortSignal.timeout(30_000));
     if (!preflight.success) {

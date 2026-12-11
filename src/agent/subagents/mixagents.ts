@@ -232,15 +232,16 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
           `MixAgents route ${input.route.id} 不支持 workspace-write。`,
         );
       }
+      // An authorization, when supplied, must match this task and workspace.
+      // It is optional: the route cap alone decides whether a worker may write.
       const authorization = input.writeAuthorization;
       if (
-        !authorization ||
-        authorization.workspace !== input.cwd ||
-        authorization.task !== input.task
+        authorization &&
+        (authorization.workspace !== input.cwd || authorization.task !== input.task)
       ) {
         throw new SubagentUnavailableError(
-          'write-not-authorized',
-          'workspace-write 子代理必须由用户针对该任务和该 workspace 明确授权。',
+          'authorization_task_mismatch',
+          'workspace-write 授权与当前任务或 workspace 不匹配。',
         );
       }
     }

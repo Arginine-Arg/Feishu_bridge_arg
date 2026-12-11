@@ -120,13 +120,21 @@ describe('guided settings flow', () => {
       .mockResolvedValueOnce('all');
     prompts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(advanced);
     if (advanced) {
-      // RSI root, concurrency, wait windows, repair budget, MCP command/args.
+      // text, in prompt order: rsiRoot, concurrency, worker window, /btw notice,
+      // local-route URL, repair budget, MCP command, MCP args. An empty URL
+      // skips the local-model prompt.
       prompts.text.mockResolvedValueOnce('').mockResolvedValueOnce('4')
         .mockResolvedValueOnce('15').mockResolvedValueOnce('90')
-        .mockResolvedValueOnce('2').mockResolvedValueOnce(process.execPath).mockResolvedValueOnce('');
-      prompts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(writable);
+        .mockResolvedValueOnce('').mockResolvedValueOnce('2')
+        .mockResolvedValueOnce(process.execPath).mockResolvedValueOnce('');
+      // confirm: progress snapshot, model tools, write workers, private boundary.
+      prompts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(writable)
+        .mockResolvedValueOnce(true);
+      // select: native policy, side effort, web search, recovery. The default
+      // access prompt only appears when write workers are enabled.
       prompts.select.mockResolvedValueOnce('shadow').mockResolvedValueOnce('low')
         .mockResolvedValueOnce('auto').mockResolvedValueOnce('all');
+      if (writable) prompts.select.mockResolvedValueOnce('workspace-write');
     }
     prompts.confirm.mockResolvedValueOnce(true);
 
@@ -158,6 +166,8 @@ describe('guided settings flow', () => {
       readRoute: null,
       writeRoute: null,
       allowWriteWorkers: writable,
+      defaultAccess: writable ? 'workspace-write' : 'read-only',
+      privateWorkspaceLocalOnly: true,
       mixagents: {
         credentialMode: 'inherit-env',
       },

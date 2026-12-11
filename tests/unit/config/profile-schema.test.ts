@@ -75,6 +75,8 @@ describe('profile schema', () => {
       sideReasoningEffort: 'low',
       webSearch: 'auto',
       allowWriteWorkers: true,
+      defaultAccess: 'workspace-write',
+      privateWorkspaceLocalOnly: true,
       includeProgressSnapshot: true,
       reuse: 'scope-cwd',
       allowForkFallback: true,
