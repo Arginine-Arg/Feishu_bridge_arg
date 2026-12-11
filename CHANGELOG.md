@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.26.1
+
+- Update the DSH worker test for the new default write access. It still asserted that a write without an authorization must be rejected; it now asserts that a mismatched authorization is rejected and that an unannotated write is granted. No runtime behaviour changes.
+
 ## 1.26.0
 
 - Give subagents read/write/execute access by default. `spawn_agent` now requests `workspace-write` unless the model passes `access: "read-only"`, so a worker whose route allows writes can actually modify the workspace and run commands. A route capped at read-only still yields a read-only worker instead of failing.

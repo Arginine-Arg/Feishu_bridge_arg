@@ -189,10 +189,19 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     expect(f.requests.map(request => request.model)).toEqual(['model-b', 'model-b']);
     expect(f.requests[1]?.body).toContain('remember this worker task');
     expect(f.requests[1]?.body).toContain('remember that worker follow-up');
+    // A write-capable route grants write without an authorization. One that
+    // names a different task is still rejected.
     await expect(backend.createOrReuse({
+      route, task: 'write with a mismatched grant', scope: 'dsh-worker',
+      cwd: f.root, access: 'workspace-write', signal,
+      writeAuthorization: { workspace: f.root, task: 'some other task' },
+    })).rejects.toThrow(/不匹配/u);
+    const writer = await backend.createOrReuse({
       route, task: 'write without approval', scope: 'dsh-worker',
       cwd: f.root, access: 'workspace-write', signal,
-    })).rejects.toThrow(/明确授权/u);
+    });
+    expect(writer.access).toBe('workspace-write');
+    await backend.close(writer, signal);
   }, 90_000);
 
   it.runIf(process.platform === 'linux')('enforces the DSH worker workspace and cancels an active worker without replay', async () => {
