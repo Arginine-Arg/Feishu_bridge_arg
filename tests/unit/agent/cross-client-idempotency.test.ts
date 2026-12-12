@@ -44,13 +44,18 @@ async function controller(root: string, backend: CountingBackend, callId?: strin
     ...DEFAULT_SUBAGENT_CONFIG, mode: 'broker', routeMode: 'manual',
     readRoute: route.id, writeRoute: route.id, allowForkFallback: false,
   };
+  // A shared probe directory keeps twenty clients from each probing the host:
+  // this suite tests the claim, not the sandbox, and a real probe per client
+  // would make it depend on the machine and time out on a slow runner.
+  const sandboxStateDir = join(root, 'sandbox');
   return new BrokerToolController({
     threadId: 'shared-thread',
     cwd: root,
     scope: `client-${Math.random().toString(36).slice(2)}`,
     stateFile: join(root, 'broker-workers.json'),
-    env: { ...process.env },
+    env: { ...process.env, PATH: '/nonexistent' },
     principal: 'profile:codex',
+    sandboxStateDir,
     getConfig: async () => config,
     routeResolver: async () => ({ backend, route, routes: [route] }),
     ...(callId ? { callId: () => callId } : {}),

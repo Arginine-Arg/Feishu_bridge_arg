@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import { spawnProcess } from '../../platform/spawn';
 import { writeFileAtomic } from '../../platform/atomic-write';
 import { log } from '../../core/logger';
@@ -57,6 +58,8 @@ export interface SandboxProbeOptions {
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
+/** Upper bound for probing one candidate, across all of its checks. */
+const PROBE_TOTAL_TIMEOUT_MS = 30_000;
 const CACHE_TTL_MS = 6 * 60 * 60_000;
 const SANDBOX_STATE_FILE = 'sandbox-probe.json';
 
@@ -156,6 +159,37 @@ export async function probeSandboxCandidate(
   candidate: SandboxCandidate,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SandboxProbe> {
+  // A binary that hangs must not hang a worker spawn; the deadline below
+  // turns it into a rejection with a diagnosable reason.
+  const timedOut = Symbol('probe-timeout');
+  const probe = probeSandboxCandidateOnce(candidate, env);
+  const timer = new Promise<typeof timedOut>(resolve => {
+    const handle = setTimeout(() => resolve(timedOut), PROBE_TOTAL_TIMEOUT_MS);
+    handle.unref?.();
+  });
+  const outcome = await Promise.race([probe, timer]);
+  if (outcome === timedOut) {
+    return {
+      path: candidate.path,
+      implementation: candidate.implementation,
+      origin: candidate.origin,
+      version: null,
+      userNamespace: false,
+      networkNamespace: false,
+      filesystemMount: false,
+      restrictedExec: false,
+      usable: false,
+      failure: { check: 'timeout', output: `probe exceeded ${PROBE_TOTAL_TIMEOUT_MS}ms` },
+      checkedAt: Date.now(),
+    };
+  }
+  return outcome;
+}
+
+async function probeSandboxCandidateOnce(
+  candidate: SandboxCandidate,
+  env: NodeJS.ProcessEnv,
+): Promise<SandboxProbe> {
   const base: SandboxProbe = {
     path: candidate.path,
     implementation: candidate.implementation,
@@ -171,7 +205,9 @@ export async function probeSandboxCandidate(
   const version = await run(candidate.path, ['--version'], env);
   base.version = version.output.trim().split('\n')[0] ?? null;
 
-  const scratch = join('/tmp', `arg-bridge-sandbox-probe-${randomUUID()}`);
+  // The OS temp directory, not a hardcoded /tmp: a container may mount /tmp
+  // read-only or without exec, which would reject a perfectly good bwrap.
+  const scratch = join(tmpdir(), `arg-bridge-sandbox-probe-${randomUUID()}`);
   await mkdir(scratch, { recursive: true, mode: 0o700 });
   try {
     // 1. user namespace + uid map + read-only root mount + restricted exec.

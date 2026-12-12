@@ -488,9 +488,9 @@ export class BrokerToolController implements BrokerToolHost {
         ...spawnPreview(resolved.route, workspace, decision),
       }, null, 2));
     }
-    // The capability fields must reflect a real probe, so run it before the
-    // worker exists rather than reporting an unverified guess.
-    await this.sandboxEnv();
+    // Do not block a spawn on a host probe. A backend start performs the real
+    // probe; until then the capability is reported as not-probed rather than
+    // guessed.
     const worker = await this.createWorker({
       name: requestedName,
       task,

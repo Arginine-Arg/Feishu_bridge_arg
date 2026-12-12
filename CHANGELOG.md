@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.27.1
+
+- Stop probing bubblewrap on every worker spawn. The probe runs several real restricted commands per candidate, so a spawn blocked on it made the tool suite depend on the host and time out on a slower runner. A backend start still probes; until then the capability is reported as `not-probed` instead of a guess.
+- Bound one candidate probe with a total deadline so a hanging binary is rejected with a diagnosable reason instead of stalling a worker.
+- Probe in the OS temporary directory rather than a hardcoded `/tmp`, which a container may mount read-only or without exec.
+
 ## 1.27.0
 
 - Select a working bubblewrap for Bridge-managed workers. Every candidate on the host — the system package, the Codex-bundled binary and anything on PATH — is probed with real restricted commands (user namespace, network namespace, writable bind mount, boundary enforcement) and the first implementation that passes is used. On a host where the Codex-bundled `bwrap` cannot map uids, workers now run on the working system binary instead of failing every command.
