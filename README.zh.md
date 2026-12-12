@@ -242,6 +242,8 @@ arg-bridge codex [thread] [--profile <name>]
 arg-bridge settings --profile codex [--json]
 arg-bridge doctor --profile codex --json
 arg-bridge doctor --profile codex --messages
+arg-bridge doctor --profile codex --sandbox
+arg-bridge doctor --profile codex --json --probe-idempotency
 arg-bridge doctor --profile codex --json --probe-route <broker-route>
 arg-bridge ps
 arg-bridge kill <id|#>
@@ -271,9 +273,13 @@ MixAgents 现在以小型可审计源码 fork 随 ArgBridge 打包。默认 `fol
 
 Bridge 通过包内稳定的 `vendor/mixagents-broker` 入口解析 Broker，不扫描 plugin cache。上游源码、commit 和 MIT license 记录在 `vendor/mixagents-broker/UPSTREAM.md`；显式非 legacy MCP command/profile 配置仍优先。
 
-自动派工工具包括 `spawn_agent`、`followup_task`、`wait_agent`、`list_agents`、`list_routes`、`interrupt_agent`、`close_agent` 和 queue-only 的 `send_message`。`send_message` 先在 Bridge 本地排队，下一条 `followup_task` 才会把队列正文和新任务作为普通明文输入唤醒 worker。worker 默认 read-only；workspace-write 还必须启用写路由，并提供精确的逐任务/workspace 授权。
+自动派工工具包括 `spawn_agent`、`followup_task`、`wait_agent`、`list_agents`、`list_routes`、`interrupt_agent`、`close_agent` 和 queue-only 的 `send_message`。`send_message` 先在 Bridge 本地排队，下一条 `followup_task` 才会把队列正文和新任务作为普通明文输入唤醒 worker。`arg-bridge settings --profile codex` → **高级参数**可以设置是否允许写入、默认权限、私有工作区边界和 Bubblewrap 路径；不更改已保存的 provider/model。
 
-需要授权写 worker 时，用户用 `arg-bridge-write --workspace /canonical/path --task <完整任务>` 发起该 turn。Bridge 会在父模型看到任务前消费该指令，并在模型可控的工具参数之外绑定授权。
+选择 `read-only` 禁止默认写入。选择 `workspace-write` 时，仍需打开 `allowWriteWorkers` 且路由支持写入；显式写请求不会偷偷降级。`arg-bridge-write --workspace /canonical/path --task <完整任务>` 仍可绑定本轮授权；如果提供，工作区、任务、会话和时效都必须匹配。只读限制的是写入，**不阻止第三方模型接收 worker 读到的文件内容**。私有工作区可加 `.arg-bridge-private` 并启用 `privateWorkspaceLocalOnly`，只交给配置了可信本机模型的 `workspace-local`；不要把其原始输出转发给外部会话。
+
+Linux 若出现 `bwrap: loopback: Failed RTM_NEWADDR`，先运行 `arg-bridge doctor --profile codex --sandbox`。Bridge 会实际检查命名空间、读写和目录外拒写，并仅给托管子进程选择通过验收的 Bubblewrap。系统安装通常可用 `sudo apt install bubblewrap`；不需要改全局 `PATH`、关闭 AppArmor 或提高沙箱权限。`--sandbox` 是合成沙箱检查，`--probe-route` 是显式付费的模型连通性检查，不能互相替代。
+
+飞书和 native 可同时连接同一个 thread。升级时请在空闲点把同一 profile 的 Bridge 守护进程和 native 客户端一起换成新版，勿混跑新旧版本。重试同一请求保留 `idempotency_key`；返回 `pending` 或 `operation_unknown` 时用原 `agent_id`/`operation_id` 对账，不要换键重派。
 
 旧 1.7.x thread 没有持久化 dynamic-tool marker，升级后会 fail closed，不会 resume 到 encrypted child-message 行为；请新建 Bridge-managed 会话。直接 `codex` TUI 仍不在拦截路径内：hook 可以阻断或改写工具，但不能把它替换成 Broker 调用并合成结果，因此直接 TUI 需要未来的 trusted plugin/hook。
 

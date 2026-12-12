@@ -18,7 +18,7 @@ afterEach(async () => {
 const unixIt = process.platform === 'linux' ? it : it.skip;
 
 describe('sandbox selection', () => {
-  it('rejects a candidate that cannot start at all', async () => {
+  unixIt('rejects a candidate that cannot start at all', async () => {
     const root = await mkdtemp(join(tmpdir(), 'arg-bridge-sbx-broken-'));
     temporary.push(root);
     const broken = join(root, 'bwrap');
@@ -49,7 +49,7 @@ describe('sandbox selection', () => {
     }
   });
 
-  it('reports every rejected candidate and gives repair guidance', async () => {
+  unixIt('reports every rejected candidate and gives repair guidance', async () => {
     const root = await mkdtemp(join(tmpdir(), 'arg-bridge-sbx-report-'));
     temporary.push(root);
     const broken = join(root, 'bwrap');
@@ -63,13 +63,12 @@ describe('sandbox selection', () => {
     const report = formatSandboxReport(selection);
     expect(report).toContain('sandbox:');
     expect(report).toContain('selected:');
-    if (!selection.selected) {
-      expect(report).toContain('apt install bubblewrap');
-      expect(report).toContain('unprivileged_userns_clone');
-    }
+    expect(selection.selected).toBeNull();
+    expect(report).toContain('apt install bubblewrap');
+    expect(report).toContain('unprivileged_userns_clone');
   });
 
-  it('discovers the configured path first', async () => {
+  unixIt('discovers the configured path first', async () => {
     const root = await mkdtemp(join(tmpdir(), 'arg-bridge-sbx-configured-'));
     temporary.push(root);
     const configured = join(root, 'bwrap');
@@ -91,7 +90,8 @@ describe('sandbox selection', () => {
       if (!probe.usable) expect(probe.failure?.check).toBeTruthy();
     }
     if (selection.selected) {
-      expect(selection.selected.restrictedExec).toBe(true);
+      expect(selection.selected).toMatchObject({ restrictedExec: true, canWriteWorkspace: true, outsideWriteDenied: true,
+        readOnlyEnforced: true, canWriteOutsideWorkspace: false, workspaceSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
       expect(selection.pathPrefix).toBeTruthy();
     }
   }, 60_000);

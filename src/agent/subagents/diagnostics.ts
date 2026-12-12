@@ -396,7 +396,7 @@ export async function collectSubagentDiagnostics(input: {
         codexBin: input.codexBin ?? env.CODEX_BINARY?.trim() ?? 'codex',
         stateDir: input.stateDir,
         runtimePolicy: {
-          role: 'side',
+          role: 'worker',
           webSearch: input.config.webSearch,
           sideReasoningEffort: input.config.sideReasoningEffort,
           providerOverrides: input.config.providerOverrides,

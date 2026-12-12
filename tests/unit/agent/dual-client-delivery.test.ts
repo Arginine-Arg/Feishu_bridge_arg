@@ -22,7 +22,6 @@ describe('one tool call delivered to two clients', () => {
     const makeHost = (label: string) => ({
       specs: [{ type: 'namespace' as const, name: 'arg_bridge', description: 't', tools: [] }],
       call: vi.fn(async (tool: string) => { calls.push(`${label}:${tool}`); return { success: true, text: `from-${label}` }; }),
-      setCallId: vi.fn(),
       close: vi.fn(async () => {}),
     });
     const rpcA = makeRpc();
@@ -55,7 +54,6 @@ describe('one tool call delivered to two clients', () => {
     const host = {
       specs: [{ type: 'namespace' as const, name: 'arg_bridge', description: 't', tools: [] }],
       call: vi.fn(async () => ({ success: true, text: 'ok' })),
-      setCallId: vi.fn(),
       close: vi.fn(async () => {}),
     };
     const session = new CodexStructuredSession(
@@ -72,8 +70,7 @@ describe('one tool call delivered to two clients', () => {
     await vi.waitFor(() => expect(host.call).toHaveBeenCalled());
     // The call id is what lets one event be recognized across clients when the
     // model supplied no idempotency_key.
-    expect(host.setCallId).toHaveBeenCalledWith('call-9');
-    expect(host.setCallId).toHaveBeenLastCalledWith(undefined);
+    expect(host.call).toHaveBeenCalledWith('spawn_agent', { task: 'x' }, expect.any(AbortSignal), { callId: 'call-9', turnId: 'turn-1' });
     await session.close();
   });
 });

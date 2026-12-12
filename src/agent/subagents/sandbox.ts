@@ -1,37 +1,33 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { access, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { release, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { spawnProcess } from '../../platform/spawn';
 import { writeFileAtomic } from '../../platform/atomic-write';
 import { log } from '../../core/logger';
+import { SubagentUnavailableError } from './types';
 
 export type SandboxImplementation = 'system' | 'codex-bundled' | 'path' | 'configured';
 
-export interface SandboxCandidate {
-  path: string;
-  implementation: SandboxImplementation;
-  /** Where the candidate came from, for diagnostics. */
-  origin: string;
-}
+export interface SandboxCandidate { path: string; implementation: SandboxImplementation; origin: string; }
 
 export interface SandboxProbe {
   path: string;
   implementation: SandboxImplementation;
   origin: string;
   version: string | null;
-  /** user namespace + uid map + mount of a read-only root. */
   userNamespace: boolean;
-  /** network namespace can be created and loopback brought up. */
   networkNamespace: boolean;
-  /** a file can be written into a bound directory. */
   filesystemMount: boolean;
-  /** a restricted command actually ran and produced its output. */
   restrictedExec: boolean;
-  /** True when every check passed. */
+  canWriteWorkspace: boolean;
+  canWriteOutsideWorkspace: boolean;
+  readOnlyEnforced: boolean;
+  workspaceSha256?: string;
+  outsideWriteDenied: boolean;
+  probeStatus: 'usable' | 'unusable' | 'timeout';
   usable: boolean;
-  /** First failing check and its raw output. */
   failure?: { check: string; output: string };
   checkedAt: number;
 }
@@ -39,409 +35,284 @@ export interface SandboxProbe {
 export interface SandboxSelection {
   selected: SandboxProbe | null;
   probes: SandboxProbe[];
-  /** PATH prefix that makes the selected bwrap win. Empty when unusable. */
   pathPrefix: string;
   reason: string;
   diagnostics: string[];
   cachedAt: number;
+  fingerprint: string;
+  appArmorUserNamespaces: string;
 }
 
 export interface SandboxProbeOptions {
   env?: NodeJS.ProcessEnv;
-  /** Explicit path from settings; wins over discovery when set. */
   configuredPath?: string;
-  /** Extra directory next to the Codex binary that may hold a bundled bwrap. */
+  codexBin?: string;
   codexResourceDirs?: string[];
-  /** Re-run even when a fresh cache entry exists. */
   force?: boolean;
   now?: () => number;
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
-/** Upper bound for probing one candidate, across all of its checks. */
 const PROBE_TOTAL_TIMEOUT_MS = 30_000;
 const CACHE_TTL_MS = 6 * 60 * 60_000;
 const SANDBOX_STATE_FILE = 'sandbox-probe.json';
+const processSelections = new Map<string, { fingerprint: string; result: Promise<SandboxSelection>; expires: number }>();
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const direct = env[name];
   if (direct) return direct;
-  if (process.platform !== 'win32') return undefined;
   const match = Object.keys(env).find(key => key.toLowerCase() === name.toLowerCase());
   return match ? env[match] : undefined;
 }
 
 async function isExecutable(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.X_OK);
-    const info = await stat(path);
-    return info.isFile();
-  } catch {
-    return false;
-  }
+  try { await access(path, constants.X_OK); return (await stat(path)).isFile(); } catch { return false; }
 }
 
-/**
- * Every bwrap the host could offer, in the order Codex would consider them.
- *
- * Codex resolves `bwrap` from PATH first and only falls back to its bundled
- * `codex-resources/bwrap`, so a broken bundled binary only matters when PATH
- * has no working candidate.
- */
-export async function discoverSandboxCandidates(
-  options: SandboxProbeOptions = {},
-): Promise<SandboxCandidate[]> {
+async function codexExecutables(options: SandboxProbeOptions): Promise<string[]> {
+  const env = options.env ?? process.env;
+  const names = new Set([options.codexBin ?? env.CODEX_BINARY ?? 'codex', env.CODEX_REAL_BIN, 'codex', 'codex.real'].filter((name): name is string => Boolean(name)));
+  const search = (env.PATH ?? '').split(delimiter).filter(isAbsolute);
+  const paths = [...names].flatMap(name => isAbsolute(name) ? [name] : [...new Set(search)].map(dir => join(dir, name)));
+  const binaries = await Promise.all(paths.map(path => realpath(path).catch(() => '')));
+  return [...new Set(binaries.filter(Boolean))];
+}
+
+export async function discoverSandboxCandidates(options: SandboxProbeOptions = {}, binaries?: string[]): Promise<SandboxCandidate[]> {
   const env = options.env ?? process.env;
   const candidates: SandboxCandidate[] = [];
   const seen = new Set<string>();
-
-  const add = async (path: string | undefined, implementation: SandboxImplementation, origin: string): Promise<void> => {
-    if (!path) return;
+  const add = async (path: string | undefined, implementation: SandboxImplementation, origin: string) => {
+    if (!path || !isAbsolute(path)) return;
     const canonical = await realpath(path).catch(() => path);
-    if (seen.has(canonical)) return;
-    if (!(await isExecutable(canonical))) return;
-    seen.add(canonical);
-    candidates.push({ path: canonical, implementation, origin });
+    if (seen.has(canonical) || !(await isExecutable(canonical))) return;
+    seen.add(canonical); candidates.push({ path: canonical, implementation, origin });
   };
-
   await add(options.configuredPath?.trim(), 'configured', 'settings');
-  const pathValue = envValue(env, 'PATH') ?? '';
-  for (const entry of pathValue.split(delimiter).filter(Boolean)) {
-    await add(join(entry, 'bwrap'), 'path', `PATH:${entry}`);
-  }
   await add('/usr/bin/bwrap', 'system', 'well-known');
   await add('/usr/local/bin/bwrap', 'system', 'well-known');
-  for (const directory of options.codexResourceDirs ?? []) {
-    await add(join(directory, 'bwrap'), 'codex-bundled', `codex-resources:${directory}`);
-    await add(join(directory, 'codex-resources', 'bwrap'), 'codex-bundled', `codex-resources:${directory}`);
+  const dirs = new Set(options.codexResourceDirs ?? []);
+  const triple = `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-unknown-linux-musl`;
+  const packageRoot = env.CODEX_MANAGED_PACKAGE_ROOT;
+  if (packageRoot && isAbsolute(packageRoot)) {
+    dirs.add(join(packageRoot, 'vendor', triple, 'codex-resources'));
+    dirs.add(join(packageRoot, 'node_modules', '@openai', `codex-linux-${process.arch}`, 'vendor', triple, 'codex-resources'));
+  }
+  for (const binary of binaries ?? await codexExecutables(options)) {
+    const root = dirname(dirname(binary));
+    dirs.add(join(root, 'codex-resources'));
+    dirs.add(join(dirname(binary), 'codex-resources'));
+    dirs.add(join(root, 'vendor', triple, 'codex-resources'));
+    dirs.add(join(root, 'node_modules', '@openai', `codex-linux-${process.arch}`, 'vendor', triple, 'codex-resources'));
+  }
+  for (const directory of dirs) {
+    await add(join(directory, 'bwrap'), 'codex-bundled', 'codex-resources');
+    if (basename(directory) !== 'codex-resources') await add(join(directory, 'codex-resources', 'bwrap'), 'codex-bundled', 'codex-resources');
+  }
+  for (const entry of new Set((env.PATH ?? '').split(delimiter).filter(isAbsolute))) {
+    await add(join(entry, 'bwrap'), 'path', `PATH:${entry}`);
   }
   return candidates;
 }
 
-function run(
-  command: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-): Promise<{ code: number | null; output: string }> {
-  return new Promise(resolvePromise => {
-    const child = spawnProcess(command, args, {
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+function run(command: string, args: string[], deadline: number): Promise<{ code: number | null; output: string }> {
+  return new Promise(resolve => {
+    const budget = Math.min(PROBE_TIMEOUT_MS, deadline - Date.now());
+    if (budget <= 0) return resolve({ code: null, output: '[probe timeout]' });
+    const child = spawnProcess(command, args, { env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, cwd: '/', stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString('utf8'); });
-    child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString('utf8'); });
+    const capture = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-4096); };
+    child.stdout?.on('data', capture);
+    child.stderr?.on('data', capture);
     const timer = setTimeout(() => {
-      output += '\n[probe timeout]';
       child.kill('SIGKILL');
-    }, PROBE_TIMEOUT_MS);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ code: null, output: '[probe timeout]' });
+    }, budget);
     timer.unref?.();
-    child.once('error', error => {
-      clearTimeout(timer);
-      resolvePromise({ code: null, output: `${output}\n${error.message}` });
-    });
-    child.once('exit', code => {
-      clearTimeout(timer);
-      resolvePromise({ code, output });
-    });
+    child.once('error', error => { clearTimeout(timer); resolve({ code: null, output: `${output}\n${error.message}` }); });
+    child.once('close', code => { clearTimeout(timer); resolve({ code, output }); });
   });
 }
 
-/**
- * Probes one bwrap for the capabilities a worker actually needs.
- *
- * Every check runs a real restricted command. A binary that cannot map uids,
- * create a network namespace, mount a filesystem or run a command inside is
- * rejected, because a worker launched with it fails only after the model has
- * already spent a turn on it.
- */
-export async function probeSandboxCandidate(
-  candidate: SandboxCandidate,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<SandboxProbe> {
-  // A binary that hangs must not hang a worker spawn; the deadline below
-  // turns it into a rejection with a diagnosable reason.
-  const timedOut = Symbol('probe-timeout');
-  const probe = probeSandboxCandidateOnce(candidate, env);
-  const timer = new Promise<typeof timedOut>(resolve => {
-    const handle = setTimeout(() => resolve(timedOut), PROBE_TOTAL_TIMEOUT_MS);
-    handle.unref?.();
-  });
-  const outcome = await Promise.race([probe, timer]);
-  if (outcome === timedOut) {
-    return {
-      path: candidate.path,
-      implementation: candidate.implementation,
-      origin: candidate.origin,
-      version: null,
-      userNamespace: false,
-      networkNamespace: false,
-      filesystemMount: false,
-      restrictedExec: false,
-      usable: false,
-      failure: { check: 'timeout', output: `probe exceeded ${PROBE_TOTAL_TIMEOUT_MS}ms` },
-      checkedAt: Date.now(),
-    };
-  }
-  return outcome;
-}
-
-async function probeSandboxCandidateOnce(
-  candidate: SandboxCandidate,
-  env: NodeJS.ProcessEnv,
-): Promise<SandboxProbe> {
-  const base: SandboxProbe = {
-    path: candidate.path,
-    implementation: candidate.implementation,
-    origin: candidate.origin,
-    version: null,
-    userNamespace: false,
-    networkNamespace: false,
-    filesystemMount: false,
-    restrictedExec: false,
-    usable: false,
-    checkedAt: Date.now(),
+function emptyProbe(candidate: SandboxCandidate): SandboxProbe {
+  return {
+    ...candidate, version: null, userNamespace: false, networkNamespace: false,
+    filesystemMount: false, restrictedExec: false, canWriteWorkspace: false,
+    canWriteOutsideWorkspace: false, readOnlyEnforced: false, outsideWriteDenied: false,
+    probeStatus: 'unusable', usable: false, checkedAt: Date.now(),
   };
-  const version = await run(candidate.path, ['--version'], env);
-  base.version = version.output.trim().split('\n')[0] ?? null;
+}
 
-  // The OS temp directory, not a hardcoded /tmp: a container may mount /tmp
-  // read-only or without exec, which would reject a perfectly good bwrap.
-  const scratch = join(tmpdir(), `arg-bridge-sandbox-probe-${randomUUID()}`);
-  await mkdir(scratch, { recursive: true, mode: 0o700 });
+export async function probeSandboxCandidate(candidate: SandboxCandidate, _env?: NodeJS.ProcessEnv, workspace?: string): Promise<SandboxProbe> {
+  const probe = emptyProbe(candidate);
+  const deadline = Date.now() + PROBE_TOTAL_TIMEOUT_MS;
+  const reject = (check: string, output: string) => {
+    if (output.includes('[probe timeout]')) probe.probeStatus = 'timeout';
+    probe.failure = { check, output: output.trim().slice(0, 500) };
+    return probe;
+  };
+  const version = await run(candidate.path, ['--version'], deadline);
+  probe.version = version.output.trim().split('\n')[0] ?? null;
+  const parent = workspace ?? tmpdir();
+  const root = await realpath(await mkdtemp(join(parent, '.arg-bridge-probe-')));
+  const scratch = join(root, 'workspace');
+  const protectedPath = join(root, 'outside');
+  const common = ['--die-with-parent', '--unshare-user', '--ro-bind', '/', '/'];
+  const isolated = [...common, '--unshare-net', '--unshare-pid', '--proc', '/proc', '--dev', '/dev'];
   try {
-    // 1. user namespace + uid map + read-only root mount + restricted exec.
-    const user = await run(
-      candidate.path,
-      ['--unshare-user', '--ro-bind', '/', '/', '--', '/bin/sh', '-c', 'printf probe-ok'],
-      env,
-    );
-    base.userNamespace = user.code === 0 && user.output.includes('probe-ok');
-    if (!base.userNamespace) {
-      base.failure = { check: 'user-namespace', output: user.output.trim().slice(0, 500) };
-      return base;
-    }
-
-    // 2. network namespace creation. Bringing loopback up is deliberately not
-    // required: Codex never does it, and on hosts that deny RTM_NEWADDR to an
-    // unprivileged namespace it would reject a bwrap that works fine for real
-    // worker commands. A bundled bwrap that cannot even create the namespace
-    // still fails here, which is the case this probe exists to catch.
-    const net = await run(
-      candidate.path,
-      [
-        '--unshare-user', '--unshare-net', '--ro-bind', '/', '/',
-        '--', '/bin/sh', '-c', 'printf net-ok',
-      ],
-      env,
-    );
-    base.networkNamespace = net.code === 0 && net.output.includes('net-ok');
-    if (!base.networkNamespace) {
-      base.failure = { check: 'network-namespace', output: net.output.trim().slice(0, 500) };
-      return base;
-    }
-
-    // 3. writable bind mount inside the sandbox. The read-only root must come
-    // first: a later `--bind` is what re-opens the scratch directory for
-    // writing, and reversing the order leaves it read-only.
-    const mount = await run(
-      candidate.path,
-      [
-        '--unshare-user', '--ro-bind', '/', '/', '--bind', scratch, scratch,
-        '--', '/bin/sh', '-c', `printf mount-ok > ${scratch}/probe.txt && cat ${scratch}/probe.txt`,
-      ],
-      env,
-    );
-    base.filesystemMount = mount.code === 0 && mount.output.includes('mount-ok');
-    if (!base.filesystemMount) {
-      base.failure = { check: 'filesystem-mount', output: mount.output.trim().slice(0, 500) };
-      return base;
-    }
-
-    // 4. a restricted command that writes inside its bind and is still denied
-    // outside it. This is the boundary a worker relies on.
-    const restricted = await run(
-      candidate.path,
-      [
-        '--unshare-user', '--ro-bind', '/', '/', '--bind', scratch, scratch,
-        '--', '/bin/sh', '-c',
-        `printf exec-ok > ${scratch}/exec.txt && cat ${scratch}/exec.txt && ` +
-        `{ printf denied > /usr/bin/arg-bridge-probe-denied 2>/dev/null && printf LEAKED; } || printf boundary-held`,
-      ],
-      env,
-    );
-    base.restrictedExec = restricted.code === 0
-      && restricted.output.includes('exec-ok')
-      && restricted.output.includes('boundary-held')
-      && !restricted.output.includes('LEAKED');
-    if (!base.restrictedExec) {
-      base.failure = { check: 'restricted-exec', output: restricted.output.trim().slice(0, 500) };
-      return base;
-    }
-    base.usable = true;
-    return base;
+    const user = await run(candidate.path, [...common, '--', '/usr/bin/readlink', '/proc/self/ns/user'], deadline);
+    probe.userNamespace = user.code === 0 && /^user:\[\d+\]$/u.test(user.output.trim()) && user.output.trim() !== await readlink('/proc/self/ns/user');
+    if (!probe.userNamespace) return reject('user-namespace', user.output);
+    const net = await run(candidate.path, [...isolated, '--', '/usr/bin/readlink', '/proc/self/ns/net'], deadline);
+    probe.networkNamespace = net.code === 0 && /^net:\[\d+\]$/u.test(net.output.trim()) && net.output.trim() !== await readlink('/proc/self/ns/net');
+    if (!probe.networkNamespace) return reject('network-namespace', net.output);
+    await mkdir(scratch, { mode: 0o700 });
+    const sentinel = randomBytes(64);
+    await writeFile(protectedPath, sentinel, { mode: 0o600 });
+    const file = join(scratch, 'probe.bin');
+    const write = await run(candidate.path, [...isolated, '--bind', scratch, scratch, '--', '/bin/sh', '-ec',
+      'head -c 64 /dev/urandom > "$1"; sha256sum < "$1"; if (printf changed > "$2") 2>/dev/null; then exit 41; fi',
+      'probe', file, protectedPath], deadline);
+    probe.canWriteOutsideWorkspace = !(await readFile(protectedPath)).equals(sentinel);
+    probe.outsideWriteDenied = write.code === 0 && !probe.canWriteOutsideWorkspace;
+    if (!probe.outsideWriteDenied) return reject('writable-bind-or-outside-write', write.output);
+    const bytes = await readFile(file);
+    probe.workspaceSha256 = createHash('sha256').update(bytes).digest('hex');
+    probe.filesystemMount = probe.canWriteWorkspace = bytes.length === 64 && write.output.split(/\s/u)[0] === probe.workspaceSha256;
+    if (!probe.canWriteWorkspace) return reject('workspace-sha256', write.output);
+    const read = await run(candidate.path, [...isolated, '--', '/bin/sh', '-ec',
+      'sha256sum < "$1"; if (printf changed > "$1") 2>/dev/null; then exit 42; fi', 'probe', file], deadline);
+    probe.restrictedExec = read.code === 0 && read.output.split(/\s/u)[0] === probe.workspaceSha256;
+    probe.readOnlyEnforced = probe.restrictedExec && (await readFile(file)).equals(bytes);
+    if (!probe.readOnlyEnforced) return reject('read-only-enforcement', read.output);
+    probe.probeStatus = 'usable'; probe.usable = true;
+    return probe;
+  } catch (error) {
+    return reject('filesystem', error instanceof Error ? error.message : String(error));
   } finally {
-    await import('node:fs/promises').then(fs => fs.rm(scratch, { recursive: true, force: true })).catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
   }
 }
 
-function candidateFingerprint(candidates: SandboxCandidate[]): string {
-  return createHash('sha256')
-    .update(JSON.stringify(candidates.map(candidate => [candidate.path, candidate.implementation])))
-    .digest('hex');
+async function fileIdentity(path: string) {
+  const info = await stat(path, { bigint: true }).catch(() => undefined);
+  return info ? [path, String(info.dev), String(info.ino), String(info.ctimeNs), String(info.mtimeNs), String(info.size)] : [path, null];
 }
 
-interface CachedSelection {
-  fingerprint: string;
-  selection: SandboxSelection;
-}
+interface CachedSelection { fingerprint: string; selection: SandboxSelection; }
+const sandboxStateFile = (stateDir: string) => join(stateDir, SANDBOX_STATE_FILE);
 
-function sandboxStateFile(stateDir: string): string {
-  return join(stateDir, SANDBOX_STATE_FILE);
-}
-
-/**
- * Chooses the bwrap a worker should use.
- *
- * The result is cached per profile and keyed by the candidate set, so a system
- * upgrade, a Codex update or a replaced binary invalidates it automatically
- * without waiting for the TTL.
- */
-/**
- * Probes already resolved in this process, keyed by state directory.
- *
- * Many controllers share one profile, and each probe spawns several real
- * restricted commands. Without this, twenty controllers in one process would
- * probe the host twenty times and a slow runner could time out.
- */
-const processSelections = new Map<string, Promise<SandboxSelection>>();
-
-export async function selectSandbox(
-  stateDir: string,
-  options: SandboxProbeOptions = {},
-): Promise<SandboxSelection> {
-  if (options.force) return selectSandboxUncached(stateDir, options);
-  const cached = processSelections.get(stateDir);
-  if (cached) return cached;
-  const pending = selectSandboxUncached(stateDir, options).catch(error => {
-    // A failed probe must not be memoized; the next caller retries.
-    processSelections.delete(stateDir);
+export async function selectSandbox(stateDir: string, options: SandboxProbeOptions = {}): Promise<SandboxSelection> {
+  const now = options.now?.() ?? Date.now();
+  if (process.platform !== 'linux') return {
+    selected: null, probes: [], pathPrefix: '', reason: 'not-linux', diagnostics: [], cachedAt: now,
+    fingerprint: 'not-linux', appArmorUserNamespaces: 'not-applicable',
+  };
+  const binaries = await codexExecutables(options);
+  const candidates = await discoverSandboxCandidates(options, binaries);
+  const appArmor = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
+  const appArmorUserNamespaces = await readFile(appArmor, 'utf8').then(value => value.trim(), () => 'unknown');
+  const identities = await Promise.all([...binaries, ...candidates.map(candidate => candidate.path),
+    '/etc/os-release', '/etc/apparmor.d/bwrap', '/usr/bin/bwrap', '/proc/sys/kernel/unprivileged_userns_clone'].map(fileIdentity));
+  const fingerprint = createHash('sha256').update(JSON.stringify([
+    'bwrap-v3', release(), appArmorUserNamespaces, candidates, identities, options.configuredPath,
+    await readFile('/proc/sys/kernel/random/boot_id', 'utf8').catch(() => ''),
+  ])).digest('hex');
+  const existing = processSelections.get(stateDir);
+  if (!options.force && existing?.fingerprint === fingerprint && existing.expires > now) return existing.result;
+  const result = selectSandboxUncached(stateDir, options, candidates, fingerprint, appArmorUserNamespaces, now);
+  const entry = { fingerprint, result, expires: now + CACHE_TTL_MS };
+  processSelections.set(stateDir, entry);
+  try {
+    const selection = await result;
+    entry.expires = selection.cachedAt + (selection.selected ? CACHE_TTL_MS : 10_000);
+    return selection;
+  } catch (error) {
+    if (processSelections.get(stateDir) === entry) processSelections.delete(stateDir);
     throw error;
-  });
-  processSelections.set(stateDir, pending);
-  return pending;
+  }
 }
 
-/** Drops the in-process cache; used by tests and by an explicit re-probe. */
 export function resetSandboxCache(stateDir?: string): void {
   if (stateDir) processSelections.delete(stateDir);
   else processSelections.clear();
 }
 
 async function selectSandboxUncached(
-  stateDir: string,
-  options: SandboxProbeOptions = {},
+  stateDir: string, options: SandboxProbeOptions, candidates: SandboxCandidate[], fingerprint: string,
+  appArmorUserNamespaces: string, now: number,
 ): Promise<SandboxSelection> {
   const env = options.env ?? process.env;
-  const now = options.now?.() ?? Date.now();
-  const candidates = await discoverSandboxCandidates(options);
-  const fingerprint = candidateFingerprint(candidates);
   const file = sandboxStateFile(stateDir);
-
+  const pathPrefix = join(stateDir, 'sandbox-bin', fingerprint.slice(0, 24));
   if (!options.force) {
-    const cached = await readFile(file, 'utf8').then(text => JSON.parse(text) as CachedSelection, () => undefined);
-    if (
-      cached &&
-      cached.fingerprint === fingerprint &&
-      now - cached.selection.cachedAt < CACHE_TTL_MS
-    ) {
-      return cached.selection;
-    }
+    const cached = await readFile(file, 'utf8').then(text => JSON.parse(text) as CachedSelection).catch(() => undefined);
+    if (cached?.fingerprint === fingerprint && cached.selection?.selected?.usable &&
+        cached.selection.pathPrefix === pathPrefix && now >= cached.selection.cachedAt && now - cached.selection.cachedAt < CACHE_TTL_MS &&
+        await realpath(join(pathPrefix, 'bwrap')).catch(() => '') === cached.selection.selected.path) return cached.selection;
   }
-
   const probes: SandboxProbe[] = [];
-  for (const candidate of candidates) {
-    probes.push(await probeSandboxCandidate(candidate, env));
+  for (const candidate of candidates) probes.push(await probeSandboxCandidate(candidate, env));
+  const selected = probes.find(probe => probe.usable && (!options.configuredPath || probe.implementation === 'configured')) ?? null;
+  if (selected) {
+    await mkdir(pathPrefix, { recursive: true, mode: 0o700 });
+    const link = join(pathPrefix, 'bwrap');
+    await symlink(selected.path, link).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (await realpath(link) !== selected.path) throw new Error('Sandbox executable changed during selection');
   }
-  const usable = probes.find(probe => probe.usable) ?? null;
-  const diagnostics: string[] = [];
-  for (const probe of probes) {
-    if (probe.usable) continue;
-    diagnostics.push(
-      `${probe.path} (${probe.implementation}) rejected: ` +
-      `${probe.failure?.check ?? 'unknown'} — ${(probe.failure?.output ?? '').split('\n')[0]}`,
-    );
-  }
-
+  const diagnostics = probes.filter(probe => !probe.usable).map(probe => `${probe.path} (${probe.implementation}) rejected: ${probe.failure?.check ?? 'unknown'} — ${(probe.failure?.output ?? '').split('\n')[0]}`);
   const selection: SandboxSelection = {
-    selected: usable,
-    probes,
-    pathPrefix: usable ? dirname(usable.path) : '',
-    reason: usable
-      ? `using ${usable.path} (${usable.implementation}); ${usable.version ?? 'unknown version'}`
-      : 'no usable bubblewrap implementation was found',
-    diagnostics,
-    cachedAt: now,
+    selected, probes, fingerprint, appArmorUserNamespaces, pathPrefix: selected ? pathPrefix : '',
+    reason: selected ? `using ${selected.path} (${selected.implementation}); ${selected.version ?? 'unknown version'}` : 'no usable bubblewrap implementation was found',
+    diagnostics, cachedAt: now,
   };
-  if (!usable) {
-    selection.diagnostics.push(
-      'Install the distribution bubblewrap package (Debian/Ubuntu: apt install bubblewrap), ' +
-      'or set an explicit sandbox path in `arg-bridge settings` → 高级参数.',
-    );
-    selection.diagnostics.push(
-      'A failing bwrap usually means the binary cannot create a user namespace; check ' +
-      'kernel.unprivileged_userns_clone, AppArmor restrictions on that executable path, and ' +
-      'whether the binary is setuid or lacks the required capabilities.',
-    );
+  if (!selected) {
+    if (options.configuredPath) diagnostics.push(`显式路径未通过验收：${options.configuredPath}。检查绝对路径和执行权限，或清空设置改为自动选择。`);
+    diagnostics.push(`AppArmor 限制非特权 user namespace=${appArmorUserNamespaces}。请核对发行版为所选二进制路径提供的配置，勿关闭安全机制。`);
+    diagnostics.push('Install distribution bubblewrap (Debian/Ubuntu: apt install bubblewrap), or set an explicit sandbox path in arg-bridge settings → 高级参数.');
+    diagnostics.push('Check kernel.unprivileged_userns_clone, AppArmor restrictions on the executable path, and required user namespace capabilities.');
   }
-
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await writeFileAtomic(file, `${JSON.stringify({ fingerprint, selection } satisfies CachedSelection, null, 2)}\n`, { mode: 0o600 });
-  log.info('agent', 'sandbox-selected', {
-    selected: usable?.path ?? null,
-    implementation: usable?.implementation ?? null,
-    rejected: diagnostics.length,
-  });
+  log.info('agent', 'sandbox-selected', { selected: selected?.path ?? null, implementation: selected?.implementation ?? null, rejected: diagnostics.length });
   return selection;
 }
 
-/**
- * Environment that makes the selected bwrap win for a Bridge-managed child.
- *
- * Only the child environment changes: the user's PATH and installed binaries
- * are never modified.
- */
-export function sandboxEnvironment(
-  selection: SandboxSelection,
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
+export function sandboxEnvironment(selection: SandboxSelection, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   if (!selection.selected || !selection.pathPrefix) return { ...env };
   const current = envValue(env, 'PATH') ?? '';
-  const parts = current.split(delimiter).filter(Boolean);
-  // The selected directory must precede every other bwrap, including the
-  // Codex-bundled one that Codex would otherwise prefer.
-  const filtered = parts.filter(part => part !== selection.pathPrefix);
-  return { ...env, PATH: [selection.pathPrefix, ...filtered].join(delimiter) };
+  const parts = current.split(delimiter).filter(Boolean).filter(part => part !== selection.pathPrefix);
+  return { ...env, PATH: [selection.pathPrefix, ...parts].join(delimiter) };
+}
+
+export function requireSandbox(selection: SandboxSelection): SandboxProbe {
+  if (selection.selected?.usable) return selection.selected;
+  throw new SubagentUnavailableError('sandbox_unavailable', formatSandboxReport(selection));
+}
+
+export async function managedSandboxEnv(
+  stateDir: string, env: NodeJS.ProcessEnv, configuredPath?: string, codexBin?: string,
+): Promise<NodeJS.ProcessEnv> {
+  if (process.platform !== 'linux') return env;
+  const selection = await selectSandbox(stateDir, { env, configuredPath, codexBin });
+  requireSandbox(selection);
+  return sandboxEnvironment(selection, env);
 }
 
 export function formatSandboxReport(selection: SandboxSelection): string {
-  const lines = [
+  return [
     `sandbox: ${selection.selected ? 'ready' : 'unavailable'}`,
     `selected: ${selection.selected?.path ?? '(none)'}`,
     `implementation: ${selection.selected?.implementation ?? '(none)'}`,
+    `AppArmor 非特权用户命名空间限制：${selection.appArmorUserNamespaces}`,
     `reason: ${selection.reason}`,
-    `path prefix: ${selection.pathPrefix || '(none)'}`,
-  ];
-  for (const probe of selection.probes) {
-    lines.push(
-      `- ${probe.path} [${probe.implementation}] ` +
-      `user=${probe.userNamespace} net=${probe.networkNamespace} ` +
-      `mount=${probe.filesystemMount} exec=${probe.restrictedExec} ` +
-      `${probe.usable ? 'usable' : `rejected(${probe.failure?.check ?? 'unknown'})`}`,
-    );
-  }
-  for (const diagnostic of selection.diagnostics) lines.push(`! ${diagnostic}`);
-  return lines.join('\n');
+    ...selection.probes.map(probe => `- ${probe.path} [${probe.implementation}] user=${probe.userNamespace} net=${probe.networkNamespace} mount=${probe.filesystemMount} exec=${probe.restrictedExec} write=${probe.canWriteWorkspace} readonly=${probe.readOnlyEnforced} ${probe.usable ? 'usable' : `rejected(${probe.failure?.check ?? 'unknown'})`}`),
+    ...selection.diagnostics.map(diagnostic => `! ${diagnostic}`),
+  ].join('\n');
 }
 
 export { SANDBOX_STATE_FILE, CACHE_TTL_MS };

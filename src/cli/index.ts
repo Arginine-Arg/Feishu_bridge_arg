@@ -97,7 +97,16 @@ program.command('doctor')
   .option('--json', 'print a machine-readable, secret-free report')
   .option('--messages', 'inspect recent local Feishu message activity without connecting or running an agent')
   .option('--probe-route <id>', 'explicitly spend one read-only Broker request on this route; never falls back')
-  .action(async (opts: { profile?: string; json?: boolean; messages?: boolean; probeRoute?: string }) => {
+  .option('--sandbox', 'run the real Linux sandbox capability probe')
+  .option('--probe-idempotency', 'check claim and replay with concurrent local ledger clients')
+  .action(async (opts: {
+    profile?: string;
+    json?: boolean;
+    messages?: boolean;
+    probeRoute?: string;
+    sandbox?: boolean;
+    probeIdempotency?: boolean;
+  }) => {
     await runDoctor(opts);
   });
 

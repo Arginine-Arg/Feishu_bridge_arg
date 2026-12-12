@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -326,6 +326,16 @@ describe('arg-bridge settings and doctor', () => {
     });
     expect(failed.probe?.error).toMatch(/route/i);
   }, 15_000);
+
+  it('separates synthetic sandbox and idempotency evidence from provider inference', async () => {
+    const context = await setup({ mcp: true });
+    const report = await loadDoctorReport({ env: context.env, sandbox: true, probeIdempotency: true });
+    expect(report.sandbox).toMatchObject({ evidence: 'synthetic-bubblewrap-only', candidates: expect.any(Array) });
+    expect(report.idempotencyProbe).toEqual({ status: 'pass', executeClaims: 1, replayed: true });
+    expect(report.probe).toBeUndefined();
+    const broker = JSON.parse(await readFile(context.env.FAKE_MIXAGENTS_STATE!, 'utf8'));
+    expect(broker.calls.some((call: { tool: string }) => call.tool === 'spawn_agent')).toBe(false);
+  }, 30_000);
 
   it('shows cc-switch, Codex-internal and Broker route identities separately', async () => {
     const context = await setup({ mcp: true });

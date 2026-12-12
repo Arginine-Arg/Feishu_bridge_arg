@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, join, parse, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse } from 'node:path';
+import { hostname } from 'node:os';
 import type { SubagentAccess, SubagentConfig } from '../../config/profile-schema';
 import { loadBrokerRouteMap } from '../../integrations/broker-routes';
 import { readCcSwitchState } from '../../integrations/cc-switch';
@@ -18,12 +19,15 @@ import { redactSecrets } from './mcp-client';
 import { selectSubagentRoute } from './registry';
 import { dataBoundary, decideAccess, recordAuthorization } from './authorization';
 import { LOCAL_ROUTE_ID, LocalWorkspaceBackend } from './local';
-import { sandboxEnvironment, selectSandbox, type SandboxSelection } from './sandbox';
+import { askWorkerOwner, WorkerOwnerChannel, type WorkerOwner, type WorkerRequest } from './worker-owner';
+import { probeSandboxCandidate, requireSandbox, sandboxEnvironment, selectSandbox, type SandboxSelection } from './sandbox';
 import {
   OperationLedger,
   operationId as buildOperationId,
   requestHash as buildRequestHash,
   taskSummaryHash as buildTaskSummaryHash,
+  withStateLock,
+  type OperationRecord,
 } from './operations';
 import {
   SubagentAgentNotFoundError,
@@ -51,14 +55,13 @@ const MAX_TASK_BYTES = 128 * 1024;
  * Tools that change state. Only these are claimed across processes; a pure
  * query must stay freely callable from every client.
  */
-const SIDE_EFFECTING_TOOLS = new Set(['spawn_agent', 'followup_task']);
+const SIDE_EFFECTING_TOOLS = new Set(['spawn_agent', 'followup_task', 'send_message', 'interrupt_agent', 'close_agent']);
 /** How long a losing client waits for the owning process to finish. */
 const OPERATION_WAIT_MS = 30_000;
 const OPERATION_POLL_MS = 100;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_QUEUED_MESSAGES = 16;
 const MAX_QUEUED_BYTES = 256 * 1024;
-const MAX_IDEMPOTENCY_ENTRIES = 256;
 const MAX_WAIT_MS = 60 * 60_000;
 
 /**
@@ -87,12 +90,15 @@ export interface DynamicToolCallResult {
   text: string;
 }
 
+interface ToolDelivery {
+  callId?: string;
+  turnId?: string;
+}
+
 export interface BrokerToolHost {
   readonly specs: DynamicToolNamespaceSpec[];
-  call(tool: string, args: unknown, signal?: AbortSignal): Promise<DynamicToolCallResult>;
+  call(tool: string, args: unknown, signal?: AbortSignal, delivery?: ToolDelivery): Promise<DynamicToolCallResult>;
   setWriteAuthorization?(authorization: WriteAuthorization | undefined): void;
-  /** App Server call id for the request currently being handled. */
-  setCallId?(callId: string | undefined): void;
   refreshArtifactDelivery?(
     artifact: ArtifactDeliveryEnv | undefined,
   ): Promise<void>;
@@ -110,10 +116,13 @@ export interface ExecutionCapability {
   sandbox_implementation: string | null;
   sandbox_executable: string | null;
   sandbox_probe_status: 'usable' | 'unusable' | 'not-probed';
+  probe_scope?: 'workspace-synthetic' | 'host-synthetic';
   can_execute_commands: boolean;
   can_write_workspace: boolean;
   read_only_enforced: boolean;
-  network_policy: 'sandboxed-loopback' | 'sandboxed-none' | 'host';
+  network_policy: 'isolated-probe' | 'unknown';
+  outside_write_denied?: boolean;
+  workspace_sha256?: string;
   execution_ready: boolean;
   last_verified_at: string | null;
 }
@@ -170,7 +179,10 @@ interface BrokerWorkerRecord {
   result?: string;
   error?: string;
   updatedAt: number;
-  idempotencyKeys: string[];
+  operationId?: string;
+  generation?: string;
+  sending?: string;
+  owner?: WorkerOwner;
   /** Plaintext messages accepted by send_message and delivered by the next followup_task. */
   queuedMessages: string[];
   /** Permission layers recorded at spawn time. */
@@ -184,7 +196,8 @@ interface BrokerWorkerRecord {
 interface PersistedState {
   version: 1;
   workers: BrokerWorkerRecord[];
-  completedCalls: Record<string, {
+  reservations?: Array<{ name: string; operationId: string }>;
+  completedCalls?: Record<string, {
     tool: string;
     response: DynamicToolCallResult;
     createdAt: number;
@@ -222,6 +235,7 @@ export interface BrokerToolControllerOptions {
   principal?: string;
   /** Explicit bubblewrap path from settings; wins over discovery. */
   sandboxPath?: string;
+  codexBin?: string;
   /**
    * Returns the App Server call id for the request being handled. It
    * deduplicates the same event delivered to several clients when the model
@@ -243,8 +257,8 @@ export class BrokerToolController implements BrokerToolHost {
   readonly specs: DynamicToolNamespaceSpec[];
   private workers = new Map<string, BrokerWorkerRecord>();
   private aliases = new Map<string, string>();
-  private completedCalls = new Map<string, PersistedState['completedCalls'][string]>();
-  private inFlightCalls = new Map<string, Promise<DynamicToolCallResult>>();
+  private reservations = new Map<string, string>();
+  private inFlightCalls = new Map<string, { hash: string; result: Promise<DynamicToolCallResult> }>();
   private backend?: SubagentBackend;
   private localBackend?: SubagentBackend;
   private backendConfigKey?: string;
@@ -257,17 +271,17 @@ export class BrokerToolController implements BrokerToolHost {
   private readonly namespace: string;
   private closed = false;
   private writeAuthorization?: WriteAuthorization;
-  private currentCallId?: string;
   private sandbox?: SandboxSelection;
-  private sandboxPromise?: Promise<SandboxSelection>;
+  private localConfigKey?: string;
   private readonly ledger: OperationLedger;
+  private readonly channel = new WorkerOwnerChannel((request, signal) => this.handleOwnerRequest(request, signal));
+  private readonly ownedBackends = new Map<string, SubagentBackend>();
 
   constructor(private readonly options: BrokerToolControllerOptions) {
     this.env = { ...(options.env ?? process.env) };
     this.namespace = options.namespace ?? DEFAULT_BROKER_TOOL_NAMESPACE;
     this.specs = brokerToolSpecs(this.namespace);
     this.ledger = new OperationLedger(dirname(options.stateFile));
-    this.loadState();
   }
 
   static instructions(namespace = DEFAULT_BROKER_TOOL_NAMESPACE): string {
@@ -305,38 +319,59 @@ export class BrokerToolController implements BrokerToolHost {
     ].join('\n');
   }
 
-  async call(tool: string, args: unknown, signal?: AbortSignal): Promise<DynamicToolCallResult> {
+  async call(tool: string, args: unknown, signal?: AbortSignal, delivery?: ToolDelivery): Promise<DynamicToolCallResult> {
     if (this.closed) return failure('Broker tool controller is closed');
     if (signal?.aborted) return failure('Broker tool call aborted');
     try {
+      const callId = delivery?.callId ?? this.options.callId?.();
+      const record = isRecord(args) ? args : {};
+      const key = optionalString(record.idempotency_key, 'idempotency_key', 200);
+      const state = this.loadState();
       const artifact = await readThreadArtifactDelivery(
         { ...this.env, CODEX_THREAD_ID: this.options.threadId }, this.options.cwd,
       );
       if (artifact) await this.refreshArtifactDelivery(artifact);
-      const record = isRecord(args) ? args : {};
-      // The App Server delivers one call to every connection subscribed to the
-      // thread, so identity must come from the request itself: an explicit
-      // idempotency_key when present, otherwise the call id the App Server
-      // assigned to this exact event.
-      const key = optionalString(record.idempotency_key, 'idempotency_key', 200)
-        ?? this.options.callId?.()
-        ?? this.currentCallId;
-      if (!key || !SIDE_EFFECTING_TOOLS.has(tool)) {
+      if (!SIDE_EFFECTING_TOOLS.has(tool) || (tool === 'spawn_agent' && record.dry_run === true)) {
         return await this.dispatch(tool, record, signal ?? neverAbortSignal());
       }
+      if (delivery && !key && !(typeof callId === 'string' && callId.trim())) {
+        return failure(JSON.stringify({ error: { code: 'missing_call_id', message: 'Cannot safely identify this dynamic call.' } }));
+      }
+      if (key && state.completedCalls && Object.hasOwn(state.completedCalls, key)) {
+        return failure(JSON.stringify({
+          status: 'unknown',
+          error: { code: 'operation_unknown', message: 'This key was used by an older Bridge. Its request cannot be verified; refused to redispatch.' },
+        }));
+      }
+      const workspace = tool === 'spawn_agent'
+        ? await canonicalWorkspace(optionalString(record.workspace, 'workspace', 4096), this.options.cwd)
+        : undefined;
+      const payload = workspace ? { ...record, workspace } : record;
+      const hash = buildRequestHash({ tool, args: payload });
+      const directory = dirname(this.options.stateFile);
+      const legacyKey = key ?? callId;
+      if (legacyKey && (tool === 'spawn_agent' || tool === 'followup_task')) {
+        const legacyId = buildOperationId({
+          principal: this.options.principal ?? 'arg-bridge', threadId: this.options.threadId, tool, key: legacyKey,
+        });
+        const legacy = await this.ledger.get(legacyId);
+        if (legacy) {
+          const legacyHash = createHash('sha256').update(JSON.stringify({ tool, args: record, workspace: null, access: null })).digest('hex');
+          if (legacy.requestHash !== legacyHash || legacy.tool !== tool) return conflictResult(legacyId);
+          if (legacy.response) return legacy.response;
+          return unresolvedOperation({ ...legacy, status: 'unknown' });
+        }
+      }
       const operationId = buildOperationId({
-        principal: this.options.principal ?? 'arg-bridge',
+        principal: this.options.principal ?? `${process.getuid?.() ?? 'user'}:${basename(dirname(directory))}`,
         threadId: this.options.threadId,
         tool,
-        key,
+        key: key ? `key:${key}` : callId ? `call:${JSON.stringify([delivery?.turnId, callId])}` : `direct:${randomUUID()}`,
       });
-      // Same-process concurrency shares one execution, so both callers observe
-      // the identical result rather than a second dispatch.
       const inFlight = this.inFlightCalls.get(operationId);
-      if (inFlight) return await inFlight;
-
-      const operation = this.runClaimed(tool, record, signal ?? neverAbortSignal(), operationId);
-      this.inFlightCalls.set(operationId, operation);
+      if (inFlight) return inFlight.hash === hash ? await inFlight.result : conflictResult(operationId);
+      const operation = this.runClaimed(tool, payload, signal ?? neverAbortSignal(), operationId, hash);
+      this.inFlightCalls.set(operationId, { hash, result: operation });
       try {
         return await operation;
       } finally {
@@ -350,6 +385,7 @@ export class BrokerToolController implements BrokerToolHost {
   }
 
   projection(): BrokerWorkerProjection[] {
+    this.loadState();
     return [...this.workers.values()]
       .sort((a, b) => a.logicalPath.localeCompare(b.logicalPath))
       .map(worker => projectWorker(worker));
@@ -357,10 +393,6 @@ export class BrokerToolController implements BrokerToolHost {
 
   setWriteAuthorization(authorization: WriteAuthorization | undefined): void {
     this.writeAuthorization = authorization;
-  }
-
-  setCallId(callId: string | undefined): void {
-    this.currentCallId = callId;
   }
 
   async refreshArtifactDelivery(
@@ -395,7 +427,16 @@ export class BrokerToolController implements BrokerToolHost {
     this.closed = true;
     for (const timer of this.workerTimers.values()) clearTimeout(timer);
     this.workerTimers.clear();
-    await this.backend?.closeBackend?.().catch(() => {});
+    await this.channel.close();
+    await Promise.all([...new Set([this.backend, ...this.ownedBackends.values()])].map(backend => backend?.closeBackend?.().catch(() => {})));
+    if (this.ownedBackends.size && !this.inFlightCalls.size) {
+      await this.changeState(() => {
+        for (const worker of this.workers.values()) {
+          if (worker.owner && this.channel.owns(worker.owner) && !worker.sending) worker.owner = undefined;
+        }
+      }).catch(error => log.warn('agent', 'worker-owner-release', { message: safeError(error) }));
+    }
+    this.ownedBackends.clear();
     await this.writeChain.catch(() => {});
   }
 
@@ -403,14 +444,15 @@ export class BrokerToolController implements BrokerToolHost {
     tool: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    operationId?: string,
   ): Promise<DynamicToolCallResult> {
     switch (tool) {
       case 'spawn_agent':
-        return this.spawn(args, signal);
+        return this.spawn(args, signal, operationId);
       case 'followup_task':
-        return this.followup(args, signal);
+        return this.followup(args, signal, operationId!);
       case 'send_message':
-        return this.sendMessage(args, signal);
+        return this.sendMessage(args, signal, operationId!);
       case 'wait_agent':
         return this.wait(args, signal);
       case 'list_agents':
@@ -418,9 +460,9 @@ export class BrokerToolController implements BrokerToolHost {
       case 'list_routes':
         return this.listRoutes(signal);
       case 'interrupt_agent':
-        return this.interrupt(args, signal, false);
+        return this.interrupt(args, signal, false, operationId!);
       case 'close_agent':
-        return this.interrupt(args, signal, true);
+        return this.interrupt(args, signal, true, operationId!);
       default:
         return Promise.resolve(failure(`Unknown Broker tool: ${tool}`));
     }
@@ -429,6 +471,7 @@ export class BrokerToolController implements BrokerToolHost {
   private async spawn(
     args: Record<string, unknown>,
     signal: AbortSignal,
+    operationId?: string,
   ): Promise<DynamicToolCallResult> {
     const config = await this.requireConfig();
     const task = requiredString(args.task, 'task', MAX_TASK_BYTES);
@@ -439,16 +482,10 @@ export class BrokerToolController implements BrokerToolHost {
         'workspace-write worker 未在 profile 中启用（subagents.allowWriteWorkers=false）。',
       );
     }
-    if (this.runningCount() >= config.maxConcurrentWorkers) {
-      return failure(`Broker worker concurrency limit reached (${config.maxConcurrentWorkers})`);
-    }
-    const requestedName = optionalString(args.name, 'name', 64) ?? this.nextName();
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(requestedName)) {
+    const requestedName = optionalString(args.name, 'name', 64);
+    if (requestedName && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(requestedName)) {
       return failure('name must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}');
     }
-    const existing = this.workers.get(workerKey(requestedName));
-    if (existing) return failure(`Broker worker already exists: ${existing.logicalPath}`);
-
     const workspace = await canonicalWorkspace(optionalString(args.workspace, 'workspace', 4096), this.options.cwd);
     const requestedRoute = optionalString(args.route, 'route', 64);
     // The profile decides what an omitted access means. `workspace-write`
@@ -465,7 +502,7 @@ export class BrokerToolController implements BrokerToolHost {
     // A workspace marked private may only ever run on a local route, unless
     // the profile explicitly opted out of that boundary.
     if (config.privateWorkspaceLocalOnly !== false) {
-      await assertPrivateWorkspaceBoundary(resolved.route, workspace);
+      await assertPrivateWorkspaceBoundary(resolved.route, workspace, this.options.cwd);
     }
     // A route that caps at read-only yields a read-only worker instead of an
     // error, but only when the caller did not explicitly demand write.
@@ -488,11 +525,19 @@ export class BrokerToolController implements BrokerToolHost {
         ...spawnPreview(resolved.route, workspace, decision),
       }, null, 2));
     }
-    // Do not block a spawn on a host probe. A backend start performs the real
-    // probe; until then the capability is reported as not-probed rather than
-    // guessed.
+    if (!operationId) throw new Error('Missing dispatch claim');
+    const name = await this.changeState(() => {
+      const name = requestedName ?? this.nextName();
+      if (this.workers.has(name) || this.reservations.has(name)) throw new Error(`Broker worker already exists: /root/${name}`);
+      if (this.runningCount() + this.reservations.size >= config.maxConcurrentWorkers) {
+        throw new Error(`Broker worker concurrency limit reached (${config.maxConcurrentWorkers})`);
+      }
+      this.reservations.set(name, operationId);
+      return name;
+    });
     const worker = await this.createWorker({
-      name: requestedName,
+      name,
+      operationId,
       task,
       access: decision.effectiveAccess,
       workspace,
@@ -510,16 +555,21 @@ export class BrokerToolController implements BrokerToolHost {
   private async followup(
     args: Record<string, unknown>,
     signal: AbortSignal,
+    operationId: string,
   ): Promise<DynamicToolCallResult> {
     const task = requiredString(args.task, 'task', MAX_TASK_BYTES);
     const target = await this.resolveWorker(args);
     const config = await this.requireConfig();
+    if (target.access === 'workspace-write' && !config.allowWriteWorkers) {
+      throw new SubagentUnavailableError('route_access_denied', 'workspace-write workers are disabled by the current profile');
+    }
     const explicitRoute = optionalString(args.route, 'route', 64);
     // A local worker must stay local. Resolving an existing local worker
     // through the third-party backend would export a private workspace.
     const requestedRoute = explicitRoute
       ?? (target.route.local === true ? LOCAL_ROUTE_ID : undefined);
     const resolved = await this.resolveRoute(target.access, requestedRoute, signal);
+    if (config.privateWorkspaceLocalOnly !== false) await assertPrivateWorkspaceBoundary(resolved.route, target.workspace, this.options.cwd);
     if (target.route.local === true && resolved.route.local !== true) {
       throw new SubagentUnavailableError(
         'private_workspace_requires_local_route',
@@ -544,8 +594,10 @@ export class BrokerToolController implements BrokerToolHost {
         workspace: target.workspace,
         task: delivery,
       });
-      await this.closeRecord(target);
+      await this.reserveReplacement(target, operationId);
+      await this.closeRecord(target, operationId);
       const replacement = await this.createWorker({
+        operationId,
         name: target.logicalName,
         task: delivery,
         access: decision.effectiveAccess,
@@ -562,12 +614,10 @@ export class BrokerToolController implements BrokerToolHost {
         ...workerInvocation(replacement),
       }, null, 2));
     }
+    let turnDecision: AccessDecision | undefined;
     if (target.access === 'workspace-write') {
-      if (!config.allowWriteWorkers) {
-        return failure('workspace-write workers are disabled by the current profile');
-      }
       // Re-check the route cap on every turn; the route may have changed.
-      target.decision = await this.decide({
+      turnDecision = await this.decide({
         requested: 'workspace-write',
         route: resolved.route,
         workspace: target.workspace,
@@ -575,34 +625,53 @@ export class BrokerToolController implements BrokerToolHost {
       });
     }
     try {
-      target.agent = { ...target.agent, status: 'running' };
-      target.task = delivery;
-      target.result = undefined;
-      target.error = undefined;
-      target.updatedAt = Date.now();
-      await this.persist();
-      const result = await resolved.backend.send(
-        target.agent,
-        delivery,
-        signal,
-        config.workerTimeoutMs,
+      await this.changeState(() => {
+        const current = this.currentWorker(target);
+        if (current.sending || JSON.stringify(current.queuedMessages) !== JSON.stringify(target.queuedMessages)) {
+          throw new Error('Worker has a concurrent or unconfirmed delivery; check its status first.');
+        }
+        current.agent.status = 'running';
+        current.task = delivery;
+        current.sending = current.generation = operationId;
+        current.result = current.error = undefined;
+        if (turnDecision) current.decision = turnDecision;
+        current.updatedAt = Date.now();
+      });
+      await this.ledger.update(operationId, { status: 'running', workerId: target.agent.agentId, threadId: target.agent.threadId });
+      const result = await this.invokeWorker({ ...target, generation: operationId, task: delivery, sending: operationId },
+        'send', config, signal, config.workerTimeoutMs, operationId);
+      const updated = await this.changeState(() => {
+        const current = this.currentWorker(target);
+        if (current.sending !== operationId) return current;
+        current.sending = undefined;
+        current.queuedMessages.splice(0, target.queuedMessages.length);
+        if (current.agent.status === 'running' && result.status !== 'timeout') this.applyResult(current, result);
+        return current;
+      });
+      if (result.status !== 'timeout') this.options.onEvent?.(
+        result.status === 'completed' ? 'worker_completed' : 'worker_failed', projectWorker(updated),
       );
-      target.queuedMessages = [];
-      this.applyResult(target, result);
-      await this.persist();
-      this.options.onEvent?.(
-        result.status === 'completed' ? 'worker_completed' : 'worker_failed',
-        projectWorker(target),
-      );
+      if (turnDecision?.effectiveAccess === 'workspace-write') {
+        await recordAuthorization({
+          ...(this.options.auditFile ? { auditFile: this.options.auditFile } : {}),
+          event: 'granted',
+          ...(this.writeAuthorization ? { authorization: this.writeAuthorization } : {}),
+          sessionId: this.options.threadId,
+          workspace: target.workspace,
+          route: resolved.route,
+          decision: turnDecision,
+          agentId: updated.agent.agentId,
+        });
+      }
       return success(JSON.stringify({
         recreated: false,
-        ...workerInvocation(target),
-        mailbox: result.text ?? null,
+        ...workerInvocation(updated),
+        ...(result.status === 'timeout' ? { status: 'pending' } : {}),
+        mailbox: updated.result ?? null,
       }, null, 2));
     } catch (error) {
       if (error instanceof SubagentAgentNotFoundError) {
-        this.workers.delete(workerKey(target.logicalName));
-        this.rebuildAliases();
+        await this.reserveReplacement(target, operationId);
         const decision = await this.decide({
           requested: target.access,
           route: resolved.route,
@@ -610,6 +679,7 @@ export class BrokerToolController implements BrokerToolHost {
           task: delivery,
         });
         const replacement = await this.createWorker({
+          operationId,
           name: target.logicalName,
           task: delivery,
           access: decision.effectiveAccess,
@@ -631,27 +701,34 @@ export class BrokerToolController implements BrokerToolHost {
   private async sendMessage(
     args: Record<string, unknown>,
     signal: AbortSignal,
+    operationId: string,
   ): Promise<DynamicToolCallResult> {
     if (signal.aborted) throw new Error('send_message aborted');
-    const target = await this.resolveWorker(args);
+    const worker = await this.resolveWorker(args);
     const message = requiredString(args.message, 'message', MAX_TASK_BYTES);
-    if (target.queuedMessages.length >= MAX_QUEUED_MESSAGES) {
-      return failure(`send_message queue limit reached (${MAX_QUEUED_MESSAGES})`);
-    }
-    const queuedBytes = target.queuedMessages.reduce(
-      (total, item) => total + Buffer.byteLength(item, 'utf8'),
-      0,
-    );
-    if (queuedBytes + Buffer.byteLength(message, 'utf8') > MAX_QUEUED_BYTES) {
-      return failure(`send_message queue exceeds ${MAX_QUEUED_BYTES} bytes`);
-    }
-    target.queuedMessages.push(message);
-    target.updatedAt = Date.now();
-    await this.persist();
+    await this.ledger.update(operationId, {
+      status: 'running',
+      workerId: worker.agent.agentId,
+      threadId: worker.agent.threadId,
+    });
+    const target = await this.changeState(() => {
+      const current = this.currentWorker(worker);
+      if (current.queuedMessages.length >= MAX_QUEUED_MESSAGES) {
+        throw new Error(`send_message queue limit reached (${MAX_QUEUED_MESSAGES})`);
+      }
+      const queuedBytes = current.queuedMessages.reduce((total, item) => total + Buffer.byteLength(item, 'utf8'), 0);
+      if (queuedBytes + Buffer.byteLength(message, 'utf8') > MAX_QUEUED_BYTES) {
+        throw new Error(`send_message queue exceeds ${MAX_QUEUED_BYTES} bytes`);
+      }
+      current.queuedMessages.push(message);
+      current.updatedAt = Date.now();
+      return current;
+    });
     return success(JSON.stringify({
       logical_name: target.logicalName,
       logical_path: target.logicalPath,
       agent_id: target.agent.agentId,
+      thread_id: target.agent.threadId ?? null,
       status: 'queued',
       queued_messages: target.queuedMessages.length,
       mailbox: 'Use followup_task to trigger the worker turn; queued text is sent as ordinary input and cleared only after send succeeds.',
@@ -667,46 +744,49 @@ export class BrokerToolController implements BrokerToolHost {
     const requestedTimeout = numberValue(args.timeout_ms, 1, MAX_WAIT_MS)
       ?? (await this.requireConfig()).workerTimeoutMs;
     const config = await this.requireConfig();
-    const backend = await this.ensureBackend(config);
     const timeoutSignal = AbortSignal.timeout(requestedTimeout);
     const combined = AbortSignal.any([signal, timeoutSignal]);
     const results = await Promise.all(targets.map(async target => {
+      const identity = { logical_path: target.logicalPath, agent_id: target.agent.agentId, thread_id: target.agent.threadId ?? null };
+      if (['closed', 'interrupted', 'completed', 'failed'].includes(target.agent.status)) {
+        return { ...identity, status: target.agent.status, text: target.result, error: target.error };
+      }
+      if (target.sending) {
+        const operationId = target.sending;
+        const claim = await this.ledger.get(operationId);
+        return {
+          ...identity,
+          operation_id: operationId,
+          status: !claim || claim.status === 'unknown' ? 'unknown' : 'pending',
+          message: 'Follow-up delivery is not confirmed; the previous turn cannot prove its outcome. Do not resend.',
+        };
+      }
       try {
-        const result = await this.backendFor(target, backend, config).wait(
-          target.agent,
-          combined,
-          requestedTimeout,
-        );
+        const result = await this.invokeWorker(target, 'wait', config, combined, requestedTimeout);
         if (result.status === 'timeout') {
-          return { logical_path: target.logicalPath, agent_id: target.agent.agentId,
+          return { ...identity,
             status: 'pending', underlying_status: 'unknown',
             message: 'Wait deadline reached; worker retained. Query real status with wait_agent/list_agents; do not restart the task.' };
         }
-        this.applyResult(target, result);
-        this.options.onEvent?.(
-          result.status === 'completed' ? 'worker_completed' : 'worker_failed',
-          projectWorker(target),
-        );
-        return {
-          logical_path: target.logicalPath,
-          agent_id: target.agent.agentId,
-          ...result,
-        };
+        const updated = await this.changeState(() => {
+          const current = this.currentWorker(target);
+          if (current.generation === target.generation && ['running', 'starting'].includes(current.agent.status)) {
+            if (target.agent.threadId) current.agent.threadId = target.agent.threadId;
+            this.applyResult(current, result);
+          }
+          return current;
+        });
+        if (updated.agent.status === 'completed' || updated.agent.status === 'failed') {
+          this.options.onEvent?.(updated.agent.status === 'completed' ? 'worker_completed' : 'worker_failed', projectWorker(updated));
+        }
+        return { ...identity, thread_id: updated.agent.threadId ?? null, status: updated.agent.status, text: updated.result, error: updated.error };
       } catch (error) {
         if (error instanceof SubagentAgentNotFoundError) {
-          target.agent.status = 'not_found';
-          target.error = 'agent_not_found';
-          return {
-            logical_path: target.logicalPath,
-            agent_id: target.agent.agentId,
-            status: 'not_found',
-            error: target.error,
-          };
+          return { ...identity, status: 'unknown', error: 'agent_not_found' };
         }
         if (combined.aborted) {
           return {
-            logical_path: target.logicalPath,
-            agent_id: target.agent.agentId,
+            ...identity,
             status: signal.aborted ? 'cancelled' : 'pending',
             underlying_status: 'unknown',
             message: 'Wait ended; worker retained, no interrupt or resubmission.',
@@ -715,7 +795,6 @@ export class BrokerToolController implements BrokerToolHost {
         throw error;
       }
     }));
-    await this.persist();
     return success(JSON.stringify({ agents: results }, null, 2));
   }
 
@@ -734,7 +813,7 @@ export class BrokerToolController implements BrokerToolHost {
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
     // The local route is always reported so a private workspace has a visible
     // destination, even when it is not currently configured.
-    const localRoutes = await this.ensureLocalBackend(config.localRoute).listRoutes(signal).catch(() => []);
+    const localRoutes = await this.ensureLocalBackend(config.localRoute, this.sandbox ? sandboxEnvironment(this.sandbox, this.env) : this.env).listRoutes(signal);
     const allRoutes = [
       ...visibleRoutes,
       ...localRoutes.filter(route => !visibleRoutes.some(item => item.id === route.id)),
@@ -742,6 +821,7 @@ export class BrokerToolController implements BrokerToolHost {
     const ccSwitch = await readCcSwitchState(this.env);
     return success(JSON.stringify({
       configured_main_provider: ccSwitch.currentProviderCodex ?? null,
+      sandbox: this.sandbox ? { selected: this.sandbox.selected?.path ?? null, diagnostics: this.sandbox.diagnostics } : undefined,
       runtime_recovery: backend instanceof MixAgentsBrokerBackend
         ? backend.recoveryNotice ?? null
         : null,
@@ -769,37 +849,39 @@ export class BrokerToolController implements BrokerToolHost {
     args: Record<string, unknown>,
     signal: AbortSignal,
     close: boolean,
+    operationId: string,
   ): Promise<DynamicToolCallResult> {
     const targets = this.resolveTargets(args);
     if (targets.length === 0) return failure(`${close ? 'close_agent' : 'interrupt_agent'} requires a target`);
     const config = await this.requireConfig();
-    const defaultBackend = await this.ensureBackend(config);
     const results: Array<Record<string, unknown>> = [];
     for (const target of targets) {
-      const backend = this.backendFor(target, defaultBackend, config);
+      const identity = { logical_path: target.logicalPath, agent_id: target.agent.agentId, thread_id: target.agent.threadId ?? null };
+      if (target.agent.status === 'closed' || (!close && target.agent.status === 'interrupted')) {
+        results.push({ ...identity, status: target.agent.status });
+        continue;
+      }
       try {
-        if (close) await backend.close(target.agent, signal);
-        else await backend.interrupt(target.agent, signal);
-        target.agent.status = close ? 'closed' : 'interrupted';
-        target.updatedAt = Date.now();
-        results.push({
-          logical_path: target.logicalPath,
-          agent_id: target.agent.agentId,
-          status: target.agent.status,
+        await this.ledger.update(operationId, { status: 'running', workerId: target.agent.agentId, threadId: target.agent.threadId });
+        await this.invokeWorker(target, close ? 'close' : 'interrupt', config, signal, 30_000, operationId);
+        const status = await this.changeState(() => {
+          const current = this.currentWorker(target);
+          if (current.generation === target.generation && current.agent.status !== 'closed') {
+            current.agent.status = close ? 'closed' : 'interrupted';
+            current.updatedAt = Date.now();
+          }
+          return current.agent.status;
         });
+        results.push({ ...identity, status });
       } catch (error) {
-        results.push({
-          logical_path: target.logicalPath,
-          agent_id: target.agent.agentId,
-          error: safeError(error),
-        });
+        results.push({ ...identity, error: safeError(error) });
       }
     }
-    await this.persist();
-    return success(JSON.stringify({ agents: results }, null, 2));
+    return { success: results.every(result => !result.error), text: JSON.stringify({ agents: results }, null, 2) };
   }
 
   private async createWorker(input: {
+    operationId: string;
     name: string;
     task: string;
     access: SubagentAccess;
@@ -808,6 +890,19 @@ export class BrokerToolController implements BrokerToolHost {
     signal: AbortSignal;
     decision?: AccessDecision;
   }): Promise<BrokerWorkerRecord> {
+    let verified = this.sandbox;
+    if (process.platform === 'linux' && verified && (input.resolved.route.local || this.currentRuntime || verified.selected)) {
+      const selected = requireSandbox(verified);
+      if (input.access === 'workspace-write') {
+        const workspaceProbe = await probeSandboxCandidate(selected, this.env, input.workspace);
+        if (!workspaceProbe.usable) throw new SubagentUnavailableError('sandbox_unavailable',
+          `工作区读写验收未通过：${workspaceProbe.failure?.check}: ${workspaceProbe.failure?.output}`);
+        verified = { ...verified, selected: workspaceProbe };
+      }
+    }
+    input.signal.throwIfAborted();
+    const owner = await this.channel.listen();
+    await this.ledger.update(input.operationId, { status: 'running' });
     const agent = await input.resolved.backend.createOrReuse({
       route: input.resolved.route,
       task: input.task,
@@ -819,6 +914,11 @@ export class BrokerToolController implements BrokerToolHost {
         : {}),
       signal: input.signal,
     });
+    await this.ledger.update(input.operationId, { status: 'running', workerId: agent.agentId, threadId: agent.threadId });
+    if (agent.access !== input.access) {
+      await input.resolved.backend.close(agent, AbortSignal.timeout(10_000)).catch(() => {});
+      throw new SubagentUnavailableError('route_access_denied', 'Worker did not receive the requested access.');
+    }
     if (input.decision?.effectiveAccess === 'workspace-write') {
       await recordAuthorization({
         ...(this.options.auditFile ? { auditFile: this.options.auditFile } : {}),
@@ -832,7 +932,7 @@ export class BrokerToolController implements BrokerToolHost {
       });
     }
     const record: BrokerWorkerRecord = {
-      capability: capabilityFromSandbox(this.sandbox, input.access),
+      capability: capabilityFromSandbox(verified, input.access),
       logicalName: input.name,
       logicalPath: `/root/${input.name}`,
       agent,
@@ -845,14 +945,19 @@ export class BrokerToolController implements BrokerToolHost {
       task: input.task,
       ...(input.decision ? { decision: input.decision } : {}),
       updatedAt: Date.now(),
-      idempotencyKeys: [],
+      operationId: input.operationId,
+      generation: input.operationId,
+      owner,
       queuedMessages: [],
       ...(this.artifactToken ? { artifactToken: this.artifactToken } : {}),
     };
-    this.workers.set(workerKey(input.name), record);
-    this.rebuildAliases();
+    this.ownedBackends.set(agent.agentId, input.resolved.backend);
+    await this.changeState(() => {
+      if (this.reservations.get(input.name) !== input.operationId) throw new Error('Worker reservation was lost');
+      this.reservations.delete(input.name);
+      this.workers.set(input.name, record);
+    });
     this.armWorkerTimeout(record, await this.requireConfig());
-    await this.persist();
     return record;
   }
 
@@ -891,14 +996,91 @@ export class BrokerToolController implements BrokerToolHost {
     }
   }
 
-  /** Backend that owns a worker, including after a Bridge restart. */
-  private backendFor(
+  private async handleOwnerRequest(request: WorkerRequest, signal: AbortSignal): Promise<SideAgentResult> {
+    this.loadState();
+    const worker = this.findTarget({ agent_id: request.agentId });
+    const backend = this.ownedBackends.get(request.agentId);
+    if (!worker?.owner || !this.channel.owns(worker.owner) || !backend || worker.generation !== request.generation) {
+      throw new Error('Worker generation changed');
+    }
+    if (request.action !== 'wait') {
+      const claim = request.operationId && await this.ledger.get(request.operationId);
+      const replacement = this.reservations.get(worker.logicalName) === request.operationId;
+      const permitted = request.action === 'send' ? worker.sending === request.operationId : replacement ||
+        (claim && claim.workerId === request.agentId && claim.tool === `${request.action}_agent`);
+      if (!claim || claim.status !== 'running' || !permitted) throw new Error('Unclaimed worker operation');
+      const action = `owner:${request.action}`;
+      const forwarded = await this.ledger.claim({
+        operationId: buildOperationId({ principal: claim.operationId, threadId: request.agentId, tool: action, key: 'control' }),
+        tool: action,
+        requestHash: buildRequestHash({ tool: action, args: [request.agentId, request.generation] }),
+      });
+      if (forwarded.kind !== 'execute') throw new Error('Worker owner already accepted this operation');
+    }
+    return this.runWorkerAction(worker, backend, request, signal);
+  }
+
+  private async runWorkerAction(worker: BrokerWorkerRecord, backend: SubagentBackend, request: WorkerRequest, signal: AbortSignal): Promise<SideAgentResult> {
+    signal.throwIfAborted();
+    switch (request.action) {
+      case 'wait': return backend.wait(worker.agent, signal, request.timeoutMs);
+      case 'send': return backend.send(worker.agent, worker.task, signal, request.timeoutMs);
+      case 'interrupt':
+        await backend.interrupt(worker.agent, signal);
+        return { status: 'interrupted' };
+      case 'close':
+        await backend.close(worker.agent, signal);
+        this.ownedBackends.delete(worker.agent.agentId);
+        return { status: 'closed' };
+    }
+  }
+
+  private async invokeWorker(
+    worker: BrokerWorkerRecord, action: WorkerRequest['action'], config: SubagentConfig,
+    signal: AbortSignal, timeoutMs: number, operationId?: string,
+  ): Promise<SideAgentResult> {
+    const request = { action, agentId: worker.agent.agentId, generation: worker.generation, timeoutMs, operationId };
+    if (worker.owner && !this.channel.owns(worker.owner)) {
+      const result = await askWorkerOwner(worker.owner, request, signal);
+      if (result) return result;
+      if (ownerCannotBeTakenOver(worker.owner)) {
+        throw new Error('Worker owner is unreachable but still considered live; refusing to run the operation twice.');
+      }
+    }
+    const backend = await this.backendFor(worker, config, signal);
+    if (!worker.owner || !this.channel.owns(worker.owner)) {
+      const owner = await this.channel.listen();
+      if (owner) {
+        const current = await this.changeState(() => {
+          const current = this.currentWorker(worker);
+          if (current.owner?.nonce === worker.owner?.nonce && current.generation === worker.generation) {
+            current.owner = owner;
+            current.backend = backend;
+            this.ownedBackends.set(request.agentId, backend);
+          }
+          return current;
+        });
+        if (current.generation !== worker.generation) throw new Error('Worker generation changed');
+        if (current.owner && !this.channel.owns(current.owner)) {
+          const result = await askWorkerOwner(current.owner, request, signal);
+          if (!result) throw new Error('Worker owner unavailable');
+          return result;
+        }
+      }
+    }
+    return this.runWorkerAction(worker, backend, request, signal);
+  }
+
+  private async backendFor(
     record: BrokerWorkerRecord,
-    fallback: SubagentBackend,
-    config?: SubagentConfig,
-  ): SubagentBackend {
-    if (record.backend) return record.backend;
-    return record.route.local === true ? this.ensureLocalBackend(config?.localRoute) : fallback;
+    config: SubagentConfig,
+    signal: AbortSignal,
+  ): Promise<SubagentBackend> {
+    const existing = this.ownedBackends.get(record.agent.agentId) ?? record.backend;
+    if (existing) return existing;
+    if (record.route.local === true) return this.ensureLocalBackend(config.localRoute, await this.sandboxEnv(config));
+    if (this.options.routeResolver) return (await this.resolveRoute(record.access, record.route.id, signal)).backend;
+    return this.ensureBackend(config);
   }
 
   /**
@@ -929,7 +1111,7 @@ export class BrokerToolController implements BrokerToolHost {
     if (requestedRoute === LOCAL_ROUTE_ID) {
       // A local worker runs on this host, so it does need the selected
       // implementation ahead of any broken bundled binary.
-      const localBackend = this.ensureLocalBackend(config.localRoute, await this.sandboxEnv());
+      const localBackend = this.ensureLocalBackend(config.localRoute, await this.sandboxEnv(config));
       const localRoutes = await localBackend.listRoutes(signal);
       const route = localRoutes.find(item => item.id === LOCAL_ROUTE_ID);
       if (!route?.available) {
@@ -962,6 +1144,11 @@ export class BrokerToolController implements BrokerToolHost {
     // caller did not pin an access level.
     let selection = select(access ?? 'workspace-write');
     if (!selection.route && !access) selection = select('read-only');
+    if (!selection.route && access === 'workspace-write') {
+      const expected = requestedRoute ?? (config.routeMode === 'manual' ? config.writeRoute ?? config.readRoute : undefined);
+      const capped = expected ? visibleRoutes.find(route => route.id === expected) : select('read-only').route;
+      if (capped?.maxAccess === 'read-only') throw new SubagentUnavailableError('route_access_denied', `Route ${capped.id} is read-only`);
+    }
     if (!selection.route) {
       throw new SubagentUnavailableError('route-unavailable', selection.error ?? 'No Broker route available', {
         access,
@@ -983,13 +1170,15 @@ export class BrokerToolController implements BrokerToolHost {
     localRoute?: SubagentConfig['localRoute'],
     env: NodeJS.ProcessEnv = this.env,
   ): SubagentBackend {
-    if (this.localBackend) return this.localBackend;
+    const key = JSON.stringify([localRoute, env.PATH]);
+    if (this.localBackend && key === this.localConfigKey) return this.localBackend;
+    this.localConfigKey = key;
     // The profile is authoritative; the environment remains a fallback for
     // deployments that configure the runtime outside the profile.
     const baseUrl = localRoute?.baseUrl?.trim() || env.ARG_BRIDGE_LOCAL_BASE_URL?.trim();
     const model = localRoute?.model?.trim() || env.ARG_BRIDGE_LOCAL_MODEL?.trim();
     this.localBackend = new LocalWorkspaceBackend({
-      binary: env.CODEX_BINARY?.trim() || 'codex',
+      binary: this.options.codexBin || env.CODEX_BINARY?.trim() || 'codex',
       env,
       ...(model ? { model } : {}),
       ...(baseUrl ? { baseUrl } : {}),
@@ -1004,36 +1193,15 @@ export class BrokerToolController implements BrokerToolHost {
    * of a broken bundled copy. Only this child environment changes; the user's
    * PATH and installed binaries are never touched.
    */
-  private async sandboxEnv(): Promise<NodeJS.ProcessEnv> {
-    if (!this.sandboxPromise) {
-      this.sandboxPromise = selectSandbox(
-        this.options.sandboxStateDir ?? dirname(this.options.stateFile),
-        {
-          env: this.env,
-          ...(this.options.sandboxPath ? { configuredPath: this.options.sandboxPath } : {}),
-          ...(this.options.codexResourceDirs ? { codexResourceDirs: this.options.codexResourceDirs } : {}),
-        },
-      ).then(selection => {
-        this.sandbox = selection;
-        return selection;
-      }).catch(error => {
-        log.warn('agent', 'sandbox-probe-failed', {
-          reason: error instanceof Error ? error.message : String(error),
-        });
-        this.sandboxPromise = undefined;
-        const fallback: SandboxSelection = {
-          selected: null,
-          probes: [],
-          pathPrefix: '',
-          reason: 'sandbox probe failed',
-          diagnostics: [error instanceof Error ? error.message : String(error)],
-          cachedAt: Date.now(),
-        };
-        this.sandbox = fallback;
-        return fallback;
-      });
-    }
-    return sandboxEnvironment(await this.sandboxPromise, this.env);
+  private async sandboxEnv(config: SubagentConfig): Promise<NodeJS.ProcessEnv> {
+    this.sandbox = await selectSandbox(this.options.sandboxStateDir ?? dirname(this.options.stateFile), {
+      env: this.env,
+      configuredPath: config.sandboxPath ?? this.options.sandboxPath,
+      codexBin: this.options.codexBin,
+      codexResourceDirs: this.options.codexResourceDirs,
+    });
+    if (process.platform === 'linux') requireSandbox(this.sandbox);
+    return sandboxEnvironment(this.sandbox, this.env);
   }
 
   /**
@@ -1048,41 +1216,50 @@ export class BrokerToolController implements BrokerToolHost {
     record: Record<string, unknown>,
     signal: AbortSignal,
     operationId: string,
+    hash: string,
   ): Promise<DynamicToolCallResult> {
     const claim = await this.ledger.claim({
       operationId,
       tool,
-      requestHash: buildRequestHash({ tool, args: record }),
+      requestHash: hash,
       ...(typeof record.task === 'string' ? { taskSummaryHash: buildTaskSummaryHash(record.task) } : {}),
     });
     if (claim.kind === 'replay') return claim.response;
-    if (claim.kind === 'conflict') {
-      return failure(JSON.stringify({
-        error: { code: 'idempotency_conflict', message: claim.reason },
-      }, null, 2));
-    }
+    if (claim.kind === 'conflict') return conflictResult(operationId);
     if (claim.kind === 'wait') {
-      // Another process owns this operation. Wait for its result instead of
-      // dispatching a second worker.
-      const settled = await this.awaitOperation(operationId, signal);
-      if (settled) return settled.response;
-      return success(JSON.stringify({
-        deduplicated: true,
-        operation_id: claim.record.operationId,
-        status: claim.record.status === 'unknown' ? 'unknown' : 'pending',
-        worker_id: claim.record.workerId ?? null,
-        thread_id: claim.record.threadId ?? null,
-        message: claim.record.status === 'unknown'
-          ? 'A previous attempt started this operation and its result is unknown; reconcile with list_agents before retrying.'
-          : 'This operation is already running in another Bridge client; wait for it instead of dispatching again.',
-      }, null, 2));
+      const settled = await this.awaitOperation(claim.record, signal);
+      if (settled.response) return settled.response;
+      this.loadState();
+      const worker = [...this.workers.values()].find(item => item.operationId === operationId);
+      if (worker && tool === 'spawn_agent') return success(JSON.stringify({ ...workerInvocation(worker), operation_id: operationId }));
+      return unresolvedOperation(settled);
     }
-    const response = await this.dispatch(tool, record, signal);
-    await this.ledger.complete({
-      operationId,
-      response,
-      ...(this.lastWorkerIdentity() ?? {}),
-    });
+    let response: DynamicToolCallResult;
+    try {
+      this.loadState();
+      signal.throwIfAborted();
+      response = await this.dispatch(tool, record, signal, operationId);
+    } catch (error) {
+      const current = await this.ledger.get(operationId);
+      if (current?.status === 'running') {
+        await this.ledger.update(operationId, { status: 'unknown' });
+        return unresolvedOperation({ ...current, status: 'unknown' }, safeError(error));
+      }
+      await this.changeState(() => {
+        for (const [name, owner] of this.reservations) if (owner === operationId) this.reservations.delete(name);
+      });
+      response = failureWithCode(error);
+    }
+    let identity: { workerId?: string; threadId?: string } = {};
+    let status: OperationRecord['status'] = response.success ? 'completed' : 'failed';
+    if (response.success) {
+      const body = JSON.parse(response.text);
+      const result = body.agents?.length === 1 ? body.agents[0] : body;
+      identity = { workerId: result.agent_id, threadId: result.thread_id ?? undefined };
+      if (body.status === 'pending') status = 'running';
+      response = success(JSON.stringify({ ...body, operation_id: operationId }, null, 2));
+    }
+    await this.ledger.update(operationId, { ...identity, status, response });
     return response;
   }
 
@@ -1093,29 +1270,16 @@ export class BrokerToolController implements BrokerToolHost {
    * have died. An unfinished operation is reported, never re-dispatched.
    */
   private async awaitOperation(
-    operationId: string,
+    initial: OperationRecord,
     signal: AbortSignal,
-  ): Promise<{ response: { success: boolean; text: string } } | undefined> {
+  ): Promise<OperationRecord> {
+    let record = initial;
     const deadline = Date.now() + OPERATION_WAIT_MS;
-    while (Date.now() < deadline && !signal.aborted) {
-      const record = await this.ledger.get(operationId);
-      if (record?.status === 'completed' && record.response) return { response: record.response };
-      if (record?.status === 'failed' && record.response) return { response: record.response };
-      if (record?.status === 'unknown') return undefined;
+    while (!record.response && record.status !== 'unknown' && Date.now() < deadline && !signal.aborted) {
       await new Promise(resolve => setTimeout(resolve, OPERATION_POLL_MS));
+      record = await this.ledger.get(initial.operationId) ?? { ...record, status: 'unknown' };
     }
-    return undefined;
-  }
-
-  /** Identity of the worker created by the most recent dispatch. */
-  private lastWorkerIdentity(): { workerId?: string; threadId?: string } | undefined {
-    const latest = [...this.workers.values()]
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (!latest) return undefined;
-    return {
-      workerId: latest.agent.agentId,
-      ...(latest.agent.threadId ? { threadId: latest.agent.threadId } : {}),
-    };
+      return record;
   }
 
   /** Last known sandbox selection, for reports and capability fields. */
@@ -1135,13 +1299,13 @@ export class BrokerToolController implements BrokerToolHost {
     this.currentRuntime = runtime;
     const runtimeKey = runtime?.fingerprint ?? 'broker-config';
     if (this.options.routeResolver && this.backend) return this.backend;
-    const combinedKey = `${key}:${runtimeKey}`;
+    const childEnv = await this.sandboxEnv(config);
+    const combinedKey = `${key}:${runtimeKey}:${this.sandbox?.fingerprint}:${this.sandbox?.selected?.path ?? ''}`;
     if (this.backend && this.backendConfigKey === combinedKey) return this.backend;
     if (this.backend) await this.backend.closeBackend?.().catch(() => {});
     // The Broker starts its worker as a local `codex app-server` child, so the
     // worker's sandbox is applied on this host and the selected bubblewrap
     // must win on PATH here too.
-    const childEnv = await this.sandboxEnv();
     this.backend = this.options.backendFactory
       ? this.options.backendFactory(config, childEnv)
       : new MixAgentsBrokerBackend(config, childEnv, runtime);
@@ -1170,7 +1334,6 @@ export class BrokerToolController implements BrokerToolHost {
         }
         this.armWorkerTimeout(worker, config, remaining);
       }
-      await this.persist().catch(() => {});
     }
     return config;
   }
@@ -1178,6 +1341,7 @@ export class BrokerToolController implements BrokerToolHost {
   private resolveTargets(args: Record<string, unknown>): BrokerWorkerRecord[] {
     const single = this.findTarget(args);
     if (single) return [single];
+    if (args.agent_id || args.logical_path || args.logical_name) return [];
     const names = stringArray(args.logical_names, 'logical_names', 32);
     const ids = stringArray(args.agent_ids, 'agent_ids', 32);
     const records: BrokerWorkerRecord[] = [];
@@ -1214,7 +1378,7 @@ export class BrokerToolController implements BrokerToolHost {
 
   private nextName(): string {
     let index = 1;
-    while (this.workers.has(workerKey(`agent-${index}`))) index += 1;
+    while (this.workers.has(`agent-${index}`) || this.reservations.has(`agent-${index}`)) index += 1;
     return `agent-${index}`;
   }
 
@@ -1227,6 +1391,7 @@ export class BrokerToolController implements BrokerToolHost {
   private applyResult(record: BrokerWorkerRecord, result: SideAgentResult): void {
     record.agent.status = result.status;
     record.updatedAt = Date.now();
+    record.error = undefined;
     if (result.text) record.result = truncate(redactSecrets(result.text), MAX_RESULT_BYTES);
     if (result.error) record.error = truncate(redactSecrets(result.error), 8_000);
     if (result.status !== 'running' && result.status !== 'starting') {
@@ -1248,26 +1413,27 @@ export class BrokerToolController implements BrokerToolHost {
         record.agent.status !== 'running' &&
         record.agent.status !== 'starting'
       ) return;
-      record.error = `Wait window elapsed after ${config.workerTimeoutMs}ms; underlying task retained, query status.`;
-      record.updatedAt = Date.now();
-      void this.persist();
+      void this.changeState(() => {
+        const current = this.workers.get(record.logicalName);
+        if (current?.agent.agentId !== record.agent.agentId || current.generation !== record.generation) return;
+        if (current.agent.status === 'starting' || current.agent.status === 'running') {
+          current.error = `Wait window elapsed after ${config.workerTimeoutMs}ms; underlying task retained, query status.`;
+          current.updatedAt = Date.now();
+        }
+      }).catch(error => log.warn('agent', 'worker-timeout-state', { message: safeError(error) }));
     }, delayMs);
     timer.unref?.();
     this.workerTimers.set(record.logicalPath, timer);
   }
 
-  private async closeRecord(record: BrokerWorkerRecord): Promise<void> {
+  private async closeRecord(record: BrokerWorkerRecord, operationId: string): Promise<void> {
     const timer = this.workerTimers.get(record.logicalPath);
     if (timer) clearTimeout(timer);
     this.workerTimers.delete(record.logicalPath);
     const config = await this.requireConfig();
-    const backend = record.backend
-      ?? (record.route.local === true ? this.ensureLocalBackend(config.localRoute) : await this.ensureBackend(config));
-    await backend.interrupt(record.agent, AbortSignal.timeout(30_000)).catch(() => {});
-    await backend.close(record.agent, AbortSignal.timeout(30_000)).catch(() => {});
-    this.workers.delete(workerKey(record.logicalName));
-    this.rebuildAliases();
-    await this.persist();
+    await this.ledger.update(operationId, { status: 'running', workerId: record.agent.agentId, threadId: record.agent.threadId });
+    await this.invokeWorker(record, 'interrupt', config, AbortSignal.timeout(30_000), 30_000, operationId);
+    await this.invokeWorker(record, 'close', config, AbortSignal.timeout(30_000), 30_000, operationId);
   }
 
   private rebuildAliases(): void {
@@ -1279,69 +1445,59 @@ export class BrokerToolController implements BrokerToolHost {
     }
   }
 
-  private pruneIdempotency(): void {
-    while (this.completedCalls.size > MAX_IDEMPOTENCY_ENTRIES) {
-      let oldestKey: string | undefined;
-      let oldest = Number.POSITIVE_INFINITY;
-      for (const [key, value] of this.completedCalls) {
-        if (value.createdAt < oldest) {
-          oldest = value.createdAt;
-          oldestKey = key;
-        }
-      }
-      if (!oldestKey) break;
-      this.completedCalls.delete(oldestKey);
-    }
+  private currentWorker(record: BrokerWorkerRecord): BrokerWorkerRecord {
+    const current = this.workers.get(record.logicalName);
+    if (!current || current.agent.agentId !== record.agent.agentId) throw new Error('Worker identity changed; operation not applied');
+    return current;
   }
 
-  private loadState(): void {
-    let parsed: PersistedState;
-    try {
-      parsed = JSON.parse(
-        readStateFile(this.options.stateFile) || '{}',
-      ) as PersistedState;
-    } catch {
-      return;
-    }
-    if (parsed.version !== 1) return;
-    for (const worker of parsed.workers ?? []) {
-      if (
-        !worker?.logicalName ||
-        !worker.logicalPath ||
-        !worker.agent?.agentId ||
-        !worker.route?.id ||
-        !worker.workspace
-      ) continue;
-      this.workers.set(workerKey(worker.logicalName), {
-        ...worker,
-        idempotencyKeys: Array.isArray(worker.idempotencyKeys) ? worker.idempotencyKeys : [],
-        queuedMessages: Array.isArray(worker.queuedMessages)
-          ? worker.queuedMessages.filter(message => typeof message === 'string')
-          : [],
-      });
-    }
-    for (const [key, value] of Object.entries(parsed.completedCalls ?? {})) {
-      if (value?.response && typeof value.response.text === 'string') {
-        this.completedCalls.set(key, value);
+  private async reserveReplacement(target: BrokerWorkerRecord, operationId: string): Promise<void> {
+    await this.changeState(() => {
+      const current = this.currentWorker(target);
+      if (this.reservations.has(current.logicalName) || (current.sending && current.sending !== operationId)) {
+        throw new Error('Worker replacement already pending');
       }
+      this.reservations.set(current.logicalName, operationId);
+    });
+  }
+
+  private loadState(): PersistedState {
+    const raw = readStateFile(this.options.stateFile);
+    const state: PersistedState = raw === undefined ? { version: 1, workers: [] } : JSON.parse(raw);
+    if (state.version !== 1 || !Array.isArray(state.workers)) throw new Error('Invalid shared worker state');
+    const workers = new Map<string, BrokerWorkerRecord>();
+    for (const worker of state.workers) {
+      if (!worker?.logicalName || !worker.logicalPath || !worker.agent?.agentId || !worker.route?.id || !worker.workspace) {
+        throw new Error('Invalid shared worker identity');
+      }
+      const previous = this.workers.get(worker.logicalName);
+      if (previous?.agent.agentId === worker.agent.agentId) {
+        worker.backend = previous.backend;
+        if (previous.agent.local) worker.agent = Object.assign(previous.agent, worker.agent);
+      }
+      worker.queuedMessages ??= [];
+      workers.set(worker.logicalName, worker);
     }
+    this.workers = workers;
+    this.reservations = new Map(state.reservations?.map(item => [item.name, item.operationId]));
     this.rebuildAliases();
+    return state;
   }
 
-  private async persist(): Promise<void> {
+  private async changeState<Result>(change: () => Result): Promise<Result> {
+    const operation = this.writeChain.then(() => withStateLock(this.options.stateFile, async () => {
+      const state = this.loadState();
+      const result = change();
+      this.rebuildAliases();
+      state.workers = [...this.workers.values()].map(({ backend: _backend, ...worker }) => worker);
+      state.reservations = [...this.reservations].map(([name, operationId]) => ({ name, operationId }));
+      await writeFileAtomic(this.options.stateFile, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+      return result;
+    }));
+    this.writeChain = operation.then(() => {}, () => {});
+    const result = await operation;
     await this.bindWorkerArtifacts();
-    const body: PersistedState = {
-      version: 1,
-      workers: [...this.workers.values()].map(({ backend: _backend, ...worker }) => worker),
-      completedCalls: Object.fromEntries(this.completedCalls),
-    };
-    const snapshot = `${JSON.stringify(body, null, 2)}\n`;
-    this.writeChain = this.writeChain
-      .catch(() => {})
-      .then(async () => {
-        await writeFileAtomic(this.options.stateFile, snapshot, { mode: 0o600 });
-      });
-    await this.writeChain;
+    return result;
   }
 
   private async bindWorkerArtifacts(): Promise<void> {
@@ -1357,6 +1513,18 @@ export class BrokerToolController implements BrokerToolHost {
   }
 }
 
+function ownerCannotBeTakenOver(owner: WorkerOwner): boolean {
+  if (owner.host && owner.host !== hostname()) return true;
+  if (!owner.pid || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== 'ESRCH';
+  }
+}
+
 export function brokerToolSpecs(
   namespace = DEFAULT_BROKER_TOOL_NAMESPACE,
 ): DynamicToolNamespaceSpec[] {
@@ -1366,6 +1534,7 @@ export function brokerToolSpecs(
       logical_name: { type: 'string', description: 'Stable logical worker name.' },
       logical_path: { type: 'string', description: 'Stable logical path such as /root/reviewer.' },
       agent_id: { type: 'string', description: 'Broker agent ID returned by spawn_agent.' },
+      idempotency_key: { type: 'string' },
     },
     additionalProperties: false,
   };
@@ -1575,6 +1744,8 @@ function workerInvocation(worker: BrokerWorkerRecord): Record<string, unknown> {
     local_data_boundary: boundary.local_data_boundary,
     data_leaves_host: boundary.data_leaves_host,
     data_boundary_notice: boundary.notice,
+    workspace: worker.workspace,
+    capability: worker.capability ?? unknownCapability(),
     status: worker.agent.status,
   };
 }
@@ -1604,10 +1775,6 @@ function projectWorker(worker: BrokerWorkerRecord): BrokerWorkerProjection {
   };
 }
 
-function workerKey(logicalName: string): string {
-  return logicalName;
-}
-
 function unknownCapability(): ExecutionCapability {
   return {
     sandbox_implementation: null,
@@ -1616,7 +1783,7 @@ function unknownCapability(): ExecutionCapability {
     can_execute_commands: false,
     can_write_workspace: false,
     read_only_enforced: false,
-    network_policy: 'host',
+    network_policy: 'unknown',
     execution_ready: false,
     last_verified_at: null,
   };
@@ -1636,7 +1803,7 @@ function capabilityFromSandbox(
   if (!probe) {
     return {
       ...unknownCapability(),
-      sandbox_probe_status: selection ? 'unusable' : 'not-probed',
+      sandbox_probe_status: selection && selection.reason !== 'not-linux' ? 'unusable' : 'not-probed',
     };
   }
   const canExecute = probe.restrictedExec;
@@ -1644,12 +1811,15 @@ function capabilityFromSandbox(
     sandbox_implementation: probe.implementation,
     sandbox_executable: probe.path,
     sandbox_probe_status: 'usable',
+    probe_scope: access === 'workspace-write' ? 'workspace-synthetic' : 'host-synthetic',
     can_execute_commands: canExecute,
-    can_write_workspace: canExecute && probe.filesystemMount && access === 'workspace-write',
-    // The probe writes inside its bind and confirms the rest stays read-only.
-    read_only_enforced: probe.restrictedExec,
-    network_policy: 'sandboxed-loopback',
-    execution_ready: canExecute,
+    can_write_workspace: canExecute && probe.canWriteWorkspace && access === 'workspace-write',
+    read_only_enforced: probe.readOnlyEnforced,
+    outside_write_denied: probe.outsideWriteDenied,
+    workspace_sha256: access === 'workspace-write' ? probe.workspaceSha256 : undefined,
+    network_policy: probe.networkNamespace ? 'isolated-probe' : 'unknown',
+    execution_ready: probe.usable && canExecute && probe.readOnlyEnforced && probe.outsideWriteDenied &&
+      (access === 'read-only' || probe.canWriteWorkspace),
     last_verified_at: new Date(probe.checkedAt).toISOString(),
   };
 }
@@ -1680,9 +1850,11 @@ async function canonicalWorkspace(requested: string | undefined, fallback: strin
 async function assertPrivateWorkspaceBoundary(
   route: SubagentRoute,
   workspace: string,
+  parentWorkspace: string,
 ): Promise<void> {
   if (route.local === true) return;
-  if (!(await isPrivateWorkspace(workspace))) return;
+  const parent = await realpath(parentWorkspace);
+  if (!(await isPrivateWorkspace(workspace)) && (workspace === parent || !(await isPrivateWorkspace(parent)))) return;
   throw new SubagentUnavailableError(
     'private_workspace_requires_local_route',
     'This workspace is marked private and may only run on a workspace-local route. ' +
@@ -1740,6 +1912,19 @@ function failure(text: string): DynamicToolCallResult {
   return { success: false, text };
 }
 
+function conflictResult(operationId: string): DynamicToolCallResult {
+  return failure(JSON.stringify({ operation_id: operationId, error: { code: 'idempotency_conflict', message: 'Use a different key for a different request.' } }));
+}
+
+function unresolvedOperation(record: OperationRecord, reason?: string): DynamicToolCallResult {
+  const unknown = record.status === 'unknown';
+  return { success: !unknown, text: JSON.stringify({
+    operation_id: record.operationId, agent_id: record.workerId ?? null, thread_id: record.threadId ?? null,
+    status: unknown ? 'unknown' : 'pending',
+    ...(unknown ? { error: { code: 'operation_unknown', message: reason ?? 'Outcome unknown. Reconcile the existing worker; do not redispatch.' } } : {}),
+  }) };
+}
+
 /**
  * A rejected request keeps its stable error code and structured details so
  * the model and an auditor can tell "route forbids it" from "this turn was
@@ -1759,17 +1944,21 @@ function failureWithCode(error: unknown): DynamicToolCallResult {
 }
 
 /**
- * A workspace is private when it carries an explicit marker. The marker is
- * checked at the workspace root only, so an unrelated nested file cannot
- * change a whole project's boundary.
+ * A workspace inherits a private marker from its project ancestors.
  */
 async function isPrivateWorkspace(workspace: string): Promise<boolean> {
-  for (const marker of PRIVATE_WORKSPACE_MARKERS) {
-    if (await lstat(join(workspace, marker)).then(info => info.isFile(), () => false)) {
-      return true;
+  let directory = workspace;
+  for (;;) {
+    for (const marker of PRIVATE_WORKSPACE_MARKERS) {
+      if (await lstat(join(directory, marker)).then(info => info.isFile(), error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      })) return true;
     }
+    const parent = dirname(directory);
+    if (parent === directory) return false;
+    directory = parent;
   }
-  return false;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1783,7 +1972,8 @@ function neverAbortSignal(): AbortSignal {
 function readStateFile(path: string): string | undefined {
   try {
     return readFileSync(path, 'utf8');
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
 }

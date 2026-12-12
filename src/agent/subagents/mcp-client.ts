@@ -91,6 +91,8 @@ export class McpStdioClient {
       if (this.stderrTail.length > 40) this.stderrTail.shift();
     });
     child.once('error', error => this.closeWith(error));
+    child.stdin.on('error', error => this.closeWith(error));
+    child.stdout.once('end', () => this.closeWith(new Error('MixAgents MCP server exited (EOF)')));
     child.once('exit', (code, signal) => {
       this.closeWith(new Error(
         `MixAgents MCP server exited (${signal ?? code ?? 'unknown'})` +
@@ -114,7 +116,10 @@ export class McpStdioClient {
       protocolVersion: '2025-11-25',
       capabilities: { elicitation: {} },
       clientInfo: { name: 'arg_bridge', version: client.clientVersion },
-    }, 20_000) as Record<string, unknown>;
+    }, 20_000).catch(error => {
+      client.close();
+      throw error;
+    }) as Record<string, unknown>;
     if (!initialized || typeof initialized !== 'object') {
       client.close();
       throw new McpRequestError(undefined, 'MixAgents MCP server returned an invalid initialize response');
@@ -168,7 +173,7 @@ export class McpStdioClient {
    * instead of replaying the first exit reason forever.
    */
   get closed(): boolean {
-    return this.closedError !== undefined;
+    return this.closedError !== undefined || this.child.exitCode !== null || this.child.signalCode !== null || this.child.stdin.destroyed;
   }
 
   /** Why the connection ended, for diagnostics and retry classification. */
@@ -214,10 +219,10 @@ export class McpStdioClient {
 
   close(): void {
     this.closeWith(new Error('MixAgents MCP client closed'));
-    if (!this.child.killed) {
+    if (this.child.exitCode === null && this.child.signalCode === null) {
       this.child.kill('SIGTERM');
       setTimeout(() => {
-        if (!this.child.killed) this.child.kill('SIGKILL');
+        if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL');
       }, 2_000).unref?.();
     }
   }

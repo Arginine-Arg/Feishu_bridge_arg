@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from '../../../src/agent/claude/adapter.js';
 import { CodexAdapter } from '../../../src/agent/codex/adapter.js';
 import {
@@ -416,12 +416,11 @@ setInterval(() => {}, 1000);
       attachCommand: `tmux -S ${socketPath} attach -t ${sessionName}`,
     });
 
+    const screen = () => spawnSync('tmux', ['-S', socketPath, 'capture-pane', '-p', '-t', sessionName], { encoding: 'utf8' }).stdout;
+    await vi.waitFor(() => expect(screen()).toContain('esc to interrupt'), { timeout: 5_000 });
     expect(await controller.interrupt(scope, root)).toBe(true);
-    const deadline = Date.now() + 2_000;
-    while (!(await readFile(trace, 'utf8').catch(() => '')).includes('ctrl-c\n') && Date.now() < deadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
-    }
-    expect(await readFile(trace, 'utf8')).toContain('ctrl-c\n');
+    await vi.waitFor(() => expect(screen()).toContain('Ask Codex to do anything'), { timeout: 5_000 });
+    expect(await readFile(trace, 'utf8')).toBe('ready\nctrl-c\n');
     // The post-stop recommendation is not active work and must not receive a
     // second lifecycle key when no bridge handle exists.
     expect(await controller.interrupt(scope, root)).toBe(false);

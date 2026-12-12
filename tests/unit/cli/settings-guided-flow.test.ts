@@ -127,6 +127,7 @@ describe('guided settings flow', () => {
         .mockResolvedValueOnce('15').mockResolvedValueOnce('90')
         .mockResolvedValueOnce('').mockResolvedValueOnce('2')
         .mockResolvedValueOnce(process.execPath).mockResolvedValueOnce('');
+      if (process.platform === 'linux') prompts.text.mockResolvedValueOnce(writable ? '/usr/bin/bwrap' : '');
       // confirm: progress snapshot, model tools, write workers, private boundary.
       prompts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(writable)
         .mockResolvedValueOnce(true);
@@ -152,6 +153,7 @@ describe('guided settings flow', () => {
     const savedRoot = await loadRootConfig(paths.configFile);
     const savedProfile = savedRoot?.profiles.codex;
     expect(savedProfile).toBeDefined();
+    expect(savedProfile!.subagents?.sandboxPath).toBe(advanced && writable && process.platform === 'linux' ? '/usr/bin/bwrap' : undefined);
     expect(savedProfile!.subagents).toMatchObject({
       mode: 'auto',
       routeMode: 'follow-cc-switch',

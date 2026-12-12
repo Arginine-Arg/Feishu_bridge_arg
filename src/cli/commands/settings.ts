@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import * as p from '@clack/prompts';
 import { normalizeProviderRecovery, type ProviderRecoveryConfig } from '../../config/provider-recovery';
 import {
@@ -691,6 +691,7 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
   // same provider/model candidates as a read-only side and reviewer.
   let allowWriteWorkers = currentSubagents.allowWriteWorkers;
   let defaultAccess = currentSubagents.defaultAccess ?? 'workspace-write';
+  let sandboxPath = currentSubagents.sandboxPath;
   let privateWorkspaceLocalOnly = currentSubagents.privateWorkspaceLocalOnly !== false;
   const currentLocalRoute = rawProfile.subagents?.localRoute;
   let localBaseUrl = currentLocalRoute?.baseUrl ?? '';
@@ -896,6 +897,16 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     });
     assertPrompt(argsText);
     if (argsText.trim()) mcpArgs = parseStringArray(argsText, 'MCP 参数');
+    if (process.platform === 'linux') {
+      const path = await p.text({
+        message: '子代理 Bubblewrap 可执行文件（绝对路径；留空自动选择）',
+        initialValue: sandboxPath ?? '',
+        placeholder: '/usr/bin/bwrap',
+        validate: input => input?.trim() && !isAbsolute(input.trim()) ? '请输入绝对路径，或留空' : undefined,
+      });
+      assertPrompt(path);
+      sandboxPath = path.trim() || undefined;
+    }
   }
 
   let nextRouteMap: BrokerRouteMap | undefined;
@@ -954,6 +965,7 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     `子代理模型：${selectedModelSummary}`,
     `子代理权限：${allowWriteWorkers ? '可读写并执行命令' : '只读'}；默认=${defaultAccess}；` +
     `私有工作区=${privateWorkspaceLocalOnly ? '仅本机线路' : '允许第三方'}；本机线路=${localBaseUrl || '(未启用)'}`,
+    ...(process.platform === 'linux' ? [`子代理 Bubblewrap：${sandboxPath ?? '自动选择'}`] : []),
     `Key：${credentialText}`,
     `子代理 Web Search：${webSearch === 'auto'
       ? `按 provider 能力（当前 ${diagnostics.webSearch.effective}）`
@@ -1071,6 +1083,7 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
         webSearch,
         allowWriteWorkers,
         defaultAccess,
+        sandboxPath,
         privateWorkspaceLocalOnly,
         ...(localBaseUrl
           ? { localRoute: { baseUrl: localBaseUrl, ...(localModel ? { model: localModel } : {}) } }
@@ -1278,6 +1291,7 @@ function formatSnapshot(snapshot: SettingsSnapshot): string {
     `subagent default access=${snapshot.subagents.config.defaultAccess ?? 'workspace-write'}` +
       ` privateWorkspaceLocalOnly=${snapshot.subagents.config.privateWorkspaceLocalOnly !== false}` +
       ` localRoute=${snapshot.subagents.config.localRoute?.baseUrl ?? '(disabled)'}`,
+    `subagent sandbox=${snapshot.subagents.config.sandboxPath ?? '(auto)'}`,
     `Broker tools=${diagnostics.modelTools.brokerWired ? 'wired' : 'degraded'}` +
       ` namespace=${diagnostics.modelTools.namespace}` +
       ` native=${diagnostics.modelTools.nativeToolPolicy}` +

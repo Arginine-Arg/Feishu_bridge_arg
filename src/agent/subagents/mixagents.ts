@@ -74,6 +74,7 @@ export interface MixAgentsBrokerBackendOptions {
 export class MixAgentsBrokerBackend implements SubagentBackend {
   readonly id = 'mixagents' as const;
   private client?: McpStdioClient;
+  private connecting?: Promise<McpStdioClient>;
   private launch: MixAgentsLaunchConfig;
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
@@ -293,7 +294,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     initialCursor: number,
   ): Promise<SideAgentResult> {
     // Waiting reads the mailbox; a replaced server resumes the same thread.
-    const client = await this.withClient(c => Promise.resolve(c), { retryable: true, signal });
+    await this.ensureClient();
     const startedAt = Date.now();
     const deadline = Date.now() + timeoutMs;
     const mailboxReconcileMs = Math.max(
@@ -315,12 +316,12 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
       if (this.supportsProgressEvents) {
         try {
           const waitMs = Math.min(5_000, remaining);
-          const progress = await client.callTool('read_agent_events', {
+          const progress = await this.withClient(client => client.callTool('read_agent_events', {
             agentId: agent.agentId,
             cursor,
             maxEvents: 200,
             waitMs,
-          }, { signal, timeoutMs: waitMs + 10_000 });
+          }, { signal, timeoutMs: waitMs + 10_000 }), { retryable: true, signal });
           const nextCursor = numberValue(progress.nextCursor);
           if (nextCursor !== undefined) cursor = nextCursor;
           if (progress.cursorExpired === true && !cursorGapReported) {
@@ -343,7 +344,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
             status === 'interrupted' ||
             now - lastMailboxReconcileAt >= mailboxReconcileMs
           ) {
-            snapshot = await this.readAgentMailboxSnapshot(client, agent.agentId, signal);
+            snapshot = await this.withClient(client => this.readAgentMailboxSnapshot(client, agent.agentId, signal), { retryable: true, signal });
             lastMailboxReconcileAt = now;
           }
           const snapshotStatus = snapshot ? sideStatus(snapshot.status) : undefined;
@@ -370,6 +371,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
         } catch (error) {
           if (error instanceof SubagentAgentNotFoundError) throw error;
           if (signal.aborted) throw abortError();
+          if (isConnectionLostError(error)) throw error;
           this.supportsProgressEvents = false;
           onProgress?.({
             type: 'notice',
@@ -379,10 +381,10 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
       }
       if (!snapshot) {
         const waitBudget = Math.max(1, Math.min(WAIT_REQUEST_MS, deadline - Date.now()));
-        const result = await client.callTool('wait_agent', {
+        const result = await this.withClient(client => client.callTool('wait_agent', {
           agentIds: [agent.agentId],
           timeoutMs: waitBudget,
-        }, { signal, timeoutMs: waitBudget + 10_000 }).catch(error => {
+        }, { signal, timeoutMs: waitBudget + 10_000 }), { retryable: true, signal }).catch(error => {
           throw translateToolError(error, agent.cwd);
         });
         snapshot = firstAgent(result);
@@ -441,17 +443,18 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
   ): Promise<SideAgentResult> {
     // Never replayed automatically: a resend could start a second turn. The
     // caller reconciles through the persisted idempotency record instead.
-    const client = await this.ensureClient();
+    await this.ensureClient();
     let cursor = 0;
     let hasPreSendCursor = false;
     if (this.supportsProgressEvents) {
-      const current = await client.callTool('read_agent_events', {
+      const current = await this.withClient(client => client.callTool('read_agent_events', {
         agentId: agent.agentId,
         cursor: 0,
         maxEvents: 0,
         waitMs: 0,
-      }, { signal, timeoutMs: 10_000 }).catch(error => {
+      }, { signal, timeoutMs: 10_000 }), { retryable: true, signal }).catch(error => {
         if (signal.aborted) throw abortError();
+        if (isConnectionLostError(error)) throw error;
         this.supportsProgressEvents = false;
         onProgress?.({
           type: 'notice',
@@ -472,6 +475,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
       }
     }
     try {
+      const client = await this.ensureClient();
       const sent = await client.callTool('send', {
         agentId: agent.agentId,
         message,
@@ -482,18 +486,17 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     } catch (error) {
       throw translateToolError(error, agent.cwd);
     }
-    return this.waitInternal(agent, signal, timeoutMs, onProgress, cursor);
+    try {
+      return await this.waitInternal(agent, signal, timeoutMs, onProgress, cursor);
+    } catch (error) {
+      throw new Error(`Follow-up was accepted but its result is unknown: ${redactSecrets(errorMessage(error))}`, { cause: error });
+    }
   }
 
   async interrupt(agent: SideAgent, signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw abortError();
-    // Interrupting an already-stopped agent is a no-op, so a lost connection
-    // can be retried against a fresh server.
-    const client = await this.withClient(c => Promise.resolve(c), { retryable: true, signal });
-    await client.callTool('interrupt_agent', { agentId: agent.agentId }, { timeoutMs: 30_000, signal })
-      .catch(() => {
-        // Interrupt is best effort; a missing agent needs no further cleanup.
-      });
+    await this.withClient(client => client.callTool('interrupt_agent', { agentId: agent.agentId }, { timeoutMs: 30_000, signal }),
+      { retryable: false, signal });
   }
 
   async close(agent: SideAgent, signal: AbortSignal): Promise<void> {
@@ -501,14 +504,25 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
   }
 
   async closeBackend(): Promise<void> {
+    await this.connecting?.catch(() => undefined);
     this.resetClient();
   }
 
   private async ensureClient(): Promise<McpStdioClient> {
+    if (this.connecting) return this.connecting;
     // A client whose process exited can never answer again; drop it so the
     // next call starts a new server instead of replaying the old exit reason.
     if (this.client?.closed) this.resetClient();
     if (this.client) return this.client;
+    this.connecting = this.startClient();
+    try {
+      return await this.connecting;
+    } finally {
+      this.connecting = undefined;
+    }
+  }
+
+  private async startClient(): Promise<McpStdioClient> {
     if (this.runtime) {
       validateRuntimeOverrides(this.runtime);
     } else if (this.launch.credentialMode === 'mixagents-managed') {
@@ -605,15 +619,14 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     operation: (client: McpStdioClient) => Promise<T>,
     options: { retryable: boolean; signal?: AbortSignal },
   ): Promise<T> {
-    const attempt = async (): Promise<T> => operation(await this.ensureClient());
+    const client = await this.ensureClient();
     try {
-      return await attempt();
+      return await operation(client);
     } catch (error) {
-      if (!options.retryable || !isConnectionLostError(error)) throw error;
+      if (!options.retryable || !(client.closed || isConnectionLostError(error))) throw error;
       if (options.signal?.aborted) throw error;
-      // The server process is gone; a fresh one reads the same config.
-      this.resetClient();
-      return await attempt();
+      if (this.client === client) this.resetClient();
+      return operation(await this.ensureClient());
     }
   }
 
@@ -918,7 +931,7 @@ function agentFromSnapshot(
     route: stringValue(value.route) ?? fallback.route,
     provider: stringValue(value.provider) ?? 'unknown',
     model: stringValue(value.model) ?? 'unknown',
-    access: fallback.access,
+    access: value.access === 'read-only' || value.access === 'workspace-write' ? value.access : fallback.access,
     cwd: fallback.cwd,
     scope: fallback.scope,
     backendId: 'mixagents',

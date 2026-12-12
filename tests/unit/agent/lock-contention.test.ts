@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -27,15 +27,22 @@ describe('sandbox probe caching', () => {
     const dir = await mkdtemp(join(tmpdir(), 'arg-bridge-probe-cache-'));
     temporary.push(dir);
     resetSandboxCache(dir);
-    const started = Date.now();
     const first = await selectSandbox(dir, { env: { ...process.env } });
-    const firstElapsed = Date.now() - started;
-    const secondStarted = Date.now();
     const second = await selectSandbox(dir, { env: { ...process.env } });
-    const secondElapsed = Date.now() - secondStarted;
-    console.log('PROBE first_ms', firstElapsed, 'cached_ms', secondElapsed);
-    // The second call must not re-probe the host.
-    expect(second).toBe(first);
-    expect(secondElapsed).toBeLessThan(Math.max(firstElapsed, 50));
+    if (process.platform === 'linux') expect(second).toBe(first);
+    else expect(first.reason).toBe('not-linux');
+  }, 120_000);
+
+  it.runIf(process.platform === 'linux')('re-probes replaced binaries without waiting for cache expiry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'arg-bridge-probe-refresh-'));
+    temporary.push(dir);
+    const configuredPath = join(dir, 'bwrap');
+    await writeFile(configuredPath, '#!/bin/sh\necho initial >&2\nexit 1\n', { mode: 0o700 });
+    const first = await selectSandbox(dir, { configuredPath });
+    expect(first.selected).toBeNull();
+    await writeFile(configuredPath, '#!/bin/sh\necho replaced >&2\nexit 1\n');
+    const next = await selectSandbox(dir, { configuredPath });
+    expect(next.fingerprint).not.toBe(first.fingerprint);
+    expect(next.probes[0]?.failure?.output).toContain('replaced');
   }, 120_000);
 });

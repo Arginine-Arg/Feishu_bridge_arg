@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_SUBAGENT_CONFIG } from '../../config/profile-schema';
 import { resolveAppPaths } from '../../config/app-paths';
 import { loadRootConfig } from '../../config/profile-store';
 import { resolveSubagents } from '../../agent/subagents/registry';
+import { OperationLedger, operationId as buildOperationId, requestHash as buildRequestHash } from '../../agent/subagents/operations';
+import { formatSandboxReport, selectSandbox, type SandboxSelection } from '../../agent/subagents/sandbox';
 import { inspectArtifactBrokerSocket, type ArtifactSocketStatus } from '../../bot/artifact-socket';
 import { formatArtifactStatus } from './attachments';
 import {
@@ -17,6 +20,8 @@ export interface DoctorOptions extends SettingsOptions {}
 export interface DoctorOptionsWithProbe extends DoctorOptions {
   probeRoute?: string;
   messages?: boolean;
+  sandbox?: boolean;
+  probeIdempotency?: boolean;
 }
 
 export interface DoctorReport {
@@ -76,6 +81,21 @@ export interface DoctorReport {
     startupVerification: 'not-run-by-default';
     command: string;
   };
+  sandbox?: {
+    status: 'pass' | 'fail' | 'not-applicable';
+    selected: string | null;
+    implementation: string | null;
+    appArmorUserNamespaces: string;
+    evidence: 'synthetic-bubblewrap-only';
+    candidates: SandboxSelection['probes'];
+    report: string;
+  };
+  idempotencyProbe?: {
+    status: 'pass' | 'fail';
+    executeClaims: number;
+    replayed: boolean;
+    error?: string;
+  };
   rsiFeedbackLoop: {
     configured: boolean;
     maxRepairRounds: number;
@@ -104,7 +124,9 @@ export interface DoctorReport {
 
 export async function runDoctor(options: DoctorOptionsWithProbe = {}): Promise<void> {
   if (options.messages) {
-    if (options.probeRoute !== undefined) throw new Error('--messages 是离线诊断，不能与 --probe-route 同时使用。');
+    if (options.probeRoute !== undefined || options.sandbox || options.probeIdempotency) {
+      throw new Error('--messages 是离线收件诊断，不能与 --probe-route、--sandbox 或 --probe-idempotency 同时使用。');
+    }
     const { runMessageDoctor } = await import('./message-doctor');
     return runMessageDoctor(options);
   }
@@ -119,6 +141,7 @@ export async function runDoctor(options: DoctorOptionsWithProbe = {}): Promise<v
         .map(check => `- [${check.status}] ${check.id}: ${check.message}`)
         .join('\n')}\n`,
     );
+    if (report.sandbox) process.stdout.write(`\n${report.sandbox.report}\n`);
   }
   if (report.status === 'error') process.exitCode = 1;
 }
@@ -333,6 +356,28 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
       ? 'explicit route probe covers worker startup; ordinary doctor remains non-paid'
       : 'not-run-by-default; use explicit `doctor --probe-route <id>` or E2E test',
   });
+  let sandboxReport: DoctorReport['sandbox'];
+  if (options.sandbox) {
+    sandboxReport = await probeSandbox(snapshot, options);
+    checks.push({
+      id: 'sandbox',
+      status: sandboxReport.status === 'not-applicable' ? 'warn' : sandboxReport.status,
+      message: sandboxReport.status === 'pass'
+        ? `selected=${sandboxReport.selected} implementation=${sandboxReport.implementation}`
+        : sandboxReport.report.split('\n')[0] ?? 'sandbox probe failed',
+    });
+  }
+  let idempotencyProbe: DoctorReport['idempotencyProbe'];
+  if (options.probeIdempotency) {
+    idempotencyProbe = await probeIdempotency(appPaths.profileDir);
+    checks.push({
+      id: 'idempotency',
+      status: idempotencyProbe.status,
+      message: idempotencyProbe.status === 'pass'
+        ? `one claim, replay=${idempotencyProbe.replayed}`
+        : idempotencyProbe.error ?? 'idempotency probe failed',
+    });
+  }
   checks.push({
     id: 'route-generation',
     status: diagnostics.selectedRoute.id ? 'pass' : 'warn',
@@ -499,9 +544,71 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
       reviewerRequired: true,
     },
     rsi: snapshot.rsi.status,
+    ...(sandboxReport ? { sandbox: sandboxReport } : {}),
+    ...(idempotencyProbe ? { idempotencyProbe } : {}),
     ...(probe ? { probe } : {}),
     checks,
   };
+}
+
+async function probeSandbox(
+  snapshot: SettingsSnapshot,
+  options: DoctorOptionsWithProbe,
+): Promise<NonNullable<DoctorReport['sandbox']>> {
+  const env = options.env ?? process.env;
+  const paths = resolveAppPaths({ rootDir: env.LARK_CHANNEL_HOME, profile: snapshot.profile });
+  try {
+    const profile = (await loadRootConfig(paths.configFile))?.profiles[snapshot.profile];
+    const selection = await selectSandbox(join(paths.profileDir, 'structured'), {
+      env,
+      configuredPath: snapshot.subagents.config.sandboxPath,
+      codexBin: profile?.codex?.binaryPath ?? env.CODEX_BINARY?.trim() ?? 'codex',
+      force: true,
+    });
+    return {
+      status: selection.reason === 'not-linux' ? 'not-applicable' : selection.selected ? 'pass' : 'fail',
+      selected: selection.selected?.path ?? null,
+      implementation: selection.selected?.implementation ?? null,
+      appArmorUserNamespaces: selection.appArmorUserNamespaces,
+      evidence: 'synthetic-bubblewrap-only',
+      candidates: selection.probes,
+      report: formatSandboxReport(selection),
+    };
+  } catch (error) {
+    return {
+      status: 'fail',
+      selected: null,
+      implementation: null,
+      appArmorUserNamespaces: 'unknown',
+      evidence: 'synthetic-bubblewrap-only',
+      candidates: [],
+      report: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function probeIdempotency(profileDir: string): Promise<NonNullable<DoctorReport['idempotencyProbe']>> {
+  let root: string | undefined;
+  try {
+    await mkdir(profileDir, { recursive: true, mode: 0o700 });
+    const directory = await mkdtemp(join(profileDir, '.doctor-idempotency-'));
+    root = directory;
+    const operation = buildOperationId({ principal: 'doctor', threadId: 'probe', tool: 'spawn_agent', key: 'probe' });
+    const hash = buildRequestHash({ tool: 'spawn_agent', args: { task: 'synthetic probe' } });
+    const claims = await Promise.all(Array.from({ length: 20 }, () => new OperationLedger(directory).claim({
+      operationId: operation, tool: 'spawn_agent', requestHash: hash,
+    })));
+    const executeClaims = claims.filter(item => item.kind === 'execute').length;
+    if (!executeClaims) throw new Error('no operation claim was granted');
+    const response = { success: true, text: '{"probe":true}' };
+    await new OperationLedger(directory).update(operation, { status: 'completed', response });
+    const replay = await new OperationLedger(directory).claim({ operationId: operation, tool: 'spawn_agent', requestHash: hash });
+    return { status: executeClaims === 1 && replay.kind === 'replay' ? 'pass' : 'fail', executeClaims, replayed: replay.kind === 'replay' };
+  } catch (error) {
+    return { status: 'fail', executeClaims: 0, replayed: false, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function probeSubagentRoute(

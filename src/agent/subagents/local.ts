@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { spawnProcess } from '../../platform/spawn';
+import { stripProxyEnv } from '../../platform/network-env';
 import { redactSecrets } from './mcp-client';
 import {
+  SubagentAgentNotFoundError,
   SubagentUnavailableError,
   type SideAgent,
   type SideAgentInput,
@@ -79,15 +81,8 @@ interface LocalRun {
  * leave the machine. The route reports `local: true`, which is what makes a
  * private workspace eligible for it.
  *
- * Sandbox boundary, verified against codex-cli 0.170:
- * - The model call is made by the `codex` process itself and is never
- *   sandboxed, so a read-only worker reaches the loopback runtime as-is.
- * - Commands the worker runs are sandboxed. `workspace-write` denies every
- *   socket by default, loopback included, so a write worker that must reach the
- *   local runtime needs `sandbox_workspace_write.network_access=true`. With it,
- *   only the host loopback route resolves; external egress stays blocked.
- * - `read-only` has no equivalent switch, which is why only write workers are
- *   given one.
+ * Model HTTP requests originate outside the command sandbox. The loopback
+ * inference service must be trusted; command networking stays disabled.
  */
 export class LocalWorkspaceBackend implements SubagentBackend {
   readonly id = 'mixagents' as const;
@@ -99,18 +94,34 @@ export class LocalWorkspaceBackend implements SubagentBackend {
   async listRoutes(signal: AbortSignal): Promise<SubagentRoute[]> {
     if (signal.aborted) throw new Error('子代理请求已取消');
     const baseUrl = this.options.baseUrl;
-    const available = Boolean(baseUrl) && Boolean(this.options.binary);
+    let loopback = false;
+    if (baseUrl) {
+      try {
+        assertLoopback(baseUrl);
+        loopback = true;
+      } catch {
+        loopback = false;
+      }
+    }
+    const available = Boolean(baseUrl) && Boolean(this.options.binary) && loopback;
     return [{
       id: LOCAL_ROUTE_ID,
-      description: 'Runs the worker on this host; workspace files are never sent to a third-party model.',
+      description: available
+        ? 'Runs the worker on this host; workspace files are never sent to a third-party model.'
+        : 'Disabled until a loopback-only local runtime is configured.',
       provider: 'local',
       model: this.options.model ?? 'local',
       maxAccess: 'workspace-write',
       available,
-      missingEnvironment: available ? [] : ['ARG_BRIDGE_LOCAL_BASE_URL'],
-      tags: ['local', 'private-safe'],
+      missingEnvironment: available
+        ? []
+        : [
+            ...(!baseUrl ? ['ARG_BRIDGE_LOCAL_BASE_URL'] : []),
+            ...(baseUrl && !loopback ? ['ARG_BRIDGE_LOCAL_BASE_URL_LOOPBACK_ONLY'] : []),
+          ],
+      tags: baseUrl && !loopback ? ['local'] : ['local', 'private-safe'],
       backend: 'workspace-local',
-      local: true,
+      local: !baseUrl || loopback,
       source: 'broker-config',
     }];
   }
@@ -217,7 +228,7 @@ export class LocalWorkspaceBackend implements SubagentBackend {
         ];
     const child = spawnProcess(this.options.binary, args, {
       cwd,
-      env: { ...(this.options.env ?? process.env) },
+      env: stripProxyEnv(this.options.env ?? process.env),
       // Never inherit stdin: an inherited pipe would make codex read the task
       // twice and append a `<stdin>` block to the prompt.
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -260,11 +271,12 @@ export class LocalWorkspaceBackend implements SubagentBackend {
       '-c', `model_providers.local.base_url=${JSON.stringify(baseUrl)}`,
       '-c', 'model_providers.local.wire_api="responses"',
       '-c', 'model_provider="local"',
-      // The model runtime lives on loopback, which the sandbox denies by
-      // default. This flag re-enables sockets, but external egress stays
-      // blocked, so the worker can reach the local model and nothing else.
+      '-c', 'web_search="disabled"',
+      '-c', 'features.multi_agent=false',
+      '-c', 'features.multi_agent_v2=false',
+      '-c', 'features.plugins=false',
       ...(sandbox === 'workspace-write'
-        ? ['-c', 'sandbox_workspace_write.network_access=true']
+        ? ['-c', 'sandbox_workspace_write.network_access=false']
         : []),
     ];
   }
@@ -338,8 +350,8 @@ export class LocalWorkspaceBackend implements SubagentBackend {
     }
   }
 
-  async send(agent: SideAgent, message: string, signal: AbortSignal): Promise<SideAgentResult> {
-    if (signal.aborted) return { status: 'running' };
+  async send(agent: SideAgent, message: string, signal: AbortSignal, timeoutMs?: number): Promise<SideAgentResult> {
+    signal.throwIfAborted();
     // A worker whose process is gone (Bridge restart, crash) is resumed from
     // its Codex thread instead of being reported as missing forever.
     let entry = this.runs.get(agent.agentId);
@@ -350,29 +362,26 @@ export class LocalWorkspaceBackend implements SubagentBackend {
         child: null,
         output: '',
         error: '',
-        status: 'running',
+        status: 'interrupted',
         exit: null,
         message: '',
         threadId: agent.threadId,
       };
       this.runs.set(agent.agentId, entry);
     }
-    // A new turn never runs beside the previous one; an unfinished run is
-    // cancelled first so two turns cannot write the same workspace.
     if (entry.status === 'running' || entry.status === 'starting') {
-      await this.interrupt(agent, signal);
-      await entry.exit?.catch(() => undefined);
+      throw new Error('Local worker is still executing. Wait for it or explicitly interrupt it before sending another task.');
     }
     entry.output = '';
     entry.error = '';
     entry.exit = this.start(entry, message, agent.cwd, agent.access, Boolean(entry.threadId));
-    const outcome = await entry.exit;
-    return { ...this.result(entry), status: outcome?.status ?? entry.status };
+    return this.wait(agent, signal, timeoutMs);
   }
 
   async interrupt(agent: SideAgent, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return;
+    signal.throwIfAborted();
     const entry = this.runs.get(agent.agentId);
+    if (!entry) throw new SubagentAgentNotFoundError(agent.agentId);
     if (!entry?.child) return;
     entry.child.kill('SIGTERM');
     // A worker that ignores SIGTERM must not survive cancellation.

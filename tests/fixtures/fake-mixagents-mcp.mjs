@@ -75,6 +75,7 @@ try {
   // First run.
 }
 state.processStarts = Number(state.processStarts ?? 0) + 1;
+state.processId = process.pid;
 const omitGeneratedOnce =
   process.env.FAKE_MIXAGENTS_OMIT_GENERATED_ROUTE_ONCE === '1' &&
   state.processStarts === 1;
@@ -186,6 +187,10 @@ async function handleTool(name, args, id) {
   const delayMs = Number(process.env.FAKE_MIXAGENTS_DELAY_MS ?? 0);
   if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
   state.calls.push({ tool: name, arguments: args });
+  if (process.env.FAKE_MIXAGENTS_EXIT_ONCE === name && state.processStarts === 1) {
+    await persist();
+    process.exit(0);
+  }
   if (name === 'routes') {
     await persist();
     return tool(id, { routes: state.routes });
@@ -217,6 +222,10 @@ async function handleTool(name, args, id) {
     };
     queueTextEvents(agent, agent.lastMessage);
     state.agents[agentId] = agent;
+    if (process.env.FAKE_MIXAGENTS_DROP_SPAWN_REPLY === '1') {
+      await persist();
+      process.exit(0);
+    }
     await persist();
     return tool(id, agentPayload(agent));
   }
@@ -245,11 +254,16 @@ async function handleTool(name, args, id) {
     agent.lastMessage = `followup:${args.message}`;
     queueTextEvents(agent, agent.lastMessage);
     await persist();
+    if (process.env.FAKE_MIXAGENTS_DROP_SEND_REPLY === '1') process.exit(0);
     return tool(id, agentPayload(agent));
   }
   if (name === 'read_agent_events') {
     const cursor = Number(args?.cursor ?? 0);
     const maxEvents = Math.min(500, Math.max(0, Number(args?.maxEvents ?? 100)));
+    if (process.env.FAKE_MIXAGENTS_LOSE_FOLLOWUP_MAILBOX === '1' && maxEvents > 0 && agent.lastMessage.startsWith('followup:')) {
+      await persist();
+      return tool(id, { agentId, status: 'not_found', events: [] });
+    }
     const events = maxEvents === 0
       ? []
       : agent.events.filter(event => event.seq > cursor).slice(0, maxEvents);

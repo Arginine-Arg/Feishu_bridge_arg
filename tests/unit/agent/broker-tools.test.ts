@@ -587,6 +587,7 @@ describe('Bridge Broker dynamic tools', () => {
       'spawn_agent',
       { task: 'delegate me' },
       expect.any(AbortSignal),
+      { turnId: 'turn-1', callId: 'call-1' },
     );
     expect(rpc.respond).toHaveBeenCalledWith(17, {
       contentItems: [{ type: 'inputText', text: 'worker result' }],

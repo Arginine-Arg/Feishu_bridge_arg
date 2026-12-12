@@ -57,6 +57,7 @@ import {
   type WriteAuthorization,
 } from '../subagents/broker-tools';
 import { redactSecrets } from '../subagents/mcp-client';
+import { managedSandboxEnv } from '../subagents/sandbox';
 import {
   SubagentAgentNotFoundError,
   subagentRouteFingerprint,
@@ -920,6 +921,7 @@ export class StructuredAdapter implements AgentAdapter {
       namespace,
       auditFile: join(this.options.profileDir, 'structured', 'subagent-authorizations.jsonl'),
       sandboxStateDir: join(this.options.profileDir, 'structured'),
+      codexBin: this.id === 'codex' ? this.options.binary : undefined,
       getConfig: () => this.currentSubagentsConfig(),
       runtimeResolver: async () => {
         const config = await this.currentSubagentsConfig();
@@ -993,7 +995,7 @@ export class StructuredAdapter implements AgentAdapter {
     );
     const backend = new MixAgentsBrokerBackend(
       config,
-      {
+      await managedSandboxEnv(join(this.options.profileDir, 'structured'), {
         ...(this.options.env ?? process.env),
         ...buildLarkChannelEnv(this.options.larkChannel),
         ...(state.artifactSocketPath && state.artifactToken
@@ -1003,7 +1005,7 @@ export class StructuredAdapter implements AgentAdapter {
               ARG_BRIDGE_ARTIFACT_TOKEN: state.artifactToken,
             }
           : {}),
-      },
+      }, config.sandboxPath, this.id === 'codex' ? this.options.binary : undefined),
       runtime,
     );
     state.backend = backend;

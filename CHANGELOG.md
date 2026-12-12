@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.27.3
+
+- Verify Linux Bubblewrap with real user/network namespace, filesystem, hash readback, and denied-write checks. Select a passing implementation for Bridge-managed workers, or fail closed with diagnostics; never widen the sandbox. `settings` exposes `subagents.sandboxPath` and `doctor --sandbox` shows the probe evidence.
+- Deduplicate Broker spawn, follow-up, queue, interrupt, and close across clients and processes. Keep separate durable operation records and shared worker identities. A lost result is pending or unknown, never a reason to resend. Retain existing operation logs across upgrades.
+- Recover dead Broker connections for queries without replaying dispatches. Align the settings and doctor route with model-visible worker dispatch, and add the offline ledger check `doctor --probe-idempotency`.
+- Verify both read-only and workspace-write in real Codex dual-client release tests using a local Responses fixture. Stabilize tmux disconnect and interrupt readiness tests.
+
 ## 1.27.2
 
 - Cache the bubblewrap probe per process as well as on disk. Every controller operation resolves a backend, so without this a single test run probed the host once per call — each probe spawns several real restricted commands — and a slower CI runner timed out. A failed probe is not memoized, so the next caller retries.

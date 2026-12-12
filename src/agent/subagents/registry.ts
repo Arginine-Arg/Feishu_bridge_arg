@@ -11,6 +11,7 @@ import {
   materializeCcSwitchBrokerRuntime,
 } from '../../integrations/cc-switch-provider';
 import { log } from '../../core/logger';
+import { managedSandboxEnv } from './sandbox';
 import {
   mergeRuntimeRoutes,
   MixAgentsBrokerBackend,
@@ -121,10 +122,17 @@ export async function resolveSubagents(input: ResolveSubagentInput): Promise<Res
         healthFile: generated.healthFile,
       };
     }
-    backend = new MixAgentsBrokerBackend(config, env, runtime);
+    const workerEnv = await managedSandboxEnv(
+      input.stateDir ?? defaultGeneratedRuntimeDir(env),
+      env,
+      config.sandboxPath,
+      input.codexBin,
+    );
+    backend = new MixAgentsBrokerBackend(config, workerEnv, runtime);
     routes = await backend.listRoutes(input.signal);
     routes = mergeRuntimeRoutes(routes, runtime?.route);
   } catch (error) {
+    if (error instanceof SubagentUnavailableError && error.code === 'sandbox_unavailable') throw error;
     const message = errorMessage(error);
     await backend?.closeBackend?.().catch(() => {});
     const unavailable = error instanceof SubagentUnavailableError

@@ -587,9 +587,16 @@ profile, so nothing has to be retyped per turn:
 | 带 `.arg-bridge-private` 标记的工作区是否强制只用本机线路？ | `privateWorkspaceLocalOnly` | Keeps a private workspace off third-party routes. |
 | 本机执行地址 | `localRoute.baseUrl` | Loopback runtime for the `workspace-local` route. |
 | 本机运行时提供的标识 | `localRoute.model` | Model served by that runtime. |
+| Linux Bubblewrap 路径 | `sandboxPath` | Optional absolute path. Leave empty to auto-select a verified binary. |
 
 `arg-bridge settings --json` reports the effective values as
 `subagent default access`, `privateWorkspaceLocalOnly` and `localRoute`.
+
+### Linux diagnostics and duplicate-delivery recovery
+
+`arg-bridge doctor --profile codex --sandbox --json` reports each tested Bubblewrap executable, kernel/AppArmor evidence, filesystem/hash checks, and the selected path. The synthetic probe does not prove the model or a given worker turn ran; `--probe-route <id>` is a separate, explicit generation check. Worker output reports probe evidence separately from permission. A failed probe stops Linux worker startup without elevating access.
+
+`arg-bridge doctor --profile codex --probe-idempotency --json` tests concurrent local claims and replay without spawning a worker. The release gate separately checks 20 independent processes and two actual Codex clients against a synthetic loopback provider. Upgrade both clients before reconnecting to a shared thread. Repeat an identical request with the same key; `idempotency_conflict` means its payload differs. A deadline leaves the existing worker handle intact, and `operation_unknown` needs reconciliation rather than a new dispatch.
 
 ### A requested write is rejected, never downgraded
 
@@ -766,8 +773,8 @@ Result:
 }
 ```
 
-Without that exact authorization the same call fails with
-`write_authorization_required` and creates no worker.
+With `allowWriteWorkers=true`, the route may also grant write access without a
+per-turn directive. If supplied, the directive must match or no worker is created.
 
 **3. Private data — workspace-local route**
 
@@ -791,7 +798,7 @@ Result:
   "provider": "local",
   "requested_access": "workspace-write",
   "route_max_access": "workspace-write",
-  "authorization_status": "authorized",
+  "authorization_status": "not-required",
   "effective_access": "workspace-write",
   "local_data_boundary": true,
   "data_leaves_host": false

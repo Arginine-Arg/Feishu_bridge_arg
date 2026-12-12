@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -288,6 +288,10 @@ describe('local route and private workspaces', () => {
     const result = await tool.call('spawn_agent', { task: 'inspect', route: 'magpie-read' });
     expect(result.success).toBe(false);
     expect(parse(result).error.code).toBe('private_workspace_requires_local_route');
+    const nested = join(root, 'analysis');
+    await mkdir(nested);
+    const nestedResult = await tool.call('spawn_agent', { task: 'inspect', route: 'magpie-read', workspace: nested });
+    expect(parse(nestedResult).error.code).toBe('private_workspace_requires_local_route');
     await tool.close();
   });
 
@@ -475,6 +479,9 @@ describe('local route isolation', () => {
       binary: 'codex',
       baseUrl: 'https://api.example.test/v1',
     });
+    const [route] = await backend.listRoutes(AbortSignal.timeout(1000));
+    expect(route).toMatchObject({ available: false, local: false });
+    expect(route?.tags).not.toContain('private-safe');
     await expect(backend.createOrReuse({
       route: localRoute,
       task: 'train',

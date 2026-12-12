@@ -35,6 +35,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap tmux
           # Keep subprocess-heavy tmux fixtures below the hosted runner's
           # process and terminal-transition contention limits.
           pnpm build:broker
@@ -102,6 +104,7 @@ jobs:
           node-version: 24
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: npm install -g @deepseek-ai/dsh@0.2.2-rc.1 --no-fund --no-audit
       - run: pnpm build:broker
       - run: pnpm exec vitest run tests/process/dsh-structured.test.ts

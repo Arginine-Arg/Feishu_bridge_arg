@@ -35,10 +35,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install DeepSeek Harness test runtime
+      - name: Install Linux test runtimes
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap tmux
           npm install -g @deepseek-ai/dsh@0.2.2-rc.1 --no-fund --no-audit
 
       - name: Test source (Linux)
@@ -50,15 +50,14 @@ jobs:
           pnpm exec vitest run --maxWorkers=2 --minWorkers=1
           node scripts/run-vendored-broker-tests.mjs
 
-      - name: Verify Codex restart, reattach and provider rebind
+      - name: Verify Codex sandbox, dual clients and reattach
         shell: bash
         env:
           ARG_BRIDGE_TEST_NATIVE_CODEX: '1'
         run: |
-          sudo apt-get install -y tmux
           npm install --prefix "$RUNNER_TEMP/native-codex" --no-fund --no-audit @openai/codex@0.170.0
           export ARG_BRIDGE_TEST_CODEX_BINARY="$RUNNER_TEMP/native-codex/node_modules/.bin/codex"
-          pnpm exec vitest run --maxWorkers=1 tests/process/codex-{restart-attached,reopen-bound}-tmux.test.ts
+          pnpm exec vitest run --maxWorkers=1 tests/process/broker-dual-client.test.ts tests/process/codex-{restart-attached,reopen-bound}-tmux.test.ts
           ARG_BRIDGE_NATIVE_BRIDGE_E2E=1 pnpm exec vitest run --maxWorkers=1 tests/process/codex-native-websocket-rebind.test.ts
 
       - name: Verify types

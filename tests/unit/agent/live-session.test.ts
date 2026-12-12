@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/pro
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../src/agent/types';
 import {
   cleanTerminalOutput,
@@ -2708,9 +2708,14 @@ setInterval(() => {}, 1000);
       attached = spawn(
         'script',
         ['-q', '-c', `stty rows 40 cols 120; exec tmux -S ${socketPath} attach -t ${sessionName}`, '/dev/null'],
-        { detached: true, stdio: 'ignore', env: { ...process.env, TERM: 'xterm-256color' } },
+        { detached: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, TERM: 'xterm-256color' } },
       );
+      let rendered = '';
+      attached.stdout!.setEncoding('utf8').on('data', chunk => {
+        rendered = `${rendered}${chunk}`.slice(-16_384);
+      });
       await waitForTmuxClient(socketPath, true, 3_000);
+      await vi.waitFor(() => expect(rendered).toContain('reply:first:turn=1'), { timeout: 5_000 });
       expect(spawnSync('tmux', ['-S', socketPath, 'list-clients', '-F', '#{client_width}x#{client_height}'], {
         encoding: 'utf8',
       }).stdout.trim()).toBe('120x40');
@@ -2732,9 +2737,7 @@ setInterval(() => {}, 1000);
         ).toBe(0);
         await waitForTmuxClient(socketPath, false, 1_000);
       }
-      // Let tmux finish the client transition and the long-lived helper publish
-      // a post-disconnect capture before the next turn writes into the pane.
-      await testDelay(2_000);
+      await vi.waitFor(() => expect(attached!.exitCode ?? attached!.signalCode).not.toBeNull(), { timeout: 5_000 });
       await pool.release(scopeKey, 'attached-client-disconnected');
 
       expect(
@@ -2767,7 +2770,10 @@ setInterval(() => {}, 1000);
       );
       expect(starts).toBe('start\n');
     } finally {
-      if (attached) terminateAttachClient(attached, 'SIGTERM');
+      if (attached) {
+        terminateAttachClient(attached, 'SIGTERM');
+        attached.stdin?.destroy();
+      }
       await pool.closeAll();
       spawnSync('tmux', ['-S', socketPath, 'kill-server'], { stdio: 'ignore' });
     }

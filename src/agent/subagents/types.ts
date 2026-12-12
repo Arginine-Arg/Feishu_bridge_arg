@@ -178,6 +178,7 @@ export type SubagentErrorCode =
   | 'authorization_task_mismatch'
   | 'authorization_session_mismatch'
   | 'local_route_unavailable'
+  | 'sandbox_unavailable'
   | 'private_workspace_requires_local_route';
 
 export class SubagentUnavailableError extends Error {
