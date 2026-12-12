@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.27.1",
+  version: "1.27.2",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -18424,7 +18424,19 @@ function candidateFingerprint(candidates) {
 function sandboxStateFile(stateDir) {
   return join37(stateDir, SANDBOX_STATE_FILE);
 }
+var processSelections = /* @__PURE__ */ new Map();
 async function selectSandbox(stateDir, options = {}) {
+  if (options.force) return selectSandboxUncached(stateDir, options);
+  const cached = processSelections.get(stateDir);
+  if (cached) return cached;
+  const pending = selectSandboxUncached(stateDir, options).catch((error) => {
+    processSelections.delete(stateDir);
+    throw error;
+  });
+  processSelections.set(stateDir, pending);
+  return pending;
+}
+async function selectSandboxUncached(stateDir, options = {}) {
   const env = options.env ?? process.env;
   const now = options.now?.() ?? Date.now();
   const candidates = await discoverSandboxCandidates(options);

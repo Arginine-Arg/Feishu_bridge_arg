@@ -307,7 +307,38 @@ function sandboxStateFile(stateDir: string): string {
  * upgrade, a Codex update or a replaced binary invalidates it automatically
  * without waiting for the TTL.
  */
+/**
+ * Probes already resolved in this process, keyed by state directory.
+ *
+ * Many controllers share one profile, and each probe spawns several real
+ * restricted commands. Without this, twenty controllers in one process would
+ * probe the host twenty times and a slow runner could time out.
+ */
+const processSelections = new Map<string, Promise<SandboxSelection>>();
+
 export async function selectSandbox(
+  stateDir: string,
+  options: SandboxProbeOptions = {},
+): Promise<SandboxSelection> {
+  if (options.force) return selectSandboxUncached(stateDir, options);
+  const cached = processSelections.get(stateDir);
+  if (cached) return cached;
+  const pending = selectSandboxUncached(stateDir, options).catch(error => {
+    // A failed probe must not be memoized; the next caller retries.
+    processSelections.delete(stateDir);
+    throw error;
+  });
+  processSelections.set(stateDir, pending);
+  return pending;
+}
+
+/** Drops the in-process cache; used by tests and by an explicit re-probe. */
+export function resetSandboxCache(stateDir?: string): void {
+  if (stateDir) processSelections.delete(stateDir);
+  else processSelections.clear();
+}
+
+async function selectSandboxUncached(
   stateDir: string,
   options: SandboxProbeOptions = {},
 ): Promise<SandboxSelection> {

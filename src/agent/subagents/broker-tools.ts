@@ -927,6 +927,8 @@ export class BrokerToolController implements BrokerToolHost {
     // An explicitly requested local route runs on its own backend; it must not
     // be resolved through the third-party Broker runtime.
     if (requestedRoute === LOCAL_ROUTE_ID) {
+      // A local worker runs on this host, so it does need the selected
+      // implementation ahead of any broken bundled binary.
       const localBackend = this.ensureLocalBackend(config.localRoute, await this.sandboxEnv());
       const localRoutes = await localBackend.listRoutes(signal);
       const route = localRoutes.find(item => item.id === LOCAL_ROUTE_ID);
@@ -1136,6 +1138,9 @@ export class BrokerToolController implements BrokerToolHost {
     const combinedKey = `${key}:${runtimeKey}`;
     if (this.backend && this.backendConfigKey === combinedKey) return this.backend;
     if (this.backend) await this.backend.closeBackend?.().catch(() => {});
+    // The Broker starts its worker as a local `codex app-server` child, so the
+    // worker's sandbox is applied on this host and the selected bubblewrap
+    // must win on PATH here too.
     const childEnv = await this.sandboxEnv();
     this.backend = this.options.backendFactory
       ? this.options.backendFactory(config, childEnv)

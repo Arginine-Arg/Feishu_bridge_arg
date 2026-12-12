@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.27.2
+
+- Cache the bubblewrap probe per process as well as on disk. Every controller operation resolves a backend, so without this a single test run probed the host once per call — each probe spawns several real restricted commands — and a slower CI runner timed out. A failed probe is not memoized, so the next caller retries.
+- Keep injecting the selected implementation for Broker workers. A Broker worker runs as a local `codex app-server` child, so its sandbox is applied on this host and the PATH prefix is what fixes the broken bundled binary.
+
 ## 1.27.1
 
 - Stop probing bubblewrap on every worker spawn. The probe runs several real restricted commands per candidate, so a spawn blocked on it made the tool suite depend on the host and time out on a slower runner. A backend start still probes; until then the capability is reported as `not-probed` instead of a guess.
