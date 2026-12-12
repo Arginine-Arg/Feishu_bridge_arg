@@ -7,7 +7,7 @@ import { dirname } from 'node:path';
 import { writeFileAtomic } from '../../platform/atomic-write';
 import { isTransientProviderError } from '../../config/provider-recovery';
 import type { SubagentConfig, SubagentMixAgentsConfig } from '../../config/profile-schema';
-import { McpStdioClient, McpToolError, redactSecrets } from './mcp-client';
+import { McpRequestError, McpStdioClient, McpToolError, redactSecrets } from './mcp-client';
 import {
   SubagentAgentNotFoundError,
   SubagentUnavailableError,
@@ -170,8 +170,11 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
   }
 
   private async listRoutesOnce(signal: AbortSignal): Promise<SubagentRoute[]> {
-    const client = await this.ensureClient();
-    const result = await client.callTool('routes', {}, { timeoutMs: 30_000, signal });
+    // Listing routes has no side effect, so a lost server can be replaced.
+    const result = await this.withClient(
+      client => client.callTool('routes', {}, { timeoutMs: 30_000, signal }),
+      { retryable: true, signal },
+    );
     const raw = Array.isArray(result.routes) ? result.routes : [];
     return raw.flatMap((entry): SubagentRoute[] => {
       if (!isRecord(entry)) return [];
@@ -253,6 +256,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     ) {
       return input.existing;
     }
+    // Never replayed: the worker may already be running on the lost server.
     const client = await this.ensureClient();
     const result = await client.callTool('spawn_agent', {
       route: input.route.id,
@@ -288,7 +292,8 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     onProgress: SideAgentProgressHandler | undefined,
     initialCursor: number,
   ): Promise<SideAgentResult> {
-    const client = await this.ensureClient();
+    // Waiting reads the mailbox; a replaced server resumes the same thread.
+    const client = await this.withClient(c => Promise.resolve(c), { retryable: true, signal });
     const startedAt = Date.now();
     const deadline = Date.now() + timeoutMs;
     const mailboxReconcileMs = Math.max(
@@ -434,6 +439,8 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     timeoutMs = DEFAULT_TOTAL_WAIT_MS,
     onProgress?: SideAgentProgressHandler,
   ): Promise<SideAgentResult> {
+    // Never replayed automatically: a resend could start a second turn. The
+    // caller reconciles through the persisted idempotency record instead.
     const client = await this.ensureClient();
     let cursor = 0;
     let hasPreSendCursor = false;
@@ -480,7 +487,9 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
 
   async interrupt(agent: SideAgent, signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw abortError();
-    const client = await this.ensureClient();
+    // Interrupting an already-stopped agent is a no-op, so a lost connection
+    // can be retried against a fresh server.
+    const client = await this.withClient(c => Promise.resolve(c), { retryable: true, signal });
     await client.callTool('interrupt_agent', { agentId: agent.agentId }, { timeoutMs: 30_000, signal })
       .catch(() => {
         // Interrupt is best effort; a missing agent needs no further cleanup.
@@ -496,6 +505,9 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
   }
 
   private async ensureClient(): Promise<McpStdioClient> {
+    // A client whose process exited can never answer again; drop it so the
+    // next call starts a new server instead of replaying the old exit reason.
+    if (this.client?.closed) this.resetClient();
     if (this.client) return this.client;
     if (this.runtime) {
       validateRuntimeOverrides(this.runtime);
@@ -580,6 +592,29 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
     this.client?.close();
     this.client = undefined;
     this.supportsProgressEvents = false;
+  }
+
+  /**
+   * Runs one MCP operation, rebuilding a dead server once.
+   *
+   * Only `retryable` operations may run again: a query has no side effect, so
+   * a lost connection is safe to replay. A dispatch is never replayed here,
+   * because the worker may already have started.
+   */
+  private async withClient<T>(
+    operation: (client: McpStdioClient) => Promise<T>,
+    options: { retryable: boolean; signal?: AbortSignal },
+  ): Promise<T> {
+    const attempt = async (): Promise<T> => operation(await this.ensureClient());
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!options.retryable || !isConnectionLostError(error)) throw error;
+      if (options.signal?.aborted) throw error;
+      // The server process is gone; a fresh one reads the same config.
+      this.resetClient();
+      return await attempt();
+    }
   }
 
   private emitProgressEvents(
@@ -955,6 +990,13 @@ function translateToolError(error: unknown, cwd: string): Error {
     return safe;
   }
   return new Error(redactSecrets(String(error)));
+}
+
+/** True when the MCP server process is gone rather than the call failing. */
+export function isConnectionLostError(error: unknown): boolean {
+  if (error instanceof McpRequestError) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return /MCP server exited|MCP client closed|EPIPE|ECONNRESET|write after end|stdin.*closed/iu.test(message);
 }
 
 function abortError(): Error {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.27.0
+
+- Select a working bubblewrap for Bridge-managed workers. Every candidate on the host — the system package, the Codex-bundled binary and anything on PATH — is probed with real restricted commands (user namespace, network namespace, writable bind mount, boundary enforcement) and the first implementation that passes is used. On a host where the Codex-bundled `bwrap` cannot map uids, workers now run on the working system binary instead of failing every command.
+- Put the selected implementation first on PATH for Bridge-managed child processes only. The user's PATH and installed binaries are never modified, and no sandbox is ever silently widened.
+- Cache the probe per profile, keyed by the candidate set, so a system upgrade, a Codex update or a replaced binary invalidates it automatically. Report every rejected candidate with its failing check, and give concrete repair guidance when none passes.
+- Add `subagents.sandboxPath` to `arg-bridge settings` → 高级参数 for an explicit implementation path.
+- Stop duplicate execution when the Feishu bridge and a native terminal subscribe to the same Codex thread. The App Server delivers one `item/tool/call` to every connection, so each client used to spawn its own worker and the last writer won. Side-effecting calls are now claimed atomically across processes: only the claim owner dispatches, and every other client replays the owner's result.
+- Key the cross-process claim on profile, thread, tool and the caller's idempotency key, falling back to the App Server call id so the same event is recognized even when the model supplies no key. A key reused with different task, workspace or access reports `idempotency_conflict` instead of dispatching.
+- Persist operation id, worker id, thread id, status, task summary hash and result in `structured/broker-operations.json`, and refuse to blindly re-dispatch an operation whose result is unknown after a crash.
+- Add real execution capability fields to worker results: `sandbox_implementation`, `sandbox_executable`, `sandbox_probe_status`, `can_execute_commands`, `can_write_workspace`, `read_only_enforced`, `network_policy`, `execution_ready` and `last_verified_at`. A granted permission is no longer reported as a proven capability.
+- Recover a dead MixAgents MCP server instead of replaying its exit reason forever. A stale client is detected and rebuilt, queries are retried once against the fresh server, and dispatches are never replayed automatically.
+
 ## 1.26.1
 
 - Update the DSH worker test for the new default write access. It still asserted that a write without an authorization must be rejected; it now asserts that a mismatched authorization is rejected and that an unannotated write is granted. No runtime behaviour changes.

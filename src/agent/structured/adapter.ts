@@ -919,6 +919,7 @@ export class StructuredAdapter implements AgentAdapter {
       },
       namespace,
       auditFile: join(this.options.profileDir, 'structured', 'subagent-authorizations.jsonl'),
+      sandboxStateDir: join(this.options.profileDir, 'structured'),
       getConfig: () => this.currentSubagentsConfig(),
       runtimeResolver: async () => {
         const config = await this.currentSubagentsConfig();

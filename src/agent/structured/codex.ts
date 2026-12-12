@@ -901,7 +901,16 @@ export class CodexStructuredSession implements StructuredSession {
       };
     } else {
       const tool = typeof params.tool === 'string' ? params.tool : '';
-      result = await this.brokerTools.call(tool, params.arguments, this.toolAbort.signal);
+      // The same event reaches every client subscribed to this thread, so the
+      // App Server call id is what lets the controller recognize it as one
+      // operation instead of two.
+      const callId = typeof params.callId === 'string' ? params.callId : undefined;
+      this.brokerTools.setCallId?.(callId);
+      try {
+        result = await this.brokerTools.call(tool, params.arguments, this.toolAbort.signal);
+      } finally {
+        this.brokerTools.setCallId?.(undefined);
+      }
     }
     try {
       this.rpc.respond(id, {

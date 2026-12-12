@@ -161,6 +161,21 @@ export class McpStdioClient {
     return result.structuredContent ?? {};
   }
 
+  /**
+   * True once the server process is gone or the client was closed.
+   *
+   * A caller holding a stale client must be able to see this and rebuild,
+   * instead of replaying the first exit reason forever.
+   */
+  get closed(): boolean {
+    return this.closedError !== undefined;
+  }
+
+  /** Why the connection ended, for diagnostics and retry classification. */
+  get closedReason(): Error | undefined {
+    return this.closedError;
+  }
+
   request(
     method: string,
     params: Record<string, unknown>,

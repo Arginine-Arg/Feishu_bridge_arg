@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, join, parse, relative } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative } from 'node:path';
 import type { SubagentAccess, SubagentConfig } from '../../config/profile-schema';
 import { loadBrokerRouteMap } from '../../integrations/broker-routes';
 import { readCcSwitchState } from '../../integrations/cc-switch';
 import { writeFileAtomic } from '../../platform/atomic-write';
+import { log } from '../../core/logger';
 import { bindThreadArtifactDelivery, readThreadArtifactDelivery } from '../artifact-context';
 import type { ArtifactDeliveryEnv } from '../lark-channel-env';
 import {
@@ -17,6 +18,13 @@ import { redactSecrets } from './mcp-client';
 import { selectSubagentRoute } from './registry';
 import { dataBoundary, decideAccess, recordAuthorization } from './authorization';
 import { LOCAL_ROUTE_ID, LocalWorkspaceBackend } from './local';
+import { sandboxEnvironment, selectSandbox, type SandboxSelection } from './sandbox';
+import {
+  OperationLedger,
+  operationId as buildOperationId,
+  requestHash as buildRequestHash,
+  taskSummaryHash as buildTaskSummaryHash,
+} from './operations';
 import {
   SubagentAgentNotFoundError,
   SubagentUnavailableError,
@@ -38,6 +46,15 @@ export const BROKER_TOOL_VERSION = 1;
 export const DEFAULT_BROKER_TOOL_NAMESPACE = 'arg_bridge';
 
 const MAX_TASK_BYTES = 128 * 1024;
+
+/**
+ * Tools that change state. Only these are claimed across processes; a pure
+ * query must stay freely callable from every client.
+ */
+const SIDE_EFFECTING_TOOLS = new Set(['spawn_agent', 'followup_task']);
+/** How long a losing client waits for the owning process to finish. */
+const OPERATION_WAIT_MS = 30_000;
+const OPERATION_POLL_MS = 100;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_QUEUED_MESSAGES = 16;
 const MAX_QUEUED_BYTES = 256 * 1024;
@@ -74,10 +91,31 @@ export interface BrokerToolHost {
   readonly specs: DynamicToolNamespaceSpec[];
   call(tool: string, args: unknown, signal?: AbortSignal): Promise<DynamicToolCallResult>;
   setWriteAuthorization?(authorization: WriteAuthorization | undefined): void;
+  /** App Server call id for the request currently being handled. */
+  setCallId?(callId: string | undefined): void;
   refreshArtifactDelivery?(
     artifact: ArtifactDeliveryEnv | undefined,
   ): Promise<void>;
   close(): Promise<void>;
+}
+
+/**
+ * What the worker can actually do in this environment.
+ *
+ * A granted permission is not a proven capability: a route may allow writes
+ * while the sandbox cannot start. These fields come from the real bubblewrap
+ * probe, so a caller can tell "authorized" from "able to execute".
+ */
+export interface ExecutionCapability {
+  sandbox_implementation: string | null;
+  sandbox_executable: string | null;
+  sandbox_probe_status: 'usable' | 'unusable' | 'not-probed';
+  can_execute_commands: boolean;
+  can_write_workspace: boolean;
+  read_only_enforced: boolean;
+  network_policy: 'sandboxed-loopback' | 'sandboxed-none' | 'host';
+  execution_ready: boolean;
+  last_verified_at: string | null;
 }
 
 export interface BrokerWorkerProjection {
@@ -98,6 +136,7 @@ export interface BrokerWorkerProjection {
   local_data_boundary: boolean;
   data_leaves_host: boolean;
   data_boundary_notice: string;
+  capability: ExecutionCapability;
   workspace: string;
   status: string;
   result: string | null;
@@ -136,6 +175,8 @@ interface BrokerWorkerRecord {
   queuedMessages: string[];
   /** Permission layers recorded at spawn time. */
   decision?: AccessDecision;
+  /** Real execution capability observed when the worker was created. */
+  capability?: ExecutionCapability;
   backend?: SubagentBackend;
   artifactToken?: string;
 }
@@ -171,6 +212,24 @@ export interface BrokerToolControllerOptions {
   onEvent?: (event: 'worker_started' | 'worker_completed' | 'worker_failed', worker: BrokerWorkerProjection) => void;
   /** Append-only JSONL record of every write authorization decision. */
   auditFile?: string;
+  /** Directory for the cached bubblewrap probe. */
+  sandboxStateDir?: string;
+  /**
+   * Stable principal for cross-process idempotency. Two clients on the same
+   * thread must resolve to the same value, so it must not contain a
+   * client-specific scope or PID.
+   */
+  principal?: string;
+  /** Explicit bubblewrap path from settings; wins over discovery. */
+  sandboxPath?: string;
+  /**
+   * Returns the App Server call id for the request being handled. It
+   * deduplicates the same event delivered to several clients when the model
+   * did not supply an idempotency_key.
+   */
+  callId?: () => string | undefined;
+  /** Extra Codex resource directories that may hold a bundled bwrap. */
+  codexResourceDirs?: string[];
 }
 
 /**
@@ -198,11 +257,16 @@ export class BrokerToolController implements BrokerToolHost {
   private readonly namespace: string;
   private closed = false;
   private writeAuthorization?: WriteAuthorization;
+  private currentCallId?: string;
+  private sandbox?: SandboxSelection;
+  private sandboxPromise?: Promise<SandboxSelection>;
+  private readonly ledger: OperationLedger;
 
   constructor(private readonly options: BrokerToolControllerOptions) {
     this.env = { ...(options.env ?? process.env) };
     this.namespace = options.namespace ?? DEFAULT_BROKER_TOOL_NAMESPACE;
     this.specs = brokerToolSpecs(this.namespace);
+    this.ledger = new OperationLedger(dirname(options.stateFile));
     this.loadState();
   }
 
@@ -250,34 +314,33 @@ export class BrokerToolController implements BrokerToolHost {
       );
       if (artifact) await this.refreshArtifactDelivery(artifact);
       const record = isRecord(args) ? args : {};
-      const idempotencyKey = optionalString(record.idempotency_key, 'idempotency_key', 200);
-      if (idempotencyKey) {
-        const cached = this.completedCalls.get(idempotencyKey);
-        if (cached) {
-          return cached.tool === tool
-            ? cached.response
-            : failure(`idempotency_key ${idempotencyKey} was already used by ${cached.tool}`);
-        }
-        const running = this.inFlightCalls.get(`${tool}\0${idempotencyKey}`);
-        if (running) return await running;
+      // The App Server delivers one call to every connection subscribed to the
+      // thread, so identity must come from the request itself: an explicit
+      // idempotency_key when present, otherwise the call id the App Server
+      // assigned to this exact event.
+      const key = optionalString(record.idempotency_key, 'idempotency_key', 200)
+        ?? this.options.callId?.()
+        ?? this.currentCallId;
+      if (!key || !SIDE_EFFECTING_TOOLS.has(tool)) {
+        return await this.dispatch(tool, record, signal ?? neverAbortSignal());
       }
+      const operationId = buildOperationId({
+        principal: this.options.principal ?? 'arg-bridge',
+        threadId: this.options.threadId,
+        tool,
+        key,
+      });
+      // Same-process concurrency shares one execution, so both callers observe
+      // the identical result rather than a second dispatch.
+      const inFlight = this.inFlightCalls.get(operationId);
+      if (inFlight) return await inFlight;
 
-      const operation = this.dispatch(tool, record, signal ?? neverAbortSignal());
-      if (!idempotencyKey) return await operation;
-      const operationKey = `${tool}\0${idempotencyKey}`;
-      this.inFlightCalls.set(operationKey, operation);
+      const operation = this.runClaimed(tool, record, signal ?? neverAbortSignal(), operationId);
+      this.inFlightCalls.set(operationId, operation);
       try {
-        const response = await operation;
-        this.completedCalls.set(idempotencyKey, {
-          tool,
-          response,
-          createdAt: Date.now(),
-        });
-        this.pruneIdempotency();
-        await this.persist();
-        return response;
+        return await operation;
       } finally {
-        this.inFlightCalls.delete(operationKey);
+        this.inFlightCalls.delete(operationId);
       }
     } catch (error) {
       // Preserve the stable error code and structured details. A rejected
@@ -294,6 +357,10 @@ export class BrokerToolController implements BrokerToolHost {
 
   setWriteAuthorization(authorization: WriteAuthorization | undefined): void {
     this.writeAuthorization = authorization;
+  }
+
+  setCallId(callId: string | undefined): void {
+    this.currentCallId = callId;
   }
 
   async refreshArtifactDelivery(
@@ -421,6 +488,9 @@ export class BrokerToolController implements BrokerToolHost {
         ...spawnPreview(resolved.route, workspace, decision),
       }, null, 2));
     }
+    // The capability fields must reflect a real probe, so run it before the
+    // worker exists rather than reporting an unverified guess.
+    await this.sandboxEnv();
     const worker = await this.createWorker({
       name: requestedName,
       task,
@@ -762,6 +832,7 @@ export class BrokerToolController implements BrokerToolHost {
       });
     }
     const record: BrokerWorkerRecord = {
+      capability: capabilityFromSandbox(this.sandbox, input.access),
       logicalName: input.name,
       logicalPath: `/root/${input.name}`,
       agent,
@@ -856,7 +927,7 @@ export class BrokerToolController implements BrokerToolHost {
     // An explicitly requested local route runs on its own backend; it must not
     // be resolved through the third-party Broker runtime.
     if (requestedRoute === LOCAL_ROUTE_ID) {
-      const localBackend = this.ensureLocalBackend(config.localRoute);
+      const localBackend = this.ensureLocalBackend(config.localRoute, await this.sandboxEnv());
       const localRoutes = await localBackend.listRoutes(signal);
       const route = localRoutes.find(item => item.id === LOCAL_ROUTE_ID);
       if (!route?.available) {
@@ -906,19 +977,148 @@ export class BrokerToolController implements BrokerToolHost {
     return { backend, route: selection.route, routes: visibleRoutes };
   }
 
-  private ensureLocalBackend(localRoute?: SubagentConfig['localRoute']): SubagentBackend {
+  private ensureLocalBackend(
+    localRoute?: SubagentConfig['localRoute'],
+    env: NodeJS.ProcessEnv = this.env,
+  ): SubagentBackend {
     if (this.localBackend) return this.localBackend;
     // The profile is authoritative; the environment remains a fallback for
     // deployments that configure the runtime outside the profile.
-    const baseUrl = localRoute?.baseUrl?.trim() || this.env.ARG_BRIDGE_LOCAL_BASE_URL?.trim();
-    const model = localRoute?.model?.trim() || this.env.ARG_BRIDGE_LOCAL_MODEL?.trim();
+    const baseUrl = localRoute?.baseUrl?.trim() || env.ARG_BRIDGE_LOCAL_BASE_URL?.trim();
+    const model = localRoute?.model?.trim() || env.ARG_BRIDGE_LOCAL_MODEL?.trim();
     this.localBackend = new LocalWorkspaceBackend({
-      binary: this.env.CODEX_BINARY?.trim() || 'codex',
-      env: this.env,
+      binary: env.CODEX_BINARY?.trim() || 'codex',
+      env,
       ...(model ? { model } : {}),
       ...(baseUrl ? { baseUrl } : {}),
     });
     return this.localBackend;
+  }
+
+  /**
+   * Environment for a Bridge-managed child process.
+   *
+   * The selected bubblewrap is put first on PATH so Codex resolves it instead
+   * of a broken bundled copy. Only this child environment changes; the user's
+   * PATH and installed binaries are never touched.
+   */
+  private async sandboxEnv(): Promise<NodeJS.ProcessEnv> {
+    if (!this.sandboxPromise) {
+      this.sandboxPromise = selectSandbox(
+        this.options.sandboxStateDir ?? dirname(this.options.stateFile),
+        {
+          env: this.env,
+          ...(this.options.sandboxPath ? { configuredPath: this.options.sandboxPath } : {}),
+          ...(this.options.codexResourceDirs ? { codexResourceDirs: this.options.codexResourceDirs } : {}),
+        },
+      ).then(selection => {
+        this.sandbox = selection;
+        return selection;
+      }).catch(error => {
+        log.warn('agent', 'sandbox-probe-failed', {
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        this.sandboxPromise = undefined;
+        const fallback: SandboxSelection = {
+          selected: null,
+          probes: [],
+          pathPrefix: '',
+          reason: 'sandbox probe failed',
+          diagnostics: [error instanceof Error ? error.message : String(error)],
+          cachedAt: Date.now(),
+        };
+        this.sandbox = fallback;
+        return fallback;
+      });
+    }
+    return sandboxEnvironment(await this.sandboxPromise, this.env);
+  }
+
+  /**
+   * Claims one operation across processes and runs it exactly once.
+   *
+   * A caller that loses the claim never dispatches: it waits for the owner's
+   * record and replays the same response, so every client sees one worker and
+   * one result for one key.
+   */
+  private async runClaimed(
+    tool: string,
+    record: Record<string, unknown>,
+    signal: AbortSignal,
+    operationId: string,
+  ): Promise<DynamicToolCallResult> {
+    const claim = await this.ledger.claim({
+      operationId,
+      tool,
+      requestHash: buildRequestHash({ tool, args: record }),
+      ...(typeof record.task === 'string' ? { taskSummaryHash: buildTaskSummaryHash(record.task) } : {}),
+    });
+    if (claim.kind === 'replay') return claim.response;
+    if (claim.kind === 'conflict') {
+      return failure(JSON.stringify({
+        error: { code: 'idempotency_conflict', message: claim.reason },
+      }, null, 2));
+    }
+    if (claim.kind === 'wait') {
+      // Another process owns this operation. Wait for its result instead of
+      // dispatching a second worker.
+      const settled = await this.awaitOperation(operationId, signal);
+      if (settled) return settled.response;
+      return success(JSON.stringify({
+        deduplicated: true,
+        operation_id: claim.record.operationId,
+        status: claim.record.status === 'unknown' ? 'unknown' : 'pending',
+        worker_id: claim.record.workerId ?? null,
+        thread_id: claim.record.threadId ?? null,
+        message: claim.record.status === 'unknown'
+          ? 'A previous attempt started this operation and its result is unknown; reconcile with list_agents before retrying.'
+          : 'This operation is already running in another Bridge client; wait for it instead of dispatching again.',
+      }, null, 2));
+    }
+    const response = await this.dispatch(tool, record, signal);
+    await this.ledger.complete({
+      operationId,
+      response,
+      ...(this.lastWorkerIdentity() ?? {}),
+    });
+    return response;
+  }
+
+  /**
+   * Waits for another process to finish the same operation.
+   *
+   * Bounded on purpose: a client must not block forever on a peer that may
+   * have died. An unfinished operation is reported, never re-dispatched.
+   */
+  private async awaitOperation(
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<{ response: { success: boolean; text: string } } | undefined> {
+    const deadline = Date.now() + OPERATION_WAIT_MS;
+    while (Date.now() < deadline && !signal.aborted) {
+      const record = await this.ledger.get(operationId);
+      if (record?.status === 'completed' && record.response) return { response: record.response };
+      if (record?.status === 'failed' && record.response) return { response: record.response };
+      if (record?.status === 'unknown') return undefined;
+      await new Promise(resolve => setTimeout(resolve, OPERATION_POLL_MS));
+    }
+    return undefined;
+  }
+
+  /** Identity of the worker created by the most recent dispatch. */
+  private lastWorkerIdentity(): { workerId?: string; threadId?: string } | undefined {
+    const latest = [...this.workers.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (!latest) return undefined;
+    return {
+      workerId: latest.agent.agentId,
+      ...(latest.agent.threadId ? { threadId: latest.agent.threadId } : {}),
+    };
+  }
+
+  /** Last known sandbox selection, for reports and capability fields. */
+  sandboxSelection(): SandboxSelection | undefined {
+    return this.sandbox;
   }
 
   private async ensureBackend(config: SubagentConfig): Promise<SubagentBackend> {
@@ -936,9 +1136,10 @@ export class BrokerToolController implements BrokerToolHost {
     const combinedKey = `${key}:${runtimeKey}`;
     if (this.backend && this.backendConfigKey === combinedKey) return this.backend;
     if (this.backend) await this.backend.closeBackend?.().catch(() => {});
+    const childEnv = await this.sandboxEnv();
     this.backend = this.options.backendFactory
-      ? this.options.backendFactory(config, this.env)
-      : new MixAgentsBrokerBackend(config, this.env, runtime);
+      ? this.options.backendFactory(config, childEnv)
+      : new MixAgentsBrokerBackend(config, childEnv, runtime);
     this.backendConfigKey = combinedKey;
     return this.backend;
   }
@@ -1389,6 +1590,7 @@ function projectWorker(worker: BrokerWorkerRecord): BrokerWorkerProjection {
     local_data_boundary: boundary.local_data_boundary,
     data_leaves_host: boundary.data_leaves_host,
     data_boundary_notice: boundary.notice,
+    capability: worker.capability ?? unknownCapability(),
     workspace: worker.workspace,
     status: worker.agent.status,
     result: worker.result ?? null,
@@ -1399,6 +1601,52 @@ function projectWorker(worker: BrokerWorkerRecord): BrokerWorkerProjection {
 
 function workerKey(logicalName: string): string {
   return logicalName;
+}
+
+function unknownCapability(): ExecutionCapability {
+  return {
+    sandbox_implementation: null,
+    sandbox_executable: null,
+    sandbox_probe_status: 'not-probed',
+    can_execute_commands: false,
+    can_write_workspace: false,
+    read_only_enforced: false,
+    network_policy: 'host',
+    execution_ready: false,
+    last_verified_at: null,
+  };
+}
+
+/**
+ * Capability derived from the bubblewrap probe.
+ *
+ * A write-capable worker still needs a usable sandbox: without one it cannot
+ * run the command that would perform the write.
+ */
+function capabilityFromSandbox(
+  selection: SandboxSelection | undefined,
+  access: SubagentAccess,
+): ExecutionCapability {
+  const probe = selection?.selected;
+  if (!probe) {
+    return {
+      ...unknownCapability(),
+      sandbox_probe_status: selection ? 'unusable' : 'not-probed',
+    };
+  }
+  const canExecute = probe.restrictedExec;
+  return {
+    sandbox_implementation: probe.implementation,
+    sandbox_executable: probe.path,
+    sandbox_probe_status: 'usable',
+    can_execute_commands: canExecute,
+    can_write_workspace: canExecute && probe.filesystemMount && access === 'workspace-write',
+    // The probe writes inside its bind and confirms the rest stays read-only.
+    read_only_enforced: probe.restrictedExec,
+    network_policy: 'sandboxed-loopback',
+    execution_ready: canExecute,
+    last_verified_at: new Date(probe.checkedAt).toISOString(),
+  };
 }
 
 function parseAccess(value: unknown): SubagentAccess | undefined {

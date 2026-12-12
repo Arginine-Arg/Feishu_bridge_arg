@@ -186,6 +186,11 @@ export interface SubagentConfig {
   privateWorkspaceLocalOnly?: boolean;
   /** Loopback model runtime used by the workspace-local route. */
   localRoute?: SubagentLocalRouteConfig;
+  /**
+   * Explicit bubblewrap path for Bridge-managed workers. When unset, the
+   * implementation that passes the capability probe is selected automatically.
+   */
+  sandboxPath?: string;
   includeProgressSnapshot: boolean;
   reuse: 'scope-cwd';
   allowForkFallback: boolean;
@@ -621,6 +626,7 @@ function normalizeSubagents(input: unknown): SubagentConfig {
     defaultAccess: raw.defaultAccess === 'read-only' ? 'read-only' : 'workspace-write',
     privateWorkspaceLocalOnly: raw.privateWorkspaceLocalOnly !== false,
     ...(localRoute ? { localRoute } : {}),
+    ...(nonEmptyString(raw.sandboxPath) ? { sandboxPath: nonEmptyString(raw.sandboxPath)! } : {}),
     includeProgressSnapshot: raw.includeProgressSnapshot !== false,
     reuse: 'scope-cwd',
     allowForkFallback: raw.allowForkFallback !== false,
