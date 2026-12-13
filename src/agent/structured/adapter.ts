@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, mkdir, lstat, realpath, stat } from 'node:fs/promises';
+import { readFile, readdir, mkdir, lstat, realpath, rm, stat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { AsyncEventQueue } from '../event-queue';
 import { log, redactDiagnosticText } from '../../core/logger';
@@ -81,7 +81,8 @@ import { CodexStructuredSession } from './codex';
 import { latestTerminalReplyTurn, readTerminalReplyThread } from './terminal-relay';
 import { TerminalReplyDeliveryPaused, TerminalReplyOutbox, terminalReplyKey } from './terminal-reply-outbox';
 import { ClaudeStructuredSession } from './claude';
-import { DshStructuredSession } from '../dsh/session';
+import { DshStructuredSession, type DshModelChoice } from '../dsh/session';
+import { resolveDshRouteCatalog, resolveDshSelection, type DshModelChoiceView, type DshSelection } from '../dsh/provider';
 import { dshHome } from '../dsh/model-state';
 import { listDshNativePanes, RemoteDshPaneSession, resumedDshPane } from '../dsh/native-pane';
 import { DshTerminalReplies } from '../dsh/terminal-replies';
@@ -2867,6 +2868,24 @@ export class StructuredAdapter implements AgentAdapter {
           reason: 'active target is not a steerable Codex turn',
         };
       }
+      if (activeTarget instanceof RemoteDshPaneSession) {
+        if (detached || abort.signal.aborted) {
+          return { available: false, kind: 'run', reason: 'DSH turn is stopping or detached' };
+        }
+        // The bound terminal owns the turn and answers authoritatively when an
+        // injection is attempted; a refusal is reported as not sent.
+        return { available: true };
+      }
+      if (activeTarget instanceof DshStructuredSession) {
+        if (detached || abort.signal.aborted) {
+          return { available: false, kind: 'run', reason: 'DSH turn is stopping or detached' };
+        }
+        // Only a turn whose in-process steer channel is loaded can accept
+        // input; anything else must be reported as unavailable, never sent.
+        return activeTarget.steerable
+          ? { available: true }
+          : { available: false, kind: 'provider', reason: `DeepSeek Harness 当前轮次没有可用的中途注入通道；未提交消息。` };
+      }
       if (
         detached ||
         abort.signal.aborted ||
@@ -2875,7 +2894,7 @@ export class StructuredAdapter implements AgentAdapter {
         return {
           available: false,
           kind: 'run',
-          reason: this.id === 'dsh' ? 'DeepSeek Harness ACP 没有原子插入活动轮的接口；未提交消息。' : 'no active Codex turn to steer',
+          reason: 'no active Codex turn to steer',
         };
       }
       return activeTarget.steerCapability();
@@ -2887,6 +2906,20 @@ export class StructuredAdapter implements AgentAdapter {
         const capability = steerCapability();
         if (!capability.available) {
           return { status: 'unavailable', reason: capability.reason };
+        }
+        if (activeTarget instanceof RemoteDshPaneSession) {
+          const sent = await activeTarget.steer(request.text);
+          return sent
+            ? { status: 'steered' }
+            : { status: 'unavailable', reason: `DeepSeek Harness 当前轮次没有接受这次注入；未发送。` };
+        }
+        if (activeTarget instanceof DshStructuredSession) {
+          // An acknowledged injection is visible to the model from its next
+          // step. Anything else is reported as unavailable, never as sent.
+          const sent = await activeTarget.steer(request.text);
+          return sent
+            ? { status: 'steered' }
+            : { status: 'unavailable', reason: 'DSH turn no longer accepts steering' };
         }
         if (!(activeTarget instanceof CodexStructuredSession)) {
           return { status: 'unavailable', reason: 'no active Codex turn to steer' };
@@ -2901,6 +2934,91 @@ export class StructuredAdapter implements AgentAdapter {
     const directory = join(tmpdir(), `ab-view-${process.getuid?.() ?? 'user'}-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`);
     return new StructuredView(directory, key);
   }
+  /** Inject one message into this scope's running turn; never starts a turn. */
+  async steer(scope: string, cwd: string, text: string): Promise<boolean> {
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.steer(text);
+    if (session instanceof RemoteDshPaneSession) return session.steer(text);
+    void cwd;
+    return false;
+  }
+
+  /** Every account, model and reasoning level this chat may switch to. */
+  async modelChoices(scope: string, cwd: string): Promise<DshModelChoiceView> {
+    if (this.id !== 'dsh') throw new Error('此 profile 不支持跨账号模型选择。');
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.modelChoices();
+    if (session instanceof RemoteDshPaneSession) return session.modelChoices();
+    if (this.bindings.has(scope)) throw new Error('已绑定的 DSH 终端暂时无法读取模型目录；请稍后重试。');
+    const probe = new DshStructuredSession({
+      config: this.options.dsh ?? { binaryPath: this.options.binary },
+      cwd,
+      loadConfig: async () => (await this.reloadProfileConfig())?.dsh,
+      home: dshHome(this.options.profileDir, (this.options.dsh ?? { binaryPath: this.options.binary }).home),
+      env: { ...(this.options.env ?? process.env), ...buildLarkChannelEnv(this.options.larkChannel) },
+      onSessionId: async () => {},
+      loadModel: async () => undefined,
+      saveModel: async () => {},
+      loadSelection: () => this.loadDshSelection(scope, cwd),
+      saveSelection: selection => this.saveDshSelection(scope, cwd, selection),
+    });
+    try { return await probe.modelChoices(); } finally { await probe.close().catch(() => {}); }
+  }
+
+  /**
+   * Apply one picker choice. A running turn changes from its next model step;
+   * an idle chat keeps the choice for its next message.
+   */
+  async selectModel(scope: string, cwd: string, choice: DshModelChoice): Promise<{
+    applied: 'running' | 'next-turn';
+    selection: DshSelection;
+    adjustedEffort?: { requested: string; applied: string };
+  }> {
+    if (this.id !== 'dsh') throw new Error('此 profile 不支持跨账号模型选择。');
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.selectModel(choice);
+    if (session instanceof RemoteDshPaneSession) return session.selectModel(choice);
+    if (this.bindings.has(scope)) throw new Error('已绑定的 DSH 终端暂时无法切换模型；请稍后重试。');
+    const catalog = await resolveDshRouteCatalog(
+      (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
+      { ...(this.options.env ?? process.env), ...buildLarkChannelEnv(this.options.larkChannel) },
+    );
+    const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
+    await this.saveDshSelection(scope, cwd, selection);
+    return { applied: 'next-turn', selection, ...(adjustedEffort ? { adjustedEffort } : {}) };
+  }
+
+  private selectionFile(scope: string, cwd: string): string {
+    return `${this.stateFile(scope, cwd)}.selection.json`;
+  }
+
+  private async loadDshSelection(scope: string, cwd: string): Promise<DshSelection | undefined> {
+    try {
+      const stored: unknown = JSON.parse(await readFile(this.selectionFile(scope, cwd), 'utf8'));
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return undefined;
+      const value = stored as { routeId?: unknown; model?: unknown; effort?: unknown };
+      if (typeof value.routeId !== 'string' || typeof value.model !== 'string') return undefined;
+      return {
+        routeId: value.routeId,
+        model: value.model,
+        ...(typeof value.effort === 'string' ? { effort: value.effort as DshSelection['effort'] } : {}),
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return undefined;
+    }
+  }
+
+  private async saveDshSelection(scope: string, cwd: string, selection: DshSelection | undefined): Promise<void> {
+    const file = this.selectionFile(scope, cwd);
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    if (!selection) {
+      await rm(file, { force: true });
+      return;
+    }
+    await writeFileAtomic(file, JSON.stringify(selection), { mode: 0o600 });
+  }
+
   private stateFile(scope: string, cwd: string): string {
     return join(this.options.profileDir, 'structured', `${createHash('sha256').update(scope).update('\0').update(cwd).digest('hex')}.json`);
   }
@@ -3382,6 +3500,8 @@ export class StructuredAdapter implements AgentAdapter {
         },
         loadModel: async provider => models.get(provider),
         saveModel,
+        loadSelection: () => this.loadDshSelection(scope, cwd),
+        saveSelection: selection => this.saveDshSelection(scope, cwd, selection),
         closeBroker: async () => { await dshBroker?.close(); },
         broker: async run => {
           const config = await this.currentSubagentsConfig();

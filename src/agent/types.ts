@@ -200,6 +200,9 @@ export interface AgentBotIdentity {
   name?: string;
 }
 
+import type { DshModelChoice } from './dsh/session';
+import type { DshModelChoiceView, DshSelection } from './dsh/provider';
+
 export interface AgentAdapter {
   /** Resolve transport before intake/control handling for this scope. */
   forScope?(scopeId: string): AgentAdapter;
@@ -209,6 +212,16 @@ export interface AgentAdapter {
   structuredReady?: (scopeId: string) => boolean;
   structuredHistory?(scopeId: string, cwd: string): Promise<Array<{ id: string; updatedAt: number; current: boolean }>>;
   selectStructuredSession?(scopeId: string, cwd: string, id?: string): Promise<void>;
+  /** Accounts, models and reasoning levels this scope may switch to. */
+  modelChoices?(scopeId: string, cwd: string): Promise<DshModelChoiceView>;
+  /** Inject one message into this scope's running turn; never starts a turn. */
+  steer?(scopeId: string, cwd: string, text: string): Promise<boolean>;
+  /** Apply one picker choice; a running turn changes from its next model step. */
+  selectModel?(scopeId: string, cwd: string, choice: DshModelChoice): Promise<{
+    applied: 'running' | 'next-turn';
+    selection: DshSelection;
+    adjustedEffort?: { requested: string; applied: string };
+  }>;
   readonly id: string;
   readonly displayName: string;
   isAvailable(): Promise<boolean>;

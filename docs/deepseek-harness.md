@@ -40,8 +40,17 @@ routing groups. A Magpie account keeps the API Key in Magpie and points DSH at
 the local gateway. A routing group (`group/<name>`) lets Magpie switch among
 its members by its own rules. The same list is available to subagents.
 
-- `/model` fetches the selected provider's model catalog and lists the
-  available models. `/model <id>` selects a model for that chat and provider.
+- `/model` opens a cross-account card: the settings-selected cc-switch
+  account and the local Magpie gateway, with every model each exposes and the
+  reasoning levels that model offers. The effort list preselects the highest
+  level. Saving applies from the next model step of a running turn, or from
+  the next message of an idle chat. `/model <id>` still switches model
+  inside the current account.
+- `/steer <text>` injects a message into the running turn without stopping or
+  restarting it. The ACP and SDK profiles expose no injection method, so Bridge
+  loads a small plugin through the per-turn patch overlay that calls the agent
+  loop directly over two private pipes; the capability is reported only after
+  that plugin answers. A bound terminal's turn is steered through its owner.
 - `/status` reports the current session. `/stop` cancels the active turn.
   Approval cards and `/answer` resolve individual tool requests.
 - `/goal <objective>` starts a native Harness goal. `/goal status`, `/goal edit`,
@@ -98,5 +107,6 @@ Profile 默认使用独立 DSH 数据目录。`dsh.home` 可以指向已有 Harn
 ## 协议边界
 
 - 端到端验证使用 Linux、官方 Harness `0.2.2-rc.1` / `0.2.2-rc.5` 和本地合成模型。普通 `dsh web`、Desktop 和未被 Bridge 管理的 TUI 不能作为活动 pane 接管。
-- ACP 没有原地 `/steer` 接口；Bridge 会明确拒绝，不会私自排队、停止任务或开启新轮。模型重试由 Harness 负责；Codex 的 App Server 接管和恢复机制不会套用到 DSH。
+- ACP 和 SDK profile 都没有公开的原地 `/steer` 方法；Bridge 通过每轮的 patch 注入一个小插件，直接调用 agent loop 完成注入。插件未应答时 `/steer` 会明确拒绝，不会私自排队、停止任务或开启新轮。模型重试由 Harness 负责；Codex 的 App Server 接管和恢复机制不会套用到 DSH。
+- `/model` 卡片里的账号切换依赖本机 cc-switch 和 Magpie 网关；模型目录不可读时只显示可用的那一个账号。effort 等级来自网关公布的 `reasoning_levels`，未保存选择前不会改变实际请求。
 - DSH 的 tmux 绑定依赖本机 Unix socket；Windows 不支持此绑定。任务可以显式续跑，但进程被强制终止后不保证旧命令继续执行。

@@ -1228,8 +1228,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   const lifecycleScopes = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim())
     ? sideConversationScopesForChat(sideConversationByScope, msg.chatId, ['opening', 'closing'])
     : [];
+  const dshModelCard = controls.profileConfig.agentKind === 'dsh'
+    && /^\/model\s*$/iu.test(routedMsg.content.trim());
   const nativeModelCommand = controls.profileConfig.agentKind === 'dsh'
-    ? /^\/model(?:\s|$)/iu.test(routedMsg.content.trim())
+    ? /^\/model\s+\S/iu.test(routedMsg.content.trim())
     : routedMsg.content.trim() === '/model';
   if (agent.structuredControl && agent.id !== 'dsh' &&
       /^\/(?:reset|resume)(?:\s|$)|^\/new(?:\s*$|\s+(?!chat\b))/i.test(routedMsg.content.trim())) {
@@ -1240,7 +1242,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   }
 
   if (
-    nativeModelCommand &&
+    (nativeModelCommand || dshModelCard) &&
     !canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok
   ) {
     log.info('command', 'admin-deny', {

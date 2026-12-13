@@ -16,7 +16,7 @@ import {
  * address and the provider/model ids; keys never leave Magpie.
  */
 export const MAGPIE_ENV_KEY = 'MAGPIE_API_KEY';
-const MAGPIE_PLACEHOLDER_KEY = 'magpie';
+export const MAGPIE_PLACEHOLDER_KEY = 'magpie';
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 
 export interface MagpieGateway {
@@ -34,9 +34,24 @@ export interface MagpieProvider {
   router?: boolean;
 }
 
+/**
+ * One gateway model as Bridge sees it. `efforts` keeps the gateway's own
+ * level names, in the order the gateway lists them; an empty list means the
+ * gateway exposes no reasoning control for that model.
+ */
+export interface MagpieModel {
+  id: string;
+  /** Gateway display name, when it provides one. */
+  name?: string;
+  contextWindow: number | null;
+  efforts: string[];
+}
+
 export interface MagpieCatalog {
   gateway: MagpieGateway;
   providers: MagpieProvider[];
+  /** Every exposed model, including routing groups, with its reasoning levels. */
+  models: MagpieModel[];
   error?: string;
 }
 
@@ -113,12 +128,12 @@ async function fetchJson(
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-function modelIds(payload: unknown): Array<{ id: string; contextWindow: number | null }> {
+function gatewayModels(payload: unknown): MagpieModel[] {
   const data = payload && typeof payload === 'object'
     ? (payload as Record<string, unknown>).data ?? (payload as Record<string, unknown>).models
     : undefined;
   if (!Array.isArray(data)) return [];
-  const result: Array<{ id: string; contextWindow: number | null }> = [];
+  const result: MagpieModel[] = [];
   for (const item of data) {
     const id = typeof item === 'string'
       ? item
@@ -126,13 +141,20 @@ function modelIds(payload: unknown): Array<{ id: string; contextWindow: number |
         ? (item as Record<string, unknown>).id
         : undefined;
     if (!validSubagentModel(id)) continue;
-    const context = item && typeof item === 'object'
-      ? (item as Record<string, unknown>).context_window ??
-        (item as Record<string, unknown>).context_length
-      : undefined;
+    const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+    const context = record.context_window ?? record.context_length;
+    const levels = Array.isArray(record.reasoning_levels)
+      ? record.reasoning_levels
+      : Array.isArray(record.supported_reasoning_levels)
+        ? record.supported_reasoning_levels.map(entry =>
+          entry && typeof entry === 'object' ? (entry as Record<string, unknown>).effort : entry)
+        : [];
     result.push({
       id,
+      ...(typeof record.display_name === 'string' && record.display_name.trim() ? { name: record.display_name.trim() } : {}),
       contextWindow: typeof context === 'number' && context > 0 ? context : null,
+      efforts: [...new Set(levels.filter((level): level is string =>
+        typeof level === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(level)))],
     });
   }
   return result;
@@ -190,8 +212,10 @@ export async function readMagpieProviderCatalog(
   }
   let exposed: Array<{ id: string; contextWindow: number | null }> = [];
   let error: string | undefined;
+  let models: MagpieModel[] = [];
   try {
-    exposed = modelIds(await fetchJson(`${gateway.baseUrl}/models`, options));
+    models = gatewayModels(await fetchJson(`${gateway.baseUrl}/models`, options));
+    exposed = models;
   } catch (caught) {
     error = `Magpie 模型目录不可读：${caught instanceof Error ? caught.message : String(caught)}`;
   }
@@ -237,7 +261,17 @@ export async function readMagpieProviderCatalog(
       router: true,
     });
   }
-  return { gateway, providers, ...(error ? { error } : {}) };
+  return { gateway, providers, models, ...(error ? { error } : {}) };
+}
+
+/** Reasoning levels the gateway exposes for one exact model id. */
+export async function discoverMagpieEfforts(
+  modelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { fetch?: typeof fetch } = {},
+): Promise<string[]> {
+  const catalog = await readMagpieProviderCatalog(env, options);
+  return catalog.models.find(model => model.id === modelId)?.efforts ?? [];
 }
 
 export async function discoverMagpieModels(

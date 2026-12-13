@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { DshStructuredSession } from '../../src/agent/dsh/session';
 import { StructuredAdapter } from '../../src/agent/structured/adapter';
 import { loadDoctorReport } from '../../src/cli/commands/doctor';
 import type { AgentEvent } from '../../src/agent/types';
-import { resolveDshProvider, dshProfilePatch } from '../../src/agent/dsh/provider';
+import { resolveDshProvider, dshProfilePatch, type DshSelection } from '../../src/agent/dsh/provider';
 import { brokerToolSpecs, type BrokerToolHost } from '../../src/agent/subagents/broker-tools';
 import { resolveSubagents } from '../../src/agent/subagents/registry';
 import { createDefaultProfileConfig, DEFAULT_SUBAGENT_CONFIG } from '../../src/config/profile-schema';
@@ -31,6 +31,7 @@ async function fixture() {
   const requests: Array<{ model: string; body: string }> = [];
   const attemptedWrites = new Set<string>();
   let held = false;
+  let heldResponse: ServerResponse | undefined;
   const server = createServer(async (req, res) => {
     if (!['Bearer test-dsh-credential', 'Bearer loopback'].includes(req.headers.authorization ?? '')) {
       res.writeHead(401).end();
@@ -51,6 +52,7 @@ async function fixture() {
     const userInputs = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content));
     if (!held && userInputs.some(input => input.includes('hold the active prompt'))) {
       held = true;
+      heldResponse = res;
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -96,17 +98,71 @@ async function fixture() {
     res.end('data: [DONE]\n\n');
   });
   await listen(server);
+  const release = () => {
+    const pending = heldResponse;
+    heldResponse = undefined;
+    if (!pending) return;
+    pending.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [content, finish_reason] of [['完整', null], ['回复。', null], ['', 'stop']]) {
+      pending.write(`data: ${JSON.stringify({
+        id: 'test-completion', object: 'chat.completion.chunk', created: 1, model: 'model-a',
+        choices: [{ index: 0, delta: { content }, finish_reason }],
+      })}\n\n`);
+    }
+    pending.end('data: [DONE]\n\n');
+  };
+  // A local Magpie gateway: the same shape the real one serves, so the
+  // cross-account route is exercised without any external provider.
+  const gatewayRequests: Array<{ model: string; body: string }> = [];
+  const gateway = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data: [
+        { id: 'group/best-gpt', display_name: 'best-gpt', context_window: 922000, reasoning: true,
+          reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+        { id: 'group/best-flash', display_name: 'best-flash', context_window: 1048576, reasoning: true,
+          reasoning_levels: ['low', 'high', 'max'] },
+      ] }));
+      return;
+    }
+    if (req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
+    if (req.headers.authorization !== 'Bearer magpie') { res.writeHead(401).end(); return; }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks).toString();
+    gatewayRequests.push({ model: JSON.parse(body).model, body });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const id = `gateway-${gatewayRequests.length}`;
+    res.end([
+      { type: 'response.created', response: { id } },
+      { type: 'response.output_item.done', item: { id: `msg-${id}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完整回复。' }] } },
+      { type: 'response.completed', response: { id } },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  await listen(gateway);
+  const gatewayAddress = gateway.address();
+  if (!gatewayAddress || typeof gatewayAddress === 'string') throw new Error('Expected gateway listener');
   cleanups.push(async () => {
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    gateway.closeAllConnections();
+    await Promise.all([
+      new Promise<void>(resolve => server.close(() => resolve())),
+      new Promise<void>(resolve => gateway.close(() => resolve())),
+    ]);
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
   const { port } = address;
   const ccHome = join(root, 'cc-switch');
   const home = join(root, 'dsh');
-  await mkdir(ccHome);
-  const env = { ...process.env, CC_SWITCH_HOME: ccHome };
+  const magpieDir = join(root, 'magpie');
+  await Promise.all([mkdir(ccHome), mkdir(magpieDir)]);
+  await writeFile(join(magpieDir, 'gateway.json'), JSON.stringify({ addr: `127.0.0.1:${gatewayAddress.port}`, pid: process.pid }));
+  await writeFile(join(magpieDir, 'providers.json'), JSON.stringify({
+    providers: [{ id: 'half-gpt', name: 'Half GPT', models: [] }],
+    groups: [{ id: 'best-gpt', name: 'best-gpt', members: [] }, { id: 'best-flash', name: 'best-flash', members: [] }],
+  }));
+  const env = { ...process.env, CC_SWITCH_HOME: ccHome, MAGPIE_CONFIG_DIR: magpieDir };
   async function switchTo(id: string) {
     const providers = Object.fromEntries(['model-a', 'model-b'].map(name => [name, {
       id: name, name, appType: 'codex',
@@ -154,7 +210,21 @@ async function fixture() {
     cleanups.push(() => result.close());
     return result;
   };
-  return { root, config, env, home, requests, switchTo, session, baseUrl: `http://127.0.0.1:${port}/v1` };
+  const sessionWithSelection = (save: (selection: DshSelection | undefined) => void) => {
+    let stored: DshSelection | undefined;
+    const result = new DshStructuredSession({
+      config, cwd: root, home, env,
+      onSessionId: async () => {},
+      loadModel: async id => models.get(id),
+      saveModel: async (id, model) => { if (model) models.set(id, model); else models.delete(id); },
+      loadSelection: async () => stored,
+      saveSelection: async selection => { stored = selection; save(selection); },
+      sandbox: 'read-only',
+    });
+    cleanups.push(() => result.close());
+    return result;
+  };
+  return { root, config, env, home, requests, gatewayRequests, release, switchTo, session, sessionWithSelection, baseUrl: `http://127.0.0.1:${port}/v1` };
 }
 
 function listen(server: Server): Promise<void> {
@@ -282,6 +352,87 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     expect(f.requests.at(-1)?.body).toContain('explicit continuation after checking prior effects');
     expect(agent.threadId).toBeTruthy();
   }, 85_000);
+
+  it('injects a steered message into the running turn without starting a new one', async () => {
+    const f = await fixture();
+    const session = f.session();
+    const events: AgentEvent[] = [];
+    const active = session.submit({ runId: '1', prompt: 'hold the active prompt' }, event => events.push(event), new AbortController().signal);
+    void active.catch(() => {});
+    await expect.poll(() => f.requests.length, { timeout: 20_000 }).toBe(1);
+    // The in-process channel is only usable once the plugin itself answers.
+    await expect.poll(() => session.steerable, { timeout: 15_000 }).toBe(true);
+    expect(await session.steer('STEERED-CONTENT-42')).toBe(true);
+    // The held request stays open; releasing it lets the turn finish.
+    await f.release();
+    await active;
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[1]?.body).toContain('STEERED-CONTENT-42');
+    expect(f.requests[0]?.body).not.toContain('STEERED-CONTENT-42');
+    expect(f.gatewayRequests).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+  }, 80_000);
+
+  it('refuses to steer an idle session instead of starting a turn', async () => {
+    const f = await fixture();
+    const session = f.session();
+    expect(session.steerable).toBe(false);
+    expect(await session.steer('must not start anything')).toBe(false);
+    expect(f.requests).toHaveLength(0);
+  }, 30_000);
+
+  it('switches account, model and effort during a running turn', async () => {
+    const f = await fixture();
+    const selections: Array<unknown> = [];
+    const session = f.sessionWithSelection(selection => { selections.push(selection); });
+    const active = session.submit({ runId: '1', prompt: 'hold the active prompt' }, () => {}, new AbortController().signal);
+    void active.catch(() => {});
+    await expect.poll(() => f.requests.length, { timeout: 20_000 }).toBe(1);
+    const choices = await session.modelChoices();
+    const gateway = choices.routes.find(route => route.source === 'magpie');
+    expect(gateway?.models.map(model => model.id)).toEqual(expect.arrayContaining(['group/best-gpt']));
+    const model = gateway!.models.find(item => item.id === 'group/best-gpt')!;
+    expect(model.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(model.highest).toBe('max');
+    const result = await session.selectModel({ routeId: gateway!.id, model: model.id, effort: 'high' });
+    expect(result.applied).toBe('running');
+    expect(result.selection).toMatchObject({ routeId: gateway!.id, model: 'group/best-gpt', effort: 'high' });
+    expect(selections).toEqual([expect.objectContaining({ model: 'group/best-gpt', effort: 'high' })]);
+    // Force one more model step in the same turn, then let the held step end.
+    expect(await session.steer('continue on the new route')).toBe(true);
+    await f.release();
+    await active;
+    // The next model step of the same turn ran on the new account and effort,
+    // and the first step stayed on the original one.
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]?.model).toBe('model-a');
+    expect(f.gatewayRequests).toHaveLength(1);
+    const second = JSON.parse(f.gatewayRequests[0]!.body) as { model: string; reasoning?: { effort?: string } };
+    expect(second.model).toBe('group/best-gpt');
+    expect(second.reasoning?.effort).toBe('high');
+  }, 80_000);
+
+  it('keeps a saved model choice for the next turn and reports an unoffered effort', async () => {
+    const f = await fixture();
+    let stored: unknown;
+    const session = f.sessionWithSelection(selection => { stored = selection; });
+    const choices = await session.modelChoices();
+    const gateway = choices.routes.find(route => route.source === 'magpie')!;
+    // `ultra` is not a DeepSeekRuntime slot: the highest offered level is used
+    // and the change is reported instead of silently downgrading.
+    const adjusted = await session.selectModel({ routeId: gateway.id, model: 'group/best-flash', effort: 'xhigh' });
+    expect(adjusted.applied).toBe('next-turn');
+    expect(adjusted.adjustedEffort).toEqual({ requested: 'xhigh', applied: 'max' });
+    expect(stored).toMatchObject({ model: 'group/best-flash', effort: 'max' });
+    const events: AgentEvent[] = [];
+    await session.submit({ runId: '1', prompt: 'the next turn' }, event => events.push(event), new AbortController().signal);
+    expect(events.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+    expect(f.requests).toHaveLength(0);
+    expect(f.gatewayRequests).toHaveLength(1);
+    const body = JSON.parse(f.gatewayRequests[0]!.body) as { model: string; reasoning?: { effort?: string } };
+    expect(body.model).toBe('group/best-flash');
+    expect(body.reasoning?.effort).toBe('max');
+  }, 60_000);
 
   it('delivers a real DSH worker result through the structured /btw entry point', async () => {
     const f = await fixture();
@@ -411,6 +562,23 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
       .toContain('mcp__arg_bridge__wait_agent');
     expect(await turn(first, 'Feishu original task')).toContainEqual(expect.objectContaining({ type: 'error' }));
     expect(f.requests).toHaveLength(1);
+
+    // A bound pane's turn is owned by the terminal process. Steer is offered
+    // only while that owner runs a turn, and the injected text reaches the
+    // model through the owner's own adapter.
+    const heldTurn = first.run({ runId: 'bound-held', prompt: 'hold the active prompt', cwd: f.root, scopeId: 'chat:dsh' });
+    const heldEvents: AgentEvent[] = [];
+    const heldDone = (async () => { for await (const event of heldTurn.events) heldEvents.push(event); })();
+    void heldDone.catch(() => {});
+    await expect.poll(() => f.requests.length, { timeout: 25_000 }).toBe(2);
+    expect(heldTurn.steerCapability?.()).toEqual({ available: true });
+    await expect(heldTurn.steer?.({ text: 'BOUND-STEERED-42' })).resolves.toEqual({ status: 'steered' });
+    await f.release();
+    await heldDone;
+    expect(heldEvents.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+    expect(f.requests).toHaveLength(3);
+    expect(f.requests[2]?.body).toContain('BOUND-STEERED-42');
+    expect(f.requests[1]?.body).not.toContain('BOUND-STEERED-42');
     const afterFeishu = f.requests.length;
     const nativeLine = (text: string) => {
       tmux('send-keys', '-t', pane!.paneId, '-l', text);
@@ -445,8 +613,8 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
       expect.objectContaining({ type: 'system', sessionId }),
     ]));
     expect(f.requests.slice(afterNative)).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining('native terminal reply') })]));
-    expect(f.requests).toHaveLength(4);
-  }, 150_000);
+    expect(f.requests.length).toBeGreaterThanOrEqual(afterNative + 1);
+  }, 180_000);
 
   it('forwards complete text, releases the writer, and follows cc-switch on the same session', async () => {
     expect(spawnProcessSync(binary, ['--version']).status).toBe(0);

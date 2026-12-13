@@ -9,6 +9,8 @@ import { redactDiagnosticText } from '../../core/logger';
 import { isSafeTmuxSocket, tmuxAttachCommand, type TmuxPaneTarget } from '../tmux-control';
 import { sameTmuxPath } from '../structured/tmux-discovery';
 import type { StructuredSession } from '../structured/contracts';
+import type { DshModelChoice, DshModelSelectionResult } from './session';
+import type { DshModelChoiceView } from './provider';
 import type { AgentEvent, AgentRunOptions, LiveSessionDiagnostics } from '../types';
 
 const MAX_BODY = 1024 * 1024;
@@ -35,6 +37,12 @@ interface NativeHandler {
   command(input: string, emit: (event: AgentEvent) => void): Promise<void>;
   interrupt(runId?: string): Promise<boolean>;
   diagnostics(): Promise<LiveSessionDiagnostics>;
+  /** Accounts, models and reasoning levels the terminal owner can switch to. */
+  modelChoices?(): Promise<DshModelChoiceView>;
+  /** Apply one picker choice inside the terminal owner's own adapter. */
+  selectModel?(choice: DshModelChoice): Promise<DshModelSelectionResult>;
+  /** Inject one message into the owner's running turn. */
+  steer?(text: string): Promise<boolean>;
 }
 
 function registry(profileDir: string): string { return join(profileDir, 'structured', 'dsh-native-panes'); }
@@ -143,6 +151,22 @@ export async function openDshNativePane(profileDir: string, cwd: string, handler
           if (typeof command.input !== 'string' || !command.input.startsWith('/')) throw new Error('Invalid native control');
           await handler.command(command.input, event => frame(res, { event }));
           break;
+        case 'steer':
+          if (!handler.steer) throw new Error('DSH native 未提供中途注入');
+          if (typeof command.text !== 'string' || !command.text) throw new Error('Invalid native steer');
+          frame(res, { value: await handler.steer(command.text) });
+          break;
+        case 'models':
+          if (!handler.modelChoices) throw new Error('DSH native 未提供模型目录');
+          frame(res, { value: await handler.modelChoices() });
+          break;
+        case 'select-model': {
+          if (!handler.selectModel) throw new Error('DSH native 未提供模型切换');
+          const choice = command.choice as DshModelChoice | undefined;
+          if (!choice || typeof choice.routeId !== 'string' || typeof choice.model !== 'string') throw new Error('Invalid native model choice');
+          frame(res, { value: await handler.selectModel(choice) });
+          break;
+        }
         case 'submit': {
           const options = command.options as AgentRunOptions | undefined;
           if (!options || typeof options.runId !== 'string' || typeof options.prompt !== 'string') throw new Error('Invalid native turn');
@@ -243,6 +267,15 @@ export class RemoteDshPaneSession implements StructuredSession {
     return events;
   }
   async interrupt(): Promise<boolean> { return await this.call('interrupt', {}, undefined, AbortSignal.timeout(12_000)) === true; }
+  async modelChoices(): Promise<DshModelChoiceView> {
+    return await this.call('models', {}, undefined, AbortSignal.timeout(20_000)) as DshModelChoiceView;
+  }
+  async selectModel(choice: DshModelChoice): Promise<DshModelSelectionResult> {
+    return await this.call('select-model', { choice }, undefined, AbortSignal.timeout(20_000)) as DshModelSelectionResult;
+  }
+  async steer(text: string): Promise<boolean> {
+    return await this.call('steer', { text }, undefined, AbortSignal.timeout(12_000)) === true;
+  }
   diagnostics(): LiveSessionDiagnostics { return this.indicator; }
   hasRequest(id: string): boolean { return this.approvals.has(id); }
   pendingRequestCount(): number { return this.approvals.size; }

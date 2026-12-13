@@ -572,3 +572,173 @@ export function configFailedCard(reason: string): object {
     },
   };
 }
+
+/** One model as the DeepSeekRuntime picker shows it. */
+export interface DshModelOption {
+  id: string;
+  name?: string;
+  /** Reasoning levels this model offers, in escalation order. */
+  efforts: string[];
+  /** The highest level this model offers; the picker's default. */
+  highest?: string;
+}
+
+export interface DshModelFormOpts {
+  routes: Array<{ id: string; name: string; source: 'cc-switch' | 'magpie'; models: DshModelOption[] }>;
+  selected: { routeId: string; model: string; effort?: string };
+  /** A turn is running, so a saved choice applies from its next model step. */
+  running: boolean;
+  notice?: string;
+}
+
+const EFFORT_LABELS: Record<string, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+};
+
+/**
+ * Cross-account model picker for DeepSeekRuntime. Every account is one select;
+ * each option encodes its route and model, and the effort select lists every
+ * level the chosen account's models offer, highest first.
+ */
+export function dshModelFormCard(opts: DshModelFormOpts): object {
+  // One select cannot re-list its options when another select changes, so the
+  // effort list is the union of every level on offer and each model label
+  // names its own levels. A level the chosen model lacks is replaced by that
+  // model's highest level, and the saved card says so.
+  const effortLevels = [...new Set(opts.routes.flatMap(route => route.models.flatMap(model => model.efforts)))]
+    .sort((left, right) => effortRank(left) - effortRank(right));
+  const current = opts.routes
+    .flatMap(route => route.models.map(model => ({ route, model })))
+    .find(item => item.route.id === opts.selected.routeId && item.model.id === opts.selected.model);
+  const initialEffort = opts.selected.effort && effortLevels.includes(opts.selected.effort)
+    ? opts.selected.effort
+    : current?.model.highest ?? effortLevels[effortLevels.length - 1] ?? NO_EFFORT;
+  return {
+    schema: '2.0',
+    config: { summary: { content: '模型设置' } },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content:
+            '⚙️ **DeepSeekRuntime 模型设置**\n\n' +
+            (opts.running
+              ? '当前任务正在运行：保存后从它的下一个模型步生效，不会中断或重启任务。'
+              : '当前没有运行中的任务：保存后从下一条消息生效。') +
+            '\n\n账号：settings 选定的 cc-switch 账号，以及本机 Magpie 网关（包含它暴露的全部 provider 和路由组）。' +
+            (opts.notice ? `\n\n⚠️ ${opts.notice}` : ''),
+        },
+        { tag: 'hr' },
+        {
+          tag: 'form',
+          name: 'model_form',
+          elements: [
+            { tag: 'markdown', content: '**账号与模型**' },
+            {
+              tag: 'select_static',
+              name: 'model',
+              initial_option: JSON.stringify([opts.selected.routeId, opts.selected.model]),
+              options: opts.routes.flatMap(route => route.models.map(model => ({
+                text: {
+                  tag: 'plain_text',
+                  content: `${route.name} · ${model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}` +
+                    (model.efforts.length ? ` · effort ${model.efforts.join('/')}` : ' · 无 effort'),
+                },
+                value: JSON.stringify([route.id, model.id]),
+              }))),
+            },
+            { tag: 'markdown', content: '\n**Reasoning effort**\n_默认选中该模型支持的最高等级_' },
+            {
+              tag: 'select_static',
+              name: 'reasoning_effort',
+              initial_option: initialEffort,
+              options: effortLevels.length
+                ? effortLevels.map(level => ({
+                    text: { tag: 'plain_text', content: EFFORT_LABELS[level] ?? level },
+                    value: level,
+                  }))
+                : [{ text: { tag: 'plain_text', content: '该账号的模型不提供 reasoning effort' }, value: NO_EFFORT }],
+            },
+            { tag: 'hr' },
+            {
+              tag: 'column_set',
+              flex_mode: 'flow',
+              horizontal_spacing: 'small',
+              columns: [
+                {
+                  tag: 'column',
+                  width: 'auto',
+                  elements: [{
+                    tag: 'button',
+                    name: 'submit_btn',
+                    text: { tag: 'plain_text', content: '保存' },
+                    type: 'primary',
+                    form_action_type: 'submit',
+                    behaviors: [{ type: 'callback', value: { cmd: 'model.submit' } }],
+                  }],
+                },
+                {
+                  tag: 'column',
+                  width: 'auto',
+                  elements: [{
+                    tag: 'button',
+                    name: 'cancel_btn',
+                    text: { tag: 'plain_text', content: '取消' },
+                    behaviors: [{ type: 'callback', value: { cmd: 'model.cancel' } }],
+                  }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+/**
+ * Select value for "this account's models expose no reasoning control". It is
+ * not a level name: `none` is a real gateway level and must stay selectable.
+ */
+export const NO_EFFORT = '__no_effort__';
+
+function effortRank(level: string): number {
+  const order = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const rank = order.indexOf(level);
+  return rank < 0 ? order.length : rank;
+}
+
+export function dshModelSavedCard(opts: {
+  routeName: string;
+  model: string;
+  effort?: string;
+  applied: 'running' | 'next-turn';
+  adjustedEffort?: { requested: string; applied: string };
+}): object {
+  return {
+    schema: '2.0',
+    config: { summary: { content: '模型已保存' } },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content:
+            '✅ **模型已保存**\n\n' +
+            `**账号**：${opts.routeName}\n` +
+            `**模型**：\`${opts.model}\`\n` +
+            (opts.effort ? `**Reasoning effort**：\`${EFFORT_LABELS[opts.effort] ?? opts.effort}\`\n` : '') +
+            (opts.adjustedEffort
+              ? `\n⚠️ 该模型不提供 \`${opts.adjustedEffort.requested}\`，已改用它支持的最高等级 \`${opts.adjustedEffort.applied}\`。\n`
+              : '') +
+            (opts.applied === 'running' ? '\n当前任务从下一个模型步开始使用。' : '\n下一条消息开始生效。'),
+        },
+      ],
+    },
+  };
+}

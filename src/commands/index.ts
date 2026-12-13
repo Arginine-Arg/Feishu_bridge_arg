@@ -8,6 +8,7 @@ import { DEFAULT_MODEL, isCodexModelId, normalizeModelSelection, supportedModels
 import { buildModelCatalog } from '../agent/model-catalog';
 import { UnverifiedTmuxBindingError } from '../agent/structured/preferred';
 import type { AgentAdapter } from '../agent/types';
+import type { DshModelChoiceView } from '../agent/dsh/provider';
 import type { LiveSessionDiagnostics } from '../agent/types';
 import { tmuxTargetKey, type TmuxBindingStatus, type TmuxPaneTarget } from '../agent/tmux-control';
 import type { ActiveRuns, RunInterruptTarget } from '../bot/active-runs';
@@ -25,9 +26,12 @@ import {
   DEFAULT_REASONING_EFFORT,
   groupMsgScopeGrantCard,
   groupMsgScopeGrantedCard,
+  dshModelFormCard,
+  dshModelSavedCard,
   modelCancelledCard,
   modelFormCard,
   modelSavedCard,
+  NO_EFFORT,
 } from '../card/config-card';
 import { GROUP_MSG_SCOPE, hasGroupMsgScope } from '../bot/app-scope';
 import { requestScopeGrantLink } from '../bot/wizard';
@@ -1577,8 +1581,86 @@ async function handleModel(args: string, ctx: CommandContext): Promise<void> {
   }
 }
 
+function dshModelScope(ctx: CommandContext): { scope: string; cwd: string } | undefined {
+  const cwd = effectiveWorkspaceCwd(ctx);
+  return cwd ? { scope: ctx.scope, cwd } : undefined;
+}
+
+async function showDshModelForm(ctx: CommandContext): Promise<void> {
+  const target = dshModelScope(ctx);
+  if (!target) { await reply(ctx, '当前没有可用的工作目录；请先用 /cd 选择。'); return; }
+  let choices: DshModelChoiceView;
+  try {
+    const read = ctx.agent.modelChoices?.(target.scope, target.cwd);
+    if (!read) throw new Error('此 profile 不支持跨账号模型选择。');
+    choices = await read;
+  } catch (err) {
+    await reply(ctx, `⚠️ 无法读取模型目录：${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  const card = dshModelFormCard({
+    routes: choices.routes,
+    selected: choices.selected,
+    running: choices.running,
+    ...(choices.notices.length ? { notice: choices.notices.join('\n') } : {}),
+  });
+  if (ctx.fromCardAction) await recallMessage(ctx, ctx.msg.messageId);
+  await sendManagedCard(ctx.channel, ctx.msg.chatId, card, commandReplyOptions(ctx));
+}
+
+async function submitDshModel(ctx: CommandContext): Promise<void> {
+  const fv = ctx.formValue ?? {};
+  const formMsgId = ctx.msg.messageId;
+  let parsed: [string, string];
+  try {
+    const value: unknown = JSON.parse(String(fv.model ?? ''));
+    if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== 'string' || typeof value[1] !== 'string') throw new Error('bad value');
+    parsed = [value[0], value[1]];
+  } catch {
+    await showResultCardInPlace(ctx, formMsgId, configFailedCard('提交的模型选项无效；请重新打开 /model。'));
+    return;
+  }
+  const rawEffort = String(fv.reasoning_effort ?? '').trim();
+  const target = dshModelScope(ctx);
+  if (!target) { await showResultCardInPlace(ctx, formMsgId, configFailedCard('当前没有可用的工作目录。')); return; }
+  void (async () => {
+    const submittedAt = Date.now();
+    const waitForSettle = async (): Promise<void> => {
+      const elapsed = Date.now() - submittedAt;
+      if (elapsed < FORM_SETTLE_MS) await new Promise<void>((r) => setTimeout(r, FORM_SETTLE_MS - elapsed));
+    };
+    try {
+      const choice = {
+        routeId: parsed[0],
+        model: parsed[1],
+        ...(rawEffort && rawEffort !== NO_EFFORT ? { effort: rawEffort } : {}),
+      };
+      const apply = ctx.agent.selectModel?.(target.scope, target.cwd, choice);
+      if (!apply) throw new Error('此 profile 不支持跨账号模型选择。');
+      const result = await apply;
+      const view = await ctx.agent.modelChoices?.(target.scope, target.cwd);
+      const routeName = view?.routes.find(route => route.id === result.selection.routeId)?.name ?? result.selection.routeId;
+      log.info('command', 'dsh-model-saved', { route: result.selection.routeId, model: result.selection.model, applied: result.applied });
+      await waitForSettle();
+      await showResultCardInPlace(ctx, formMsgId, dshModelSavedCard({
+        routeName,
+        model: result.selection.model,
+        ...(result.selection.effort ? { effort: result.selection.effort } : {}),
+        applied: result.applied,
+        ...(result.adjustedEffort ? { adjustedEffort: result.adjustedEffort } : {}),
+      }));
+    } catch (err) {
+      log.fail('command', err, { step: 'dsh-model.save' });
+      reportMetric('command_fail', 1, { step: 'dsh-model.save' });
+      await waitForSettle();
+      await showResultCardInPlace(ctx, formMsgId, configFailedCard(err instanceof Error ? err.message : '模型设置未写入。'));
+    }
+  })();
+}
+
 async function showModelForm(ctx: CommandContext): Promise<void> {
   const agentKind = ctx.controls.profileConfig.agentKind;
+  if (agentKind === 'dsh') return showDshModelForm(ctx);
   const catalog = agentKind === 'codex'
     ? await buildModelCatalog(agentKind, process.env).catch(() => undefined)
     : undefined;
@@ -1609,6 +1691,7 @@ async function cancelModel(ctx: CommandContext): Promise<void> {
 async function submitModel(ctx: CommandContext): Promise<void> {
   const fv = ctx.formValue ?? {};
   const agentKind = ctx.controls.profileConfig.agentKind;
+  if (agentKind === 'dsh') return submitDshModel(ctx);
   const rawModel = String(fv.model ?? '').trim();
   const modelValid = rawModel !== '' && (agentKind === 'codex'
     ? isCodexModelId(rawModel)

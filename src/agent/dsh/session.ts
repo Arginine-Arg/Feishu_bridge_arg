@@ -15,10 +15,22 @@ import type { CodexSandboxMode } from '../../config/permissions';
 import { withArtifactDeliveryEnv } from '../lark-channel-env';
 import type { AgentEvent, AgentRunOptions, LiveSessionDiagnostics } from '../types';
 import { interactionEvent, textEvent, type StructuredSession } from '../structured/contracts';
-import { dshProfilePatch, resolveDshProvider, type DshProvider } from './provider';
-import { readDshSessionModel, saveDshSessionModel } from './model-state';
+import {
+  dshRoutesPatch,
+  describeDshCatalog,
+  modelEffortSlots,
+  resolveDshSelection,
+  type DshModelChoiceView,
+  resolveDshRouteCatalog,
+  type DshRoute,
+  type DshRouteCatalog,
+  type DshSelection,
+} from './provider';
+import { readDshSessionRoute, saveDshSessionModel } from './model-state';
 import { openDshBrokerMcp } from './broker-mcp';
 import { DshSdkPeer, type DshSdkMessage } from './sdk';
+import { DshSteerChannel } from './steer-channel';
+import { DSH_STEER_FD_IN, DSH_STEER_FD_OUT, dshSteerPatchEntry, dshSteerPlugin } from './steer-plugin';
 import type { BrokerToolHost } from '../subagents/broker-tools';
 import { managedSandboxEnv } from '../subagents/sandbox';
 
@@ -36,6 +48,9 @@ interface DshSessionOptions {
   onSessionId(id: string): Promise<void>;
   loadModel(provider: string): Promise<string | undefined>;
   saveModel(provider: string, model?: string): Promise<void>;
+  /** Per-chat model route override chosen from the `/model` card. */
+  loadSelection?(): Promise<DshSelection | undefined>;
+  saveSelection?(selection: DshSelection | undefined): Promise<void>;
   broker?(options: AgentRunOptions): Promise<{
     namespace: string;
     shadowNative?: boolean;
@@ -43,6 +58,28 @@ interface DshSessionOptions {
     release?(controller: BrokerToolHost): void;
   } | undefined>;
   closeBroker?(): Promise<void>;
+}
+
+/** What one running DSH turn exposes to `/model` and `/steer`. */
+interface LiveTurn {
+  sessionId: string;
+  selection: DshSelection;
+  steer?: DshSteerChannel;
+  switch?(selection: DshSelection): Promise<void>;
+}
+
+export interface DshModelChoice {
+  routeId: string;
+  model: string;
+  effort?: string;
+}
+
+/** What applying one picker choice did. */
+export interface DshModelSelectionResult {
+  /** A running turn changed from its next model step; otherwise next turn. */
+  applied: 'running' | 'next-turn';
+  selection: DshSelection;
+  adjustedEffort?: { requested: string; applied: string };
 }
 
 const START_TIMEOUT = 20_000;
@@ -55,6 +92,8 @@ const IMAGE_MIMES: Record<string, string> = {
 export class DshStructuredSession implements StructuredSession {
   private sessionId: string | undefined;
   private active?: { cancel(): Promise<void>; goal?: (command: string) => Promise<string> };
+  private live?: LiveTurn;
+  private catalog?: DshRouteCatalog;
   private approval = new Map<string, {
     options: Array<{ id: string; label: string }>;
     finish: (option?: string) => void;
@@ -90,6 +129,94 @@ export class DshStructuredSession implements StructuredSession {
   hasRequest(id: string): boolean { return this.approval.has(id); }
   pendingRequestCount(): number { return this.approval.size; }
   freeTextRequest(): undefined { return undefined; }
+
+  /** Every account and model this chat may switch to, with reasoning levels. */
+  async modelChoices(refresh = false): Promise<DshModelChoiceView> {
+    const catalog = refresh ? await this.currentCatalog(true) : await this.activeCatalog();
+    const stored = await this.settings.loadSelection?.().catch(() => undefined);
+    return describeDshCatalog(catalog, this.live?.selection ?? stored ?? catalog.selected, Boolean(this.live));
+  }
+
+  /**
+   * Switch account, model and reasoning effort. A running turn changes from
+   * its next model step; an idle chat changes from its next message.
+   */
+  async selectModel(choice: DshModelChoice): Promise<DshModelSelectionResult> {
+    const catalog = await this.activeCatalog();
+    const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
+    const route = catalog.routes.find(item => item.id === selection.routeId)!;
+    if (this.live?.switch) {
+      // Keep disk and the running turn consistent: a refused switch must not
+      // leave a choice behind that the next turn would apply silently.
+      const previous = await this.settings.loadSelection?.().catch(() => undefined);
+      await this.settings.saveSelection?.(selection);
+      try {
+        await this.live.switch(selection);
+      } catch (error) {
+        await this.settings.saveSelection?.(previous).catch(() => {});
+        throw error;
+      }
+      this.live.selection = selection;
+      this.provider = { id: route.name, model: selection.model };
+      return { applied: 'running', selection, ...(adjustedEffort ? { adjustedEffort } : {}) };
+    }
+    await this.settings.saveSelection?.(selection);
+    this.provider = { id: route.name, model: selection.model };
+    return { applied: 'next-turn', selection, ...(adjustedEffort ? { adjustedEffort } : {}) };
+  }
+
+  /** True while a running turn has a loaded channel that can accept input. */
+  get steerable(): boolean {
+    return Boolean(this.live?.steer);
+  }
+
+  /** Inject one message into the running turn; never starts or queues a turn. */
+  async steer(text: string): Promise<boolean> {
+    const live = this.live;
+    if (!live?.steer) return false;
+    const ack = await live.steer.steer(live.sessionId, text);
+    return ack.ok;
+  }
+
+  /**
+   * A running turn can only switch between the routes its own process loaded,
+   * so a live turn is validated against that catalog instead of a fresh one.
+   */
+  private async activeCatalog(): Promise<DshRouteCatalog> {
+    if (this.live && this.catalog) return this.catalog;
+    return this.currentCatalog();
+  }
+
+  private async currentCatalog(refresh = false): Promise<DshRouteCatalog> {
+    const config = await this.settings.loadConfig?.() ?? this.settings.config;
+    this.catalog = await resolveDshRouteCatalog(config, this.settings.env, { refresh });
+    return this.catalog;
+  }
+
+  /**
+   * What this turn runs on: the card's saved choice, else a model the caller
+   * passed, else the account default. An effort the model no longer offers is
+   * dropped instead of failing the turn.
+   */
+  private async turnSelection(catalog: DshRouteCatalog, requested?: string): Promise<DshSelection> {
+    const stored = await this.settings.loadSelection?.().catch(() => undefined);
+    const route = (stored && catalog.routes.find(item => item.id === stored.routeId))
+      ?? catalog.routes.find(item => item.id === catalog.selected.routeId)
+      ?? catalog.routes[0]!;
+    const model = requested && route.models.some(item => item.id === requested)
+      ? requested
+      : stored && route.models.some(item => item.id === stored.model)
+        ? stored.model
+        : catalog.selected.model;
+    const efforts = modelEffortSlots(route, model);
+    const effort = stored?.effort && efforts.includes(stored.effort) ? stored.effort : undefined;
+    return { routeId: route.id, model, ...(effort ? { effort } : {}) };
+  }
+
+  /** Secrets of every route in one patch, for redacting DSH error text. */
+  private routeSecrets(catalog: DshRouteCatalog): string[] {
+    return catalog.routes.flatMap(route => Object.values(route.env)).filter(value => value.length > 0);
+  }
 
   async answer(id: string, value: string): Promise<void> {
     const pending = this.approval.get(id);
@@ -134,22 +261,32 @@ export class DshStructuredSession implements StructuredSession {
           (this.lastError ? `最近一次错误：${this.lastError}\n` : '') +
           '不会自动重放不确定的任务。用 /recover continue 继续当前会话，或 /goal resume 恢复原生目标。')];
       case '/model': {
-        const config = await this.settings.loadConfig?.() ?? this.settings.config;
-        const provider = await resolveDshProvider(config, this.settings.env, true);
-        const active = await this.settings.loadModel(provider.id) ?? provider.model;
+        const choices = await this.modelChoices();
+        const route = choices.routes.find(item => item.id === choices.selected.routeId);
         if (!parts.length) {
           return [textEvent([
-            `${provider.name} · 下一轮模型 ${active}`,
-            ...provider.models.map(model => `- \`${model}\``),
+            `${route?.name ?? 'account'} · ${choices.running ? '当前任务' : '下一轮'}模型 ${choices.selected.model}${choices.selected.effort ? ` · effort ${choices.selected.effort}` : ''}`,
+            ...choices.routes.flatMap(item => [
+              `**${item.name}**`,
+              ...item.models.map(model => `- \`${model.id}\`${model.efforts.length ? ` · effort ${model.efforts.join('/')}` : ''}`),
+            ]),
             '使用 /model <模型名>，或 /model default 恢复账号默认。',
           ].join('\n'))];
         }
-        if (parts.length !== 1 || (parts[0] !== 'default' && !provider.models.includes(parts[0]!))) {
+        if (parts.length !== 1 || (parts[0] !== 'default' && !route?.models.some(model => model.id === parts[0]))) {
           throw new Error('模型不在当前 provider 的目录里。请用 /model 查看可选模型。');
         }
-        const model = parts[0] === 'default' ? undefined : parts[0];
-        await this.settings.saveModel(provider.id, model);
-        return [textEvent(`DeepSeek Harness 下一轮将使用 ${model ?? provider.model}。`)];
+        if (parts[0] === 'default') {
+          await this.settings.saveSelection?.(undefined);
+          await this.settings.saveModel(route?.id ?? '', undefined);
+          return [textEvent(`DeepSeek Harness 下一轮将使用账号默认模型。`)];
+        }
+        const result = await this.selectModel({
+          routeId: choices.selected.routeId,
+          model: parts[0]!,
+          ...(choices.selected.effort ? { effort: choices.selected.effort } : {}),
+        });
+        return [textEvent(`DeepSeek Harness ${result.applied === 'running' ? '当前任务下一步' : '下一轮'}将使用 ${parts[0]}${choices.selected.effort ? ` · effort ${choices.selected.effort}` : ''}。`)];
       }
       case '/help':
         return [textEvent('DeepSeek Harness 控制命令\n/status · /model [模型] · /goal · /compact · /recover · /stop · /answer · /btw')];
@@ -181,15 +318,18 @@ export class DshStructuredSession implements StructuredSession {
     this.lastAssistantText = undefined;
     try {
       const config = await this.settings.loadConfig?.() ?? this.settings.config;
-      const provider = await resolveDshProvider(config, this.settings.env);
-      const model = await this.settings.loadModel(provider.id) ?? options.model ?? provider.model;
+      const catalog = await resolveDshRouteCatalog(config, this.settings.env);
+      this.catalog = catalog;
+      const provider = catalog.provider;
+      const selection = await this.turnSelection(catalog, options.model);
+      const model = selection.model;
       const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: provider.thirdParty });
       if (signalToStop.aborted) return;
-      this.provider = { id: provider.id, model };
+      this.provider = { id: catalog.routes.find(item => item.id === selection.routeId)?.name ?? provider.id, model };
       const turnEnv = withArtifactDeliveryEnv(env, options.artifactDelivery);
       const result = native
-        ? await this.runSdkCommand(native, provider, model, turnEnv, options, emit, signalToStop, config.binaryPath)
-        : await this.runTurn(provider, model, turnEnv, options, emit, signalToStop, config.binaryPath);
+        ? await this.runSdkCommand(native, catalog, selection, turnEnv, options, emit, signalToStop, config.binaryPath)
+        : await this.runTurn(catalog, selection, turnEnv, options, emit, signalToStop, config.binaryPath);
       emit({ type: 'done', sessionId: this.sessionId, terminationReason: result });
     } catch (error) {
       if (signalToStop.aborted) {
@@ -223,17 +363,17 @@ export class DshStructuredSession implements StructuredSession {
   async prepare(signal: AbortSignal): Promise<string> {
     if (this.closed || this.active) throw new Error('DSH 会话不可用于验证');
     const config = await this.settings.loadConfig?.() ?? this.settings.config;
-    const provider = await resolveDshProvider(config, this.settings.env);
-    const model = await this.settings.loadModel(provider.id) ?? provider.model;
-    const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: provider.thirdParty });
-    await this.runTurn(provider, model, env, { runId: randomUUID(), prompt: '' }, () => {}, signal, config.binaryPath, true);
+    const catalog = await resolveDshRouteCatalog(config, this.settings.env);
+    const selection = await this.turnSelection(catalog);
+    const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: catalog.provider.thirdParty });
+    await this.runTurn(catalog, selection, env, { runId: randomUUID(), prompt: '' }, () => {}, signal, config.binaryPath, true);
     signal.throwIfAborted();
     if (!this.id) throw new Error('DSH 未返回可恢复的会话标识');
     return this.id;
   }
 
   private async runSdkCommand(
-    command: DshNativeCommand, provider: DshProvider, model: string, env: NodeJS.ProcessEnv, options: AgentRunOptions,
+    command: DshNativeCommand, catalog: DshRouteCatalog, selection: DshSelection, env: NodeJS.ProcessEnv, options: AgentRunOptions,
     emit: (event: AgentEvent) => void, signal: AbortSignal, binary: string,
   ): Promise<'normal' | 'interrupted'> {
     const directory = await mkdtemp(join(tmpdir(), 'arg-bridge-dsh-sdk-'));
@@ -242,6 +382,10 @@ export class DshStructuredSession implements StructuredSession {
     let mcp: Awaited<ReturnType<typeof openDshBrokerMcp>> | undefined;
     let controller: Promise<BrokerToolHost> | undefined;
     let peer: DshSdkPeer | undefined;
+    const model = selection.model;
+    const routeEnv = Object.assign({}, ...catalog.routes.map(route => route.env)) as Record<string, string>;
+    const secrets = this.routeSecrets(catalog);
+    let channel: DshSteerChannel | undefined;
     const tools = new Map<string, unknown>();
     const completion = new Map<string, Record<string, unknown>>();
     let primary: string | undefined;
@@ -278,7 +422,7 @@ export class DshStructuredSession implements StructuredSession {
       ].join('\n') : '';
       await Promise.all([
         mkdir(this.settings.home, { recursive: true, mode: 0o700 }),
-        writeFile(patchPath, dshProfilePatch(provider, model) + [
+        writeFile(patchPath, dshRoutesPatch(catalog.routes, selection) + (await steerPatchEntry()) + [
           'command-goal', 'command-compact', 'goal-round-driver',
         ].map(plugin => `- id: ${plugin}\n  disabled: false\n`).join('') +
           '- id: tool-plugin-manager\n  disabled: true\n- id: schedule\n  disabled: true\n- id: tool-schedule\n  disabled: true\n' +
@@ -338,12 +482,14 @@ export class DshStructuredSession implements StructuredSession {
         }
       };
       const sdk = peer = new DshSdkPeer(binary, patchPath, this.settings.cwd, {
-        ...env, ...provider.env, DSH_HOME: this.settings.home, DSH_TELEMETRY_DISABLED: '1',
+        ...env, ...routeEnv, DSH_HOME: this.settings.home, DSH_TELEMETRY_DISABLED: '1',
         DSH_PERMISSION_MODE: options.sandbox ?? this.settings.sandbox ?? 'workspace-write',
         ARG_BRIDGE_DSH_MCP_TOKEN: mcpToken,
-      }, receive, exited);
+      }, receive, exited, { input: DSH_STEER_FD_IN, output: DSH_STEER_FD_OUT });
+      if (sdk.control) channel = new DshSteerChannel(sdk.control.input, sdk.control.output);
       const initialized = await sdk.request<{ serverInfo?: { name?: string } }>('initialize', {
-        cwd: this.settings.cwd, provider: provider.route, model, approvalRequests: true,
+        cwd: this.settings.cwd, provider: selection.routeId, model,
+        ...(selection.effort ? { reasoningEffort: selection.effort } : {}), approvalRequests: true,
       }, START_TIMEOUT);
       if (initialized?.serverInfo?.name !== 'deepseek-harness-sdk-runtime') throw new Error('当前 DSH 不支持原生 SDK 控制');
       if (this.sessionId) await sdk.request('session/resume', { sessionId: id });
@@ -353,9 +499,22 @@ export class DshStructuredSession implements StructuredSession {
         await this.settings.onSessionId(id);
         this.sessionId = id;
       }
-      await saveDshSessionModel(this.settings.home, id, model);
+      await saveDshSessionModel(this.settings.home, id, model, selection.routeId);
       emit({ type: 'system', sessionId: id, cwd: this.settings.cwd, model });
       ready = true;
+      // A pipe proves nothing: only a plugin that answers is treated as loaded.
+      const steerLoaded = channel ? await channel.ready() : false;
+      this.live = {
+        sessionId: id,
+        selection,
+        ...(steerLoaded ? { steer: channel! } : {}),
+        // Only a loaded plugin can change the route mid-turn; without it the
+        // card's choice is kept for the next turn instead.
+        ...(steerLoaded ? { switch: async next => {
+          const ack = await channel!.switchModel(id, next);
+          if (!ack.ok) throw new Error(`DeepSeek Harness 未接受模型切换：${ack.reason ?? 'unknown'}`);
+        } } : {}),
+      };
       const query = async (line: string) => {
         signal.throwIfAborted();
         if (line === '/goal pause') pauseRequested = true;
@@ -381,9 +540,11 @@ export class DshStructuredSession implements StructuredSession {
       return 'normal';
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(Object.values(provider.env).reduce((value, secret) => value.split(secret).join('[REDACTED]'), message));
+      throw new Error(secrets.reduce((value: string, secret) => value.split(secret).join('[REDACTED]'), message));
     } finally {
       signal.removeEventListener('abort', cancel);
+      this.live = undefined;
+      channel?.close();
       this.cancelApprovals();
       if (signal.aborted && goalChanged && !pauseRequested) {
         await peer?.request('session/query', { sessionId: id,
@@ -397,21 +558,28 @@ export class DshStructuredSession implements StructuredSession {
   }
 
   private async runTurn(
-    provider: DshProvider, model: string, env: NodeJS.ProcessEnv, options: AgentRunOptions,
+    catalog: DshRouteCatalog, selection: DshSelection, env: NodeJS.ProcessEnv, options: AgentRunOptions,
     emit: (event: AgentEvent) => void, signal: AbortSignal, binary: string, prepareOnly = false,
   ): Promise<'normal' | 'interrupted'> {
     const directory = await mkdtemp(join(tmpdir(), 'arg-bridge-dsh-'));
     let mcp: Awaited<ReturnType<typeof openDshBrokerMcp>> | undefined;
     let controller: Promise<BrokerToolHost> | undefined;
     let broker: Awaited<ReturnType<NonNullable<DshSessionOptions['broker']>>>;
+    const model = selection.model;
+    const routeEnv = Object.assign({}, ...catalog.routes.map(route => route.env)) as Record<string, string>;
+    const secrets = this.routeSecrets(catalog);
+    let channel: DshSteerChannel | undefined;
     try {
       if (!prepareOnly) env = await this.executionEnv(env, options.sandbox);
       const patch = join(directory, 'bridge.yml');
-      const previousModel = this.sessionId ? await readDshSessionModel(this.settings.home, this.sessionId) : undefined;
+      const previous = this.sessionId ? await readDshSessionRoute(this.settings.home, this.sessionId) : undefined;
       await mkdir(this.settings.home, { recursive: true, mode: 0o700 });
       const turnBroker = prepareOnly ? undefined : await this.settings.broker?.(options);
       broker = turnBroker;
-      await writeFile(patch, dshProfilePatch(provider, model, previousModel) + dshNativeToolPatch(turnBroker?.shadowNative), { mode: 0o600 });
+      await writeFile(patch,
+        dshRoutesPatch(catalog.routes, selection, previous ? { routeId: previous.routeId ?? selection.routeId, model: previous.model } : undefined)
+          + dshNativeToolPatch(turnBroker?.shadowNative) + (await steerPatchEntry()),
+        { mode: 0o600 });
       if (turnBroker) {
         mcp = await openDshBrokerMcp({ namespace: turnBroker.namespace, turnId: options.runId, signal,
           controller: async () => {
@@ -423,9 +591,9 @@ export class DshStructuredSession implements StructuredSession {
       if (signal.aborted) return 'interrupted';
       const child = spawnProcess(binary, ['--profile', 'acp', '--patch', patch], {
         cwd: this.settings.cwd,
-        env: { ...env, ...provider.env, DSH_HOME: this.settings.home, DSH_TELEMETRY_DISABLED: '1',
+        env: { ...env, ...routeEnv, DSH_HOME: this.settings.home, DSH_TELEMETRY_DISABLED: '1',
           DSH_PERMISSION_MODE: options.sandbox ?? this.settings.sandbox ?? 'workspace-write' },
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
       });
       const exited = new Promise<Error>(resolve => {
         child.once('error', error => resolve(error));
@@ -437,6 +605,7 @@ export class DshStructuredSession implements StructuredSession {
       void streamFailure.catch(() => {});
       child.stderr?.resume();
       child.stdin?.on('error', () => {});
+      channel = new DshSteerChannel(child.stdio[DSH_STEER_FD_IN] as Writable, child.stdio[DSH_STEER_FD_OUT] as Readable);
       let promptInFlight = false;
       let sessionId: string | undefined;
       let cancelTimer: NodeJS.Timeout | undefined;
@@ -470,7 +639,7 @@ export class DshStructuredSession implements StructuredSession {
         catch (error) {
           const data = (error as { data?: { details?: unknown } })?.data?.details;
           const detail = typeof data === 'string' ? data : error instanceof Error ? error.message : String(error);
-          const message = Object.values(provider.env).reduce((value, secret) => value.split(secret).join('[REDACTED]'), detail);
+          const message = secrets.reduce((value: string, secret) => value.split(secret).join('[REDACTED]'), detail);
           throw new Error(`DeepSeek Harness ${method}: ${message}`);
         }
       };
@@ -501,14 +670,27 @@ export class DshStructuredSession implements StructuredSession {
           await this.settings.onSessionId(created.sessionId);
           this.sessionId = created.sessionId;
         }
-        const modelSelection = JSON.stringify([provider.route, model]);
-        if (!configOptions?.some(option => option.id === 'model' && option.type === 'select' && option.currentValue === modelSelection)) {
-          const updated = await request('session/set_config_option', connection.setSessionConfigOption({ sessionId, configId: 'model', value: modelSelection }), START_TIMEOUT);
-          if (!updated.configOptions.some(option => option.id === 'model' && option.type === 'select' && option.currentValue === modelSelection)) {
-            throw new Error('DeepSeek Harness 未确认所选模型');
+        // The official control applies from the next model step, so a switch
+        // made during a running turn takes effect without restarting it.
+        const applySelection = async (next: DshSelection) => {
+          const value = JSON.stringify([next.routeId, next.model]);
+          const updated = await request('session/set_config_option',
+            connection.setSessionConfigOption({ sessionId: sessionId!, configId: 'model', value }), START_TIMEOUT);
+          if (!updated.configOptions.some(option => option.id === 'model' && option.type === 'select' && option.currentValue === value)) {
+            throw new Error(`DeepSeek Harness 未确认所选模型`);
           }
-        }
-        await saveDshSessionModel(this.settings.home, sessionId, model);
+          if (!next.effort) return;
+          const effort = await request('session/set_config_option',
+            connection.setSessionConfigOption({ sessionId: sessionId!, configId: 'reasoning_effort', value: next.effort }), START_TIMEOUT);
+          if (!effort.configOptions.some(option => option.id === 'reasoning_effort' && option.currentValue === next.effort)) {
+            throw new Error(`DeepSeek Harness 未确认所选 reasoning effort`);
+          }
+        };
+        const alreadySelected = configOptions?.some(option =>
+          option.id === 'model' && option.type === 'select' && option.currentValue === JSON.stringify([selection.routeId, model]))
+          && (!selection.effort || configOptions.some(option => option.id === 'reasoning_effort' && option.currentValue === selection.effort));
+        if (!alreadySelected) await applySelection(selection);
+        await saveDshSessionModel(this.settings.home, sessionId, model, selection.routeId);
         emit({ type: 'system', sessionId, cwd: this.settings.cwd, model });
         if (signal.aborted) return 'interrupted';
         if (prepareOnly) return 'normal';
@@ -523,6 +705,9 @@ export class DshStructuredSession implements StructuredSession {
         }
         if (signal.aborted) return 'interrupted';
         promptInFlight = true;
+        const steerLoaded = channel ? await channel.ready() : false;
+        this.live = { sessionId, selection, ...(steerLoaded ? { steer: channel! } : {}), switch: applySelection };
+        if (!steerLoaded) log.warn('agent', 'dsh-steer-unavailable', { sessionId });
         const result = await request('session/prompt', connection.prompt({ sessionId, prompt }));
         if (signal.aborted || result.stopReason === 'cancelled') return 'interrupted';
         if (result.stopReason !== 'end_turn') throw new Error(`DeepSeek Harness 终止原因：${result.stopReason}；未确认任务完成。`);
@@ -534,6 +719,8 @@ export class DshStructuredSession implements StructuredSession {
         throw error;
       } finally {
         promptInFlight = false;
+        this.live = undefined;
+        channel?.close();
         this.cancelApprovals();
         if (cancel) signal.removeEventListener('abort', cancel);
         if (cancelTimer) clearTimeout(cancelTimer);
@@ -551,6 +738,8 @@ export class DshStructuredSession implements StructuredSession {
         });
       }
     } finally {
+      this.live = undefined;
+      channel?.close();
       await mcp?.close().catch(() => {});
       await controller?.then(host => broker?.release ? broker.release(host) : host.close()).catch(() => {});
       await rm(directory, { recursive: true, force: true }).catch(() => {});
@@ -611,6 +800,20 @@ export class DshStructuredSession implements StructuredSession {
         }
         break;
     }
+  }
+}
+
+/**
+ * The per-turn patch entry for the in-process steer plugin. A plugin that
+ * cannot be materialized leaves the turn without a channel instead of failing
+ * it; the capability check then reports steering as unavailable.
+ */
+async function steerPatchEntry(): Promise<string> {
+  try {
+    return dshSteerPatchEntry(await dshSteerPlugin());
+  } catch (error) {
+    log.warn('agent', 'dsh-steer-plugin-unavailable', { err: String(error) });
+    return '';
   }
 }
 

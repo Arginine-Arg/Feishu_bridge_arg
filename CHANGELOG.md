@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.28.2
+
+- Give DeepSeekRuntime a cross-account `/model` card. A bare `/model` lists the settings-selected cc-switch account and the local Magpie gateway with every model each exposes, and `/model <id>` still switches model inside the current account.
+- Switch account, model and reasoning effort during a running turn. The change applies from the turn's next model step through DeepSeekRuntime's own session control, so the task is neither stopped nor restarted. An idle chat keeps the choice for its next message.
+- Add reasoning-effort selection for DeepSeekRuntime. The card lists the levels each model offers and preselects the highest one; a level the chosen model lacks is replaced by its highest level and the saved card says so. Nothing is sent until the user saves a choice.
+- Inject `/steer` into a running DeepSeekRuntime turn. The ACP and SDK profiles expose no injection method, so Bridge loads a small plugin through the per-turn patch overlay that calls the agent loop directly over two private pipes. Steering is reported as available only after that plugin answers; an unacknowledged request is never reported as sent. A bound terminal's turn is steered through its own owner process.
+
 ## 1.28.1
 
 - Report the real agent in the `start`/`restart` connection line for DeepSeekRuntime profiles. The label only recognized `codex` and printed every other agent as `Claude Code`, although the running process was DSH. The running agent and the registry entry were always correct; only the message was wrong.

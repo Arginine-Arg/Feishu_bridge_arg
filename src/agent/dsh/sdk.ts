@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { spawnProcess } from '../../platform/spawn';
 
 export interface DshSdkMessage {
@@ -16,10 +17,21 @@ export class DshSdkPeer {
   private serial = 0;
   private failure?: Error;
   private closing?: Promise<void>;
+  /** Extra pipes for the in-process steer plugin, when it is loaded. */
+  readonly control?: { input: Writable; output: Readable };
 
   constructor(binary: string, patch: string, cwd: string, env: NodeJS.ProcessEnv,
-    receive: (message: DshSdkMessage) => void, onExit: (error: Error) => void) {
-    this.child = spawnProcess(binary, ['--profile', 'sdk', '--patch', patch], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    receive: (message: DshSdkMessage) => void, onExit: (error: Error) => void,
+    controlFds?: { input: number; output: number }) {
+    const stdio: Array<'pipe'> = ['pipe', 'pipe', 'pipe'];
+    if (controlFds) stdio.push('pipe', 'pipe');
+    this.child = spawnProcess(binary, ['--profile', 'sdk', '--patch', patch], { cwd, env, stdio });
+    if (controlFds) {
+      this.control = {
+        input: this.child.stdio[controlFds.input] as Writable,
+        output: this.child.stdio[controlFds.output] as Readable,
+      };
+    }
     this.child.stderr?.resume();
     const input = createInterface({ input: this.child.stdout!, crlfDelay: Infinity });
     this.exited = new Promise(resolve => this.child.once('close', (code, signal) => {

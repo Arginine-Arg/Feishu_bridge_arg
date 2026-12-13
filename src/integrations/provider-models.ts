@@ -3,6 +3,8 @@ import { validSubagentModel } from '../config/profile-schema';
 
 export interface ProviderModels {
   models: string[];
+  /** Reasoning levels the provider advertises for one model id, when it does. */
+  efforts?: Record<string, string[]>;
   source: 'api' | 'local-config';
   checkedAt: number;
   notice?: string;
@@ -56,5 +58,19 @@ export async function discoverProviderModels(
   if (!Array.isArray(data)) throw new Error('Provider 模型目录缺少模型列表');
   const models = [...new Set(data.map((item: any) => typeof item === 'string' ? item : item?.id ?? item?.name).filter(validSubagentModel))] as string[];
   if (!models.length) throw new Error('Provider 没有返回可选择的模型');
-  return { models, source: 'api', checkedAt: Date.now() };
+  const efforts: Record<string, string[]> = {};
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue;
+    const id = item.id ?? item.name;
+    if (!validSubagentModel(id)) continue;
+    const levels: unknown[] = Array.isArray(item.reasoning_levels)
+      ? item.reasoning_levels
+      : Array.isArray(item.supported_reasoning_levels)
+        ? item.supported_reasoning_levels.map((entry: any) => entry && typeof entry === 'object' ? entry.effort : entry)
+        : [];
+    const names = [...new Set(levels.filter((level: unknown): level is string =>
+      typeof level === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(level)))];
+    if (names.length) efforts[id as string] = names;
+  }
+  return { models, ...(Object.keys(efforts).length ? { efforts } : {}), source: 'api', checkedAt: Date.now() };
 }

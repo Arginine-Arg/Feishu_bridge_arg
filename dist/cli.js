@@ -1663,13 +1663,13 @@ var init_logger = __esm({
         emit("warn", phase, event, fields);
       },
       fail(phase, err, fields) {
-        const message2 = err instanceof Error ? err.message : String(err);
+        const message3 = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack : void 0;
         const apiData = err?.response?.data;
         const apiStatus = err?.response?.status;
         emit("error", phase, "fail", {
           ...fields,
-          err: message2,
+          err: message3,
           apiStatus,
           apiData,
           stack
@@ -1910,28 +1910,28 @@ var init_rpc = __esm({
         super();
         this.socket = socket;
         socket.on("message", (data) => {
-          let message2;
+          let message3;
           try {
-            message2 = JSON.parse(data.toString());
+            message3 = JSON.parse(data.toString());
           } catch {
             this.fail(new Error("Invalid JSON from Codex App Server"));
             return;
           }
-          if (!message2 || typeof message2 !== "object" || Array.isArray(message2)) {
+          if (!message3 || typeof message3 !== "object" || Array.isArray(message3)) {
             this.fail(new Error("Invalid RPC message"));
             return;
           }
-          if (typeof message2.id === "number" && !message2.method) {
-            const request2 = this.pending.get(message2.id);
+          if (typeof message3.id === "number" && !message3.method) {
+            const request2 = this.pending.get(message3.id);
             if (!request2) return;
-            this.pending.delete(message2.id);
+            this.pending.delete(message3.id);
             clearTimeout(request2.timer);
-            if (message2.error) {
-              const text2 = String(message2.error.message ?? "RPC error");
+            if (message3.error) {
+              const text2 = String(message3.error.message ?? "RPC error");
               request2.reject(new Error(text2));
               if (/draining|connection closed/i.test(text2)) this.fail(new Error(text2));
-            } else request2.resolve(message2.result ?? {});
-          } else this.emit("message", message2);
+            } else request2.resolve(message3.result ?? {});
+          } else this.emit("message", message3);
         });
         socket.on("error", (error) => this.fail(error));
         socket.on("close", () => this.fail(new Error("Codex App Server connection closed; input will not be replayed")));
@@ -2008,8 +2008,8 @@ var init_rpc = __esm({
       respond(id, result) {
         this.socket.send(JSON.stringify({ id, result }));
       }
-      rejectRequest(id, message2) {
-        this.socket.send(JSON.stringify({ id, error: { code: -32601, message: message2 } }));
+      rejectRequest(id, message3) {
+        this.socket.send(JSON.stringify({ id, error: { code: -32601, message: message3 } }));
       }
       close() {
         this.socket.close();
@@ -2395,8 +2395,8 @@ __export(message_doctor_exports, {
   runMessageDoctor: () => runMessageDoctor
 });
 function classifyIntakeFailure(input) {
-  const message2 = typeof input.err === "string" ? input.err.slice(0, 4096) : "";
-  if (message2.startsWith("\u65E0\u6CD5\u786E\u8BA4 ") && message2.includes(" \u4E2D\u7684\u539F\u4F1A\u8BDD") && message2.endsWith("\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u672A\u5411\u5176\u4ED6\u4F1A\u8BDD\u53D1\u9001\u64CD\u4F5C\u3002")) return "paneUnverified";
+  const message3 = typeof input.err === "string" ? input.err.slice(0, 4096) : "";
+  if (message3.startsWith("\u65E0\u6CD5\u786E\u8BA4 ") && message3.includes(" \u4E2D\u7684\u539F\u4F1A\u8BDD") && message3.endsWith("\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF1B\u672A\u5411\u5176\u4ED6\u4F1A\u8BDD\u53D1\u9001\u64CD\u4F5C\u3002")) return "paneUnverified";
   const frames = typeof input.stack === "string" ? input.stack.slice(0, 4096).split("\n").slice(1) : [];
   if (frames.some((frame2) => /^\s*at PreferredStructuredAdapter\.(?:unverifiedPane|verifiedBackend)(?: |$)/u.test(frame2))) return "paneUnverified";
   return "intakeFailure";
@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.1",
+  version: "1.28.2",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -2667,8 +2667,8 @@ function mergeProcessEnv(base = process.env, overrides = {}) {
 // src/agent/preflight.ts
 var AgentPreflightError = class extends Error {
   diagnostic;
-  constructor(diagnostic, message2) {
-    super(message2 ?? summaryForDiagnostic(diagnostic));
+  constructor(diagnostic, message3) {
+    super(message3 ?? summaryForDiagnostic(diagnostic));
     this.name = "AgentPreflightError";
     this.diagnostic = diagnostic;
   }
@@ -4267,8 +4267,8 @@ async function loadOrCreateSalt(storePaths = paths) {
 }
 async function deriveKey(storePaths = paths) {
   const cacheKey = `${storePaths.keystoreSaltFile}`;
-  const cached = derivedKeyCache.get(cacheKey);
-  if (cached) return cached;
+  const cached2 = derivedKeyCache.get(cacheKey);
+  if (cached2) return cached2;
   const salt = await loadOrCreateSalt(storePaths);
   const seed = `${hostname()}|${userInfo().username}`;
   const key = pbkdf2Sync(seed, salt, PBKDF2_ITER, KEY_LEN, "sha256");
@@ -4461,7 +4461,7 @@ async function runSecretsRemove(appId, opts = {}) {
   }
   console.log(`\u2713 \u5DF2\u5220\u9664 ${id}`);
 }
-async function resolveSecretAcrossProfiles(id, rootDir = paths.rootDir, warn = (message2) => console.error(message2), profile2 = process.env.LARK_CHANNEL_PROFILE) {
+async function resolveSecretAcrossProfiles(id, rootDir = paths.rootDir, warn = (message3) => console.error(message3), profile2 = process.env.LARK_CHANNEL_PROFILE) {
   if (profile2) {
     const appPaths2 = resolveAppPaths({ rootDir, profile: profile2 });
     const ids = await listSecretIds(appPaths2);
@@ -5321,8 +5321,8 @@ async function promptForDetectedAgentSelection(detected) {
   return selected;
 }
 var UserCancelledError = class extends Error {
-  constructor(message2) {
-    super(message2);
+  constructor(message3) {
+    super(message3);
     this.name = "UserCancelledError";
   }
 };
@@ -8143,8 +8143,8 @@ async function maybeResolveProfileRuntime(profile2) {
   try {
     return await resolveProfileRuntime({ profile: profile2, allowBootstrap: false });
   } catch (err) {
-    const message2 = err instanceof Error ? err.message : String(err);
-    if (/profile not found|config not initialized|active profile is required/i.test(message2)) {
+    const message3 = err instanceof Error ? err.message : String(err);
+    if (/profile not found|config not initialized|active profile is required/i.test(message3)) {
       return void 0;
     }
     throw err;
@@ -10331,8 +10331,8 @@ var LiveTerminalSession = class {
     const setPhase = (phase) => {
       if (!concurrentSide) this.turnPhase = phase;
     };
-    const setLastError = (message2) => {
-      if (!concurrentSide) this.turnLastError = message2;
+    const setLastError = (message3) => {
+      if (!concurrentSide) this.turnLastError = message3;
     };
     const markInput = () => {
       if (!concurrentSide) this.turnLastInputAt = Date.now();
@@ -13368,8 +13368,8 @@ var PROXY_ENV_KEYS = [
 ];
 var DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1";
 var NetworkProxyUnavailableError = class extends Error {
-  constructor(message2) {
-    super(message2);
+  constructor(message3) {
+    super(message3);
     this.name = "NetworkProxyUnavailableError";
   }
 };
@@ -13879,8 +13879,8 @@ import { join as join29 } from "path";
 // src/runtime/errors.ts
 var RunRejected = class extends Error {
   code;
-  constructor(code, message2) {
-    super(message2);
+  constructor(code, message3) {
+    super(message3);
     this.name = "RunRejected";
     this.code = code;
   }
@@ -13889,8 +13889,8 @@ var SpawnFailed = class extends Error {
   cause;
   code;
   diagnostic;
-  constructor(message2, cause, code = "agent-spawn-failed", diagnostic) {
-    super(message2);
+  constructor(message3, cause, code = "agent-spawn-failed", diagnostic) {
+    super(message3);
     this.name = "SpawnFailed";
     this.cause = cause;
     this.code = code;
@@ -14143,8 +14143,8 @@ var CodexJsonlTranslator = class {
     const item = recordValue(raw.item);
     if (!item) return [];
     if (item.type === "agent_message") {
-      const message2 = stringValue(item.text ?? item.message);
-      return message2 ? [{ type: "text", delta: message2, source: "agent" }] : [];
+      const message3 = stringValue(item.text ?? item.message);
+      return message3 ? [{ type: "text", delta: message3, source: "agent" }] : [];
     }
     if (item.type !== "command_execution") return [];
     const id = stringValue(item.id);
@@ -14167,9 +14167,9 @@ var CodexJsonlTranslator = class {
     ];
   }
   translateAgentMessage(raw) {
-    const message2 = stringValue(raw.message ?? raw.text);
-    if (!message2) return [];
-    return [{ type: "text", delta: message2, source: "agent" }];
+    const message3 = stringValue(raw.message ?? raw.text);
+    if (!message3) return [];
+    return [{ type: "text", delta: message3, source: "agent" }];
   }
   translateTurnCompleted(raw) {
     this.terminal = true;
@@ -14191,19 +14191,19 @@ var CodexJsonlTranslator = class {
   }
   translateTerminalError(raw, fallback) {
     this.terminal = true;
-    const message2 = errorMessage2(raw, fallback);
+    const message3 = errorMessage2(raw, fallback);
     return [
       {
         type: "error",
-        message: truncate(message2, 4096),
+        message: truncate(message3, 4096),
         terminationReason: "failed"
       }
     ];
   }
   translateNonTerminalError(raw, fallback) {
-    const message2 = errorMessage2(raw, fallback);
-    this.lastNonTerminalError = message2;
-    log.warn("jsonl", "error_event", { message: truncate(message2, 500) });
+    const message3 = errorMessage2(raw, fallback);
+    this.lastNonTerminalError = message3;
+    log.warn("jsonl", "error_event", { message: truncate(message3, 500) });
     return [];
   }
 };
@@ -14732,10 +14732,10 @@ function createEventStream2(child, stderrChunks, getError, getStopReason) {
   });
   return events;
 }
-function terminalError(message2) {
+function terminalError(message3) {
   return {
     type: "error",
-    message: message2,
+    message: message3,
     terminationReason: "failed"
   };
 }
@@ -14755,11 +14755,11 @@ function artifactDeliveryEnv(artifact) {
 }
 
 // src/agent/structured/adapter.ts
-import { createHash as createHash21, randomUUID as randomUUID10 } from "crypto";
-import { readFile as readFile34, readdir as readdir10, mkdir as mkdir34, lstat as lstat12, realpath as realpath20, stat as stat9 } from "fs/promises";
+import { createHash as createHash21, randomUUID as randomUUID11 } from "crypto";
+import { readFile as readFile34, readdir as readdir10, mkdir as mkdir34, lstat as lstat13, realpath as realpath20, rm as rm22, stat as stat9 } from "fs/promises";
 import { readFileSync as readFileSync10 } from "fs";
-import { tmpdir as tmpdir8 } from "os";
-import { isAbsolute as isAbsolute14, join as join54, relative as relative4, resolve as resolve11, sep as sep3 } from "path";
+import { tmpdir as tmpdir9 } from "os";
+import { dirname as dirname33, isAbsolute as isAbsolute14, join as join55, relative as relative4, resolve as resolve11, sep as sep3 } from "path";
 init_logger();
 
 // src/agent/artifact-context.ts
@@ -14777,8 +14777,8 @@ function subagentThreadId(agent) {
   return match?.[1];
 }
 var SubagentUnavailableError = class extends Error {
-  constructor(code, message2, details) {
-    super(message2);
+  constructor(code, message3, details) {
+    super(message3);
     this.code = code;
     this.details = details;
     this.name = "SubagentUnavailableError";
@@ -15149,8 +15149,8 @@ async function connectCodexHostInternal(options, attempt) {
   return { rpc, endpoint };
 }
 function isUnusableServerError(error) {
-  const message2 = error instanceof Error ? error.message : String(error);
-  return /Server is draining|connection closed|RPC connection is not open/i.test(message2);
+  const message3 = error instanceof Error ? error.message : String(error);
+  return /Server is draining|connection closed|RPC connection is not open/i.test(message3);
 }
 async function shutdownProfileHosts(profileDir) {
   const lastOwner = await dropOwner(profileDir);
@@ -15361,17 +15361,21 @@ async function fetchJson(url, options = {}) {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-function modelIds(payload) {
+function gatewayModels(payload) {
   const data = payload && typeof payload === "object" ? payload.data ?? payload.models : void 0;
   if (!Array.isArray(data)) return [];
   const result = [];
   for (const item of data) {
     const id = typeof item === "string" ? item : item && typeof item === "object" ? item.id : void 0;
     if (!validSubagentModel(id)) continue;
-    const context = item && typeof item === "object" ? item.context_window ?? item.context_length : void 0;
+    const record = item && typeof item === "object" ? item : {};
+    const context = record.context_window ?? record.context_length;
+    const levels = Array.isArray(record.reasoning_levels) ? record.reasoning_levels : Array.isArray(record.supported_reasoning_levels) ? record.supported_reasoning_levels.map((entry2) => entry2 && typeof entry2 === "object" ? entry2.effort : entry2) : [];
     result.push({
       id,
-      contextWindow: typeof context === "number" && context > 0 ? context : null
+      ...typeof record.display_name === "string" && record.display_name.trim() ? { name: record.display_name.trim() } : {},
+      contextWindow: typeof context === "number" && context > 0 ? context : null,
+      efforts: [...new Set(levels.filter((level) => typeof level === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(level)))]
     });
   }
   return result;
@@ -15407,10 +15411,10 @@ async function readMagpieProviderCatalog(env = process.env, options = {}) {
     const record = row;
     const id = typeof record.id === "string" ? record.id.trim() : "";
     if (!id) continue;
-    const models = Array.isArray(record.models) ? record.models.filter(validSubagentModel) : [];
+    const models2 = Array.isArray(record.models) ? record.models.filter(validSubagentModel) : [];
     declared.set(id, {
       name: typeof record.name === "string" && record.name.trim() ? record.name.trim() : id,
-      models
+      models: models2
     });
   }
   if (declared.size === 0) {
@@ -15418,8 +15422,10 @@ async function readMagpieProviderCatalog(env = process.env, options = {}) {
   }
   let exposed = [];
   let error;
+  let models = [];
   try {
-    exposed = modelIds(await fetchJson(`${gateway.baseUrl}/models`, options));
+    models = gatewayModels(await fetchJson(`${gateway.baseUrl}/models`, options));
+    exposed = models;
   } catch (caught) {
     error = `Magpie \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${caught instanceof Error ? caught.message : String(caught)}`;
   }
@@ -15461,7 +15467,7 @@ async function readMagpieProviderCatalog(env = process.env, options = {}) {
       router: true
     });
   }
-  return { gateway, providers, ...error ? { error } : {} };
+  return { gateway, providers, models, ...error ? { error } : {} };
 }
 async function discoverMagpieModels(providerId, env = process.env, options = {}) {
   const catalog = await readMagpieProviderCatalog(env, options);
@@ -15601,7 +15607,16 @@ async function discoverProviderModels(provider, options = {}) {
   if (!Array.isArray(data)) throw new Error("Provider \u6A21\u578B\u76EE\u5F55\u7F3A\u5C11\u6A21\u578B\u5217\u8868");
   const models = [...new Set(data.map((item) => typeof item === "string" ? item : item?.id ?? item?.name).filter(validSubagentModel))];
   if (!models.length) throw new Error("Provider \u6CA1\u6709\u8FD4\u56DE\u53EF\u9009\u62E9\u7684\u6A21\u578B");
-  return { models, source: "api", checkedAt: Date.now() };
+  const efforts = {};
+  for (const item of data) {
+    if (!item || typeof item !== "object") continue;
+    const id = item.id ?? item.name;
+    if (!validSubagentModel(id)) continue;
+    const levels = Array.isArray(item.reasoning_levels) ? item.reasoning_levels : Array.isArray(item.supported_reasoning_levels) ? item.supported_reasoning_levels.map((entry2) => entry2 && typeof entry2 === "object" ? entry2.effort : entry2) : [];
+    const names = [...new Set(levels.filter((level) => typeof level === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(level)))];
+    if (names.length) efforts[id] = names;
+  }
+  return { models, ...Object.keys(efforts).length ? { efforts } : {}, source: "api", checkedAt: Date.now() };
 }
 
 // src/integrations/cc-switch-provider.ts
@@ -15609,8 +15624,8 @@ var DEFAULT_CODEX_ENV_KEY = "OPENAI_API_KEY";
 var MAX_DB_ROW_BYTES = 8 * 1024 * 1024;
 var require2 = createRequire(import.meta.url);
 var CcSwitchProviderError = class extends Error {
-  constructor(code, message2, details) {
-    super(message2);
+  constructor(code, message3, details) {
+    super(message3);
     this.code = code;
     this.details = details;
     this.name = "CcSwitchProviderError";
@@ -16856,8 +16871,8 @@ async function selectSandboxUncached(stateDir, options, candidates, fingerprint,
   const file = sandboxStateFile(stateDir);
   const pathPrefix = join36(stateDir, "sandbox-bin", fingerprint.slice(0, 24));
   if (!options.force) {
-    const cached = await readFile22(file, "utf8").then((text2) => JSON.parse(text2)).catch(() => void 0);
-    if (cached?.fingerprint === fingerprint && cached.selection?.selected?.usable && cached.selection.pathPrefix === pathPrefix && now >= cached.selection.cachedAt && now - cached.selection.cachedAt < CACHE_TTL_MS && await realpath10(join36(pathPrefix, "bwrap")).catch(() => "") === cached.selection.selected.path) return cached.selection;
+    const cached2 = await readFile22(file, "utf8").then((text2) => JSON.parse(text2)).catch(() => void 0);
+    if (cached2?.fingerprint === fingerprint && cached2.selection?.selected?.usable && cached2.selection.pathPrefix === pathPrefix && now >= cached2.selection.cachedAt && now - cached2.selection.cachedAt < CACHE_TTL_MS && await realpath10(join36(pathPrefix, "bwrap")).catch(() => "") === cached2.selection.selected.path) return cached2.selection;
   }
   const probes = [];
   for (const candidate of candidates) probes.push(await probeSandboxCandidate(candidate, env));
@@ -16934,16 +16949,16 @@ import { randomUUID as randomUUID2 } from "crypto";
 // src/agent/subagents/mcp-client.ts
 import { createInterface as createInterface5 } from "readline";
 var McpRequestError = class extends Error {
-  constructor(code, message2) {
-    super(message2);
+  constructor(code, message3) {
+    super(message3);
     this.code = code;
     this.name = "McpRequestError";
   }
   code;
 };
 var McpToolError = class extends Error {
-  constructor(code, message2, details) {
-    super(message2);
+  constructor(code, message3, details) {
+    super(message3);
     this.code = code;
     this.details = details;
     this.name = "McpToolError";
@@ -17022,10 +17037,10 @@ var McpStdioClient = class _McpStdioClient {
     const result = await this.request("tools/call", { name, arguments: args }, options.timeoutMs ?? this.timeoutMs, options.signal);
     if (result.isError) {
       const structured = result.structuredContent ?? {};
-      const message2 = typeof structured.message === "string" ? structured.message : result.content?.map((item) => item.text).filter(Boolean).join(" ") || `${name} failed`;
+      const message3 = typeof structured.message === "string" ? structured.message : result.content?.map((item) => item.text).filter(Boolean).join(" ") || `${name} failed`;
       throw new McpToolError(
         typeof structured.code === "string" ? structured.code : "mcp_tool_error",
-        redactSecrets(message2),
+        redactSecrets(message3),
         structured.details && typeof structured.details === "object" ? structured.details : void 0
       );
     }
@@ -17082,38 +17097,38 @@ var McpStdioClient = class _McpStdioClient {
       }, 2e3).unref?.();
     }
   }
-  write(message2) {
+  write(message3) {
     try {
-      this.child.stdin.write(`${JSON.stringify(message2)}
+      this.child.stdin.write(`${JSON.stringify(message3)}
 `);
     } catch (error) {
       this.closeWith(error instanceof Error ? error : new Error(String(error)));
     }
   }
   accept(line) {
-    let message2;
+    let message3;
     try {
-      message2 = JSON.parse(line);
+      message3 = JSON.parse(line);
     } catch {
       return;
     }
-    if (typeof message2.id === "string" || typeof message2.id === "number") {
-      const pending = this.pending.get(message2.id);
-      if (message2.method) {
-        this.write({ jsonrpc: "2.0", id: message2.id, result: { action: "decline" } });
+    if (typeof message3.id === "string" || typeof message3.id === "number") {
+      const pending = this.pending.get(message3.id);
+      if (message3.method) {
+        this.write({ jsonrpc: "2.0", id: message3.id, result: { action: "decline" } });
         return;
       }
       if (!pending) return;
-      this.pending.delete(message2.id);
+      this.pending.delete(message3.id);
       clearTimeout(pending.timer);
       pending.removeAbort?.();
-      if (message2.error) {
+      if (message3.error) {
         pending.reject(new McpRequestError(
-          message2.error.code,
-          redactSecrets(String(message2.error.message ?? "MCP request failed"))
+          message3.error.code,
+          redactSecrets(String(message3.error.message ?? "MCP request failed"))
         ));
       } else {
-        pending.resolve(message2.result ?? {});
+        pending.resolve(message3.result ?? {});
       }
     }
   }
@@ -17410,7 +17425,7 @@ var LocalWorkspaceBackend = class {
       if (timer) clearTimeout(timer);
     }
   }
-  async send(agent, message2, signal, timeoutMs) {
+  async send(agent, message3, signal, timeoutMs) {
     signal.throwIfAborted();
     let entry2 = this.runs.get(agent.agentId);
     if (!entry2) {
@@ -17432,7 +17447,7 @@ var LocalWorkspaceBackend = class {
     }
     entry2.output = "";
     entry2.error = "";
-    entry2.exit = this.start(entry2, message2, agent.cwd, agent.access, Boolean(entry2.threadId));
+    entry2.exit = this.start(entry2, message3, agent.cwd, agent.access, Boolean(entry2.threadId));
     return this.wait(agent, signal, timeoutMs);
   }
   async interrupt(agent, signal) {
@@ -17722,9 +17737,9 @@ var MixAgentsBrokerBackend = class {
     }
     return { status: "timeout", error: "\u5B50\u4EE3\u7406\u7B49\u5F85\u8D85\u65F6" };
   }
-  async recordRouteFailure(message2) {
+  async recordRouteFailure(message3) {
     if (!this.runtime?.healthFile) return;
-    if (!isTransientProviderError({ message: message2 }) && !/unauthori[sz]ed|forbidden|invalid.*key|model.*(?:not found|not supported|does not exist)|insufficient.*(?:quota|balance)/i.test(message2)) return;
+    if (!isTransientProviderError({ message: message3 }) && !/unauthori[sz]ed|forbidden|invalid.*key|model.*(?:not found|not supported|does not exist)|insufficient.*(?:quota|balance)/i.test(message3)) return;
     await mkdir22(dirname20(this.runtime.healthFile), { recursive: true, mode: 448 });
     await writeFileAtomic(this.runtime.healthFile, JSON.stringify({ retryAt: Date.now() + 12e4 }), { mode: 384 });
   }
@@ -17742,7 +17757,7 @@ var MixAgentsBrokerBackend = class {
     if (!isRecord4(snapshot)) throw new SubagentAgentNotFoundError(agentId);
     return snapshot;
   }
-  async send(agent, message2, signal, timeoutMs = DEFAULT_TOTAL_WAIT_MS, onProgress) {
+  async send(agent, message3, signal, timeoutMs = DEFAULT_TOTAL_WAIT_MS, onProgress) {
     await this.ensureClient();
     let cursor = 0;
     let hasPreSendCursor = false;
@@ -17778,7 +17793,7 @@ var MixAgentsBrokerBackend = class {
       const client = await this.ensureClient();
       const sent = await client.callTool("send", {
         agentId: agent.agentId,
-        message: message2
+        message: message3
       }, { signal, timeoutMs: 6e4 });
       if (this.supportsProgressEvents && !hasPreSendCursor) {
         cursor = numberValue2(sent.eventCursor) ?? cursor;
@@ -18185,8 +18200,8 @@ function translateToolError(error, cwd) {
 }
 function isConnectionLostError(error) {
   if (error instanceof McpRequestError) return false;
-  const message2 = error instanceof Error ? error.message : String(error);
-  return /MCP server exited|MCP client closed|EPIPE|ECONNRESET|write after end|stdin.*closed/iu.test(message2);
+  const message3 = error instanceof Error ? error.message : String(error);
+  return /MCP server exited|MCP client closed|EPIPE|ECONNRESET|write after end|stdin.*closed/iu.test(message3);
 }
 function abortError2() {
   const error = new Error("\u5B50\u4EE3\u7406\u8BF7\u6C42\u5DF2\u53D6\u6D88");
@@ -18374,22 +18389,22 @@ async function resolveSubagents(input) {
     routes = mergeRuntimeRoutes(routes, runtime?.route);
   } catch (error) {
     if (error instanceof SubagentUnavailableError && error.code === "sandbox_unavailable") throw error;
-    const message2 = errorMessage6(error);
+    const message3 = errorMessage6(error);
     await backend?.closeBackend?.().catch(() => {
     });
     const unavailable = error instanceof SubagentUnavailableError ? error : new SubagentUnavailableError(
       "mixagents-start-failed",
-      `MixAgents \u542F\u52A8\u6216\u8DEF\u7531\u8BFB\u53D6\u5931\u8D25\uFF1A${message2}`
+      `MixAgents \u542F\u52A8\u6216\u8DEF\u7531\u8BFB\u53D6\u5931\u8D25\uFF1A${message3}`
     );
     if (canAutoForkFallback(input, config)) {
-      return forkFallback(base, [], message2);
+      return forkFallback(base, [], message3);
     }
     if (isAutomaticRouteMode(config.routeMode) && (input.stateDir || input.parentProviderId || fixedProviderId(config))) {
       await backend?.closeBackend?.().catch(() => {
       });
       throw new SubagentUnavailableError(
         "mixagents-not-configured",
-        `\u5F53\u524D cc-switch provider \u7684 Broker runtime \u4E0D\u53EF\u7528\uFF1A${message2}`,
+        `\u5F53\u524D cc-switch provider \u7684 Broker runtime \u4E0D\u53EF\u7528\uFF1A${message3}`,
         error instanceof CcSwitchProviderError ? { code: error.code } : void 0
       );
     }
@@ -18397,10 +18412,10 @@ async function resolveSubagents(input) {
     if (input.allowCodexFork === false || !config.allowForkFallback || config.routeMode === "manual" || input.requestedRoute || (input.access ?? "read-only") === "workspace-write") {
       throw new SubagentUnavailableError(
         "mixagents-not-configured",
-        `MixAgents \u4E0D\u53EF\u7528\uFF0C\u4E14\u5DF2\u7981\u7528 fork fallback\uFF1A${message2}`
+        `MixAgents \u4E0D\u53EF\u7528\uFF0C\u4E14\u5DF2\u7981\u7528 fork fallback\uFF1A${message3}`
       );
     }
-    return forkFallback(base, [], message2);
+    return forkFallback(base, [], message3);
   }
   const selection = selectSubagentRoute({
     config,
@@ -18411,37 +18426,37 @@ async function resolveSubagents(input) {
     access: input.access
   });
   if (!selection.route) {
-    const message2 = selection.error ?? "\u6CA1\u6709\u53EF\u7528\u7684 MixAgents read route";
+    const message3 = selection.error ?? "\u6CA1\u6709\u53EF\u7528\u7684 MixAgents read route";
     if (canAutoForkFallback(input, config)) {
       await backend?.closeBackend?.().catch(() => {
       });
-      return forkFallback(base, routes, message2);
+      return forkFallback(base, routes, message3);
     }
     if (config.mode === "broker" || config.routeMode === "manual" || input.requestedRoute || isAutomaticRouteMode(config.routeMode) && (input.stateDir || input.parentProviderId || fixedProviderId(config))) {
       await backend?.closeBackend?.().catch(() => {
       });
-      throw new SubagentUnavailableError("route-unavailable", message2, {
+      throw new SubagentUnavailableError("route-unavailable", message3, {
         routes: routes.map((route) => ({ id: route.id, available: route.available }))
       });
     }
     if (input.allowCodexFork === false || !config.allowForkFallback) {
       await backend?.closeBackend?.().catch(() => {
       });
-      throw new SubagentUnavailableError("route-unavailable", message2);
+      throw new SubagentUnavailableError("route-unavailable", message3);
     }
     await backend.closeBackend?.().catch(() => {
     });
-    return forkFallback(base, routes, message2);
+    return forkFallback(base, routes, message3);
   }
   if (!selection.route.available) {
     const missing = selection.route.missingEnvironment.length > 0 ? `\uFF08\u7F3A\u5C11\u73AF\u5883\u53D8\u91CF\uFF1A${selection.route.missingEnvironment.join(", ")}\uFF09` : "";
-    const message2 = `MixAgents route ${selection.route.id} \u4E0D\u53EF\u7528${missing}`;
+    const message3 = `MixAgents route ${selection.route.id} \u4E0D\u53EF\u7528${missing}`;
     await backend.closeBackend?.().catch(() => {
     });
     if (canAutoForkFallback(input, config)) {
-      return forkFallback(base, routes, message2);
+      return forkFallback(base, routes, message3);
     }
-    throw new SubagentUnavailableError("route-unavailable", message2);
+    throw new SubagentUnavailableError("route-unavailable", message3);
   }
   return {
     ...base,
@@ -19354,7 +19369,7 @@ var BrokerToolController = class {
   async sendMessage(args, signal, operationId2) {
     if (signal.aborted) throw new Error("send_message aborted");
     const worker = await this.resolveWorker(args);
-    const message2 = requiredString(args.message, "message", MAX_TASK_BYTES);
+    const message3 = requiredString(args.message, "message", MAX_TASK_BYTES);
     await this.ledger.update(operationId2, {
       status: "running",
       workerId: worker.agent.agentId,
@@ -19366,10 +19381,10 @@ var BrokerToolController = class {
         throw new Error(`send_message queue limit reached (${MAX_QUEUED_MESSAGES})`);
       }
       const queuedBytes = current.queuedMessages.reduce((total, item) => total + Buffer.byteLength(item, "utf8"), 0);
-      if (queuedBytes + Buffer.byteLength(message2, "utf8") > MAX_QUEUED_BYTES) {
+      if (queuedBytes + Buffer.byteLength(message3, "utf8") > MAX_QUEUED_BYTES) {
         throw new Error(`send_message queue exceeds ${MAX_QUEUED_BYTES} bytes`);
       }
-      current.queuedMessages.push(message2);
+      current.queuedMessages.push(message3);
       current.updatedAt = Date.now();
       return current;
     });
@@ -21007,8 +21022,8 @@ function codexRemoteResumeArgs(endpoint, threadId) {
   ];
 }
 function isRemotePermissionOverrideError(error) {
-  const message2 = error instanceof Error ? error.message : String(error ?? "");
-  return /permission overrides are not supported/i.test(message2);
+  const message3 = error instanceof Error ? error.message : String(error ?? "");
+  return /permission overrides are not supported/i.test(message3);
 }
 function isCodexSandboxMode2(value) {
   return value === "read-only" || value === "workspace-write" || value === "danger-full-access";
@@ -21041,8 +21056,8 @@ async function releaseCodexThreadWriter(rpc, threadId) {
   });
 }
 function isModelProviderMissingError(error) {
-  const message2 = error instanceof Error ? error.message : String(error ?? "");
-  return /model provider\s+.*?\s+not found/i.test(message2);
+  const message3 = error instanceof Error ? error.message : String(error ?? "");
+  return /model provider\s+.*?\s+not found/i.test(message3);
 }
 async function resumeCodexThread(rpc, params, overrides, timeoutMs = 3e4, options = {}) {
   const boundaryDefaults = options.preserveProviderModel ? void 0 : await providerDefaultsAtIdleBoundary(rpc, params);
@@ -21383,7 +21398,7 @@ var CodexStructuredSession = class _CodexStructuredSession {
     this.recovery = recovery;
     this.ledger = new RecoveryLedger(id);
     this.recoveryEnabled = recovery?.enabled ?? recovery?.policy.enabled !== false;
-    this.listener = (message2) => this.receive(message2);
+    this.listener = (message3) => this.receive(message3);
     rpc.on("message", this.listener);
     rpc.on("disconnected", this.disconnected);
   }
@@ -21525,18 +21540,18 @@ var CodexStructuredSession = class _CodexStructuredSession {
     if (this.emit) this.emit(event);
     else this.deferredInteractions.push(event);
   }
-  receive(message2) {
-    const p4 = message2.params ?? {};
+  receive(message3) {
+    const p4 = message3.params ?? {};
     if (p4.threadId !== this.id) return;
-    if (message2.id !== void 0 && message2.method) {
+    if (message3.id !== void 0 && message3.method) {
       this.clearRetryStall();
       this.clearWorkingStall();
-      const requestId = String(message2.id);
-      if (message2.method === "item/commandExecution/requestApproval" || message2.method === "item/fileChange/requestApproval") {
+      const requestId = String(message3.id);
+      if (message3.method === "item/commandExecution/requestApproval" || message3.method === "item/fileChange/requestApproval") {
         const choices = /* @__PURE__ */ new Map();
         const decisions = p4.availableDecisions ?? ["accept", "acceptForSession", "decline", "cancel"];
         for (const [index, value] of decisions.entries()) choices.set(String(index + 1), value);
-        this.pending.set(requestId, { choices, respond: (decision) => this.respondAcknowledged(message2.id, { decision }) });
+        this.pending.set(requestId, { choices, respond: (decision) => this.respondAcknowledged(message3.id, { decision }) });
         this.phase = "picker";
         this.interaction(interactionEvent({
           id: requestId,
@@ -21544,10 +21559,10 @@ var CodexStructuredSession = class _CodexStructuredSession {
 ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
           choices: [...choices].map(([value, decision]) => ({ value, label: typeof decision === "string" ? decision : JSON.stringify(decision) }))
         }));
-      } else if (message2.method === "item/tool/requestUserInput") {
+      } else if (message3.method === "item/tool/requestUserInput") {
         const questions = p4.questions ?? [];
         if (!questions.length) {
-          this.rpc.rejectRequest(message2.id, "Empty question request");
+          this.rpc.rejectRequest(message3.id, "Empty question request");
           return;
         }
         const answers = {};
@@ -21556,7 +21571,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
           const options = question.options ?? [];
           this.pending.set(id, { choices: new Map(options.map((option, i) => [String(i + 1), option.label])), freeText: true, respond: async (value) => {
             answers[question.id] = { answers: [String(value)] };
-            if (Object.keys(answers).length === questions.length) await this.respondAcknowledged(message2.id, { answers });
+            if (Object.keys(answers).length === questions.length) await this.respondAcknowledged(message3.id, { answers });
           } });
           this.phase = "picker";
           this.interaction(interactionEvent({
@@ -21566,17 +21581,17 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
             choices: options.map((option, i) => ({ label: option.label, value: String(i + 1) }))
           }));
         }
-      } else if (message2.method === "item/tool/call") {
-        void this.handleDynamicToolCall(message2.id, p4);
+      } else if (message3.method === "item/tool/call") {
+        void this.handleDynamicToolCall(message3.id, p4);
       } else {
-        this.rpc.rejectRequest(message2.id, "Unsupported control request");
-        this.emit?.(textEvent(`\u672A\u5B9E\u73B0\u7684 Codex \u63A7\u5236\u8BF7\u6C42\uFF1A${message2.method}
+        this.rpc.rejectRequest(message3.id, "Unsupported control request");
+        this.emit?.(textEvent(`\u672A\u5B9E\u73B0\u7684 Codex \u63A7\u5236\u8BF7\u6C42\uFF1A${message3.method}
 `));
       }
       return;
     }
     this.lastEventAt = Date.now();
-    if (message2.method === "turn/started") {
+    if (message3.method === "turn/started") {
       if (!p4.turn?.id || this.finishedTurns.has(p4.turn.id)) return;
       if (!this.recoveryStarting && !this.recoveryTurnIds.has(p4.turn.id) && p4.turn.id !== this.turnId) {
         this.cancelRecovery();
@@ -21591,10 +21606,10 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
       this.armWorkingStall(p4.turn.id);
       this.rememberInputOrigin(p4.turn.id, p4.turn.items);
     }
-    if ((message2.method === "item/started" || message2.method === "item/completed") && p4.turnId && p4.turnId === this.turnId && p4.item?.type === "userMessage") {
+    if ((message3.method === "item/started" || message3.method === "item/completed") && p4.turnId && p4.turnId === this.turnId && p4.item?.type === "userMessage") {
       this.rememberInputOrigin(p4.turnId, [p4.item]);
     }
-    if (message2.method === "error" && this.turnId && p4.turnId === this.turnId) {
+    if (message3.method === "error" && this.turnId && p4.turnId === this.turnId) {
       const previous = this.providerError;
       const alreadyFinal = previous?.turnId === p4.turnId && previous?.final;
       const final = p4.willRetry === false;
@@ -21630,14 +21645,14 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
         }
       }
     }
-    if (p4.turnId === this.turnId && ((message2.method === "item/agentMessage/delta" || message2.method === "item/reasoning/summaryTextDelta" || message2.method === "item/commandExecution/outputDelta") && typeof p4.delta === "string" && p4.delta.trim() || (message2.method === "item/started" || message2.method === "item/completed") && toolItems.has(p4.item?.type))) {
+    if (p4.turnId === this.turnId && ((message3.method === "item/agentMessage/delta" || message3.method === "item/reasoning/summaryTextDelta" || message3.method === "item/commandExecution/outputDelta") && typeof p4.delta === "string" && p4.delta.trim() || (message3.method === "item/started" || message3.method === "item/completed") && toolItems.has(p4.item?.type))) {
       this.lastActivityAt = Date.now();
       this.clearRetryStall();
       this.armWorkingStall(p4.turnId);
       if (this.ledger.record.deadline !== void 0 && Date.now() >= this.ledger.record.deadline) this.notifyRecovery("recovery_exhausted");
       else this.notifyRecovery(this.activeTools.size || toolItems.has(p4.item?.type) ? "tool_running" : "normal");
     }
-    if (message2.method === "item/agentMessage/delta") {
+    if (message3.method === "item/agentMessage/delta") {
       const key = this.messageKey(p4.turnId, p4.itemId);
       if (!key) return;
       if (typeof p4.delta !== "string" || this.completedMessages.has(key)) return;
@@ -21645,12 +21660,12 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
       this.lastAssistantText = `${this.lastAssistantText}${String(p4.delta ?? "")}`.slice(-2e3);
       this.emit?.({ type: "text", source: "agent", delta: p4.delta, itemId: key });
     }
-    if (message2.method === "item/started" && toolItems.has(p4.item?.type)) {
+    if (message3.method === "item/started" && toolItems.has(p4.item?.type)) {
       this.activeTools.add(p4.item.id);
       this.lastToolStatus = `${p4.item.type}: started`;
       this.emit?.({ type: "tool_use", id: p4.item.id, name: p4.item.type, input: p4.item.input ?? p4.item.arguments ?? { command: p4.item.command, cwd: p4.item.cwd } });
     }
-    if (message2.method === "item/completed") {
+    if (message3.method === "item/completed") {
       const item = p4.item ?? {};
       if (item.type === "userMessage" && typeof p4.turnId === "string" && p4.turnId === this.turnId) {
         this.bindNativeWriteAuthorization(item);
@@ -21672,7 +21687,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
         this.lastToolStatus = `${item.type}: ${item.status ?? (item.exitCode != null && item.exitCode !== 0 ? "failed" : "completed")}`;
       }
     }
-    if (message2.method === "thread/goal/updated") {
+    if (message3.method === "thread/goal/updated") {
       this.goalActive = p4.goal?.status === "active";
       if (typeof p4.goal?.objective === "string" && p4.goal.objective.trim()) {
         this.lastGoalText = p4.goal.objective.trim().slice(0, 800);
@@ -21686,14 +21701,14 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
         }
       }
     }
-    if (message2.method === "thread/goal/cleared") {
+    if (message3.method === "thread/goal/cleared") {
       this.goalActive = false;
       this.lastGoalText = void 0;
       this.cancelAutoRecovery();
       this.queueRecoveryEvent(() => this.ledger.invalidate("goal_cleared"));
       if (!this.turnId) this.finish();
     }
-    if (message2.method === "thread/tokenUsage/updated") {
+    if (message3.method === "thread/tokenUsage/updated") {
       const usage = p4.tokenUsage?.last;
       const total = p4.tokenUsage?.total;
       if (usage) {
@@ -21707,7 +21722,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
       }
       if (total) this.usageTotal = total;
     }
-    if (message2.method === "serverRequest/resolved") {
+    if (message3.method === "serverRequest/resolved") {
       this.acknowledgements.get(String(p4.requestId))?.resolve();
       const id = String(p4.requestId);
       for (const key of this.pending.keys()) if (key === id || key.startsWith(`${id}.q`)) this.pending.delete(key);
@@ -21716,7 +21731,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
         if (this.turnId && !this.providerRetryTurns.has(this.turnId)) this.armWorkingStall(this.turnId);
       }
     }
-    if (message2.method === "turn/completed" && (!this.turnId || p4.turn?.id === this.turnId)) {
+    if (message3.method === "turn/completed" && (!this.turnId || p4.turn?.id === this.turnId)) {
       if (!p4.turn?.id || this.finishedTurns.has(p4.turn.id)) return;
       this.brokerTools?.setWriteAuthorization?.(void 0);
       this.rememberInputOrigin(p4.turn.id, p4.turn.items);
@@ -22049,27 +22064,27 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
     this.retryStallTimer = timer;
     timer.unref?.();
   }
-  failRecovery(message2) {
+  failRecovery(message3) {
     this.cancelRecovery();
-    if (this.underlyingTurn !== "terminal") this.emit?.({ type: "pending", message: message2 ?? "\u5E95\u5C42\u4EFB\u52A1\u72B6\u6001\u672A\u77E5\uFF0C\u81EA\u52A8\u6062\u590D\u5F85\u4EBA\u5DE5\u786E\u8BA4\u3002", taskId: this.id });
+    if (this.underlyingTurn !== "terminal") this.emit?.({ type: "pending", message: message3 ?? "\u5E95\u5C42\u4EFB\u52A1\u72B6\u6001\u672A\u77E5\uFF0C\u81EA\u52A8\u6062\u590D\u5F85\u4EBA\u5DE5\u786E\u8BA4\u3002", taskId: this.id });
     else {
-      this.reportProviderFailure(message2 ?? this.ledger.record.lastError ?? this.providerError?.error.message);
+      this.reportProviderFailure(message3 ?? this.ledger.record.lastError ?? this.providerError?.error.message);
       return;
     }
     this.finish();
   }
-  reportProviderFailure(message2, details) {
-    const text2 = typeof message2 === "string" ? message2 : "Codex turn failed";
+  reportProviderFailure(message3, details) {
+    const text2 = typeof message3 === "string" ? message3 : "Codex turn failed";
     const cause = typeof details === "string" ? details : "";
     const hint = /\b403\b|forbidden|unauthori[sz]ed/iu.test(`${text2}
 ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81EA\u52A8\u7EED\u8DD1\u3002\u8BF7\u68C0\u67E5\u8D26\u53F7\u6743\u9650\u548C API \u5730\u5740\u3002" : "";
     this.emit?.({ type: "error", message: redactDiagnosticText(text2) + hint, terminationReason: this.recoveryBlocked ? "interrupted" : "failed" });
     this.finish();
   }
-  deferRecovery(message2 = "\u65E0\u6CD5\u786E\u8BA4\u53EF\u4EE5\u5B89\u5168\u7EED\u8DD1\uFF1B\u672A\u63D0\u4EA4\u65B0\u4EFB\u52A1\u3002\u8BF7\u67E5\u770B /recover status\u3002") {
+  deferRecovery(message3 = "\u65E0\u6CD5\u786E\u8BA4\u53EF\u4EE5\u5B89\u5168\u7EED\u8DD1\uFF1B\u672A\u63D0\u4EA4\u65B0\u4EFB\u52A1\u3002\u8BF7\u67E5\u770B /recover status\u3002") {
     this.underlyingTurn = "unknown";
     this.notifyRecovery("needs_attention", true);
-    this.failRecovery(message2);
+    this.failRecovery(message3);
   }
   finishStoppedRecovery() {
     this.cancelRecovery();
@@ -22721,11 +22736,11 @@ ${options.prompt}` : options.prompt }];
       this.lastUserText = text2.slice(0, 800);
       return { status: "steered" };
     } catch (error) {
-      const message2 = error instanceof Error ? error.message : String(error);
-      if (/no active turn to steer|expected active turn id|cannot steer|input must not be empty|different output schema/iu.test(message2)) {
-        return { status: "unavailable", reason: message2 };
+      const message3 = error instanceof Error ? error.message : String(error);
+      if (/no active turn to steer|expected active turn id|cannot steer|input must not be empty|different output schema/iu.test(message3)) {
+        return { status: "unavailable", reason: message3 };
       }
-      return { status: "uncertain", reason: message2 };
+      return { status: "uncertain", reason: message3 };
     }
   }
   /** Bounded, redactable context for a /btw progress snapshot. */
@@ -22923,8 +22938,8 @@ async function readTerminalReply(rpc, threadId, turn, active2 = () => true) {
   };
   const reply2 = () => {
     if (!terminalInput) return void 0;
-    const message2 = typeof turn.error?.message === "string" ? turn.error.message : "Codex turn failed";
-    const failure2 = turn.status === "failed" ? `\u26A0\uFE0F ${redactDiagnosticText(message2).slice(0, 2e3)}` : "";
+    const message3 = typeof turn.error?.message === "string" ? turn.error.message : "Codex turn failed";
+    const failure2 = turn.status === "failed" ? `\u26A0\uFE0F ${redactDiagnosticText(message3).slice(0, 2e3)}` : "";
     return [...replies, failure2].filter(Boolean).join("\n\n");
   };
   const cursors = /* @__PURE__ */ new Set();
@@ -23471,10 +23486,10 @@ ${JSON.stringify(input, null, 2)}`,
 };
 
 // src/agent/dsh/session.ts
-import { randomUUID as randomUUID8 } from "crypto";
-import { mkdtemp as mkdtemp4, readFile as readFile29, realpath as realpath17, rm as rm19, writeFile as writeFile11, mkdir as mkdir29 } from "fs/promises";
-import { tmpdir as tmpdir6 } from "os";
-import { extname as extname3, join as join47 } from "path";
+import { randomUUID as randomUUID9 } from "crypto";
+import { mkdtemp as mkdtemp5, readFile as readFile29, realpath as realpath17, rm as rm20, writeFile as writeFile12, mkdir as mkdir29 } from "fs/promises";
+import { tmpdir as tmpdir7 } from "os";
+import { extname as extname3, join as join48 } from "path";
 import { Readable, Writable as Writable2 } from "stream";
 import {
   ClientSideConnection,
@@ -23484,8 +23499,85 @@ import {
 init_logger();
 
 // src/agent/dsh/provider.ts
-var ROUTE = "arg-bridge-cc-switch";
+init_profile_schema();
+var CC_SWITCH_ROUTE = "arg-bridge-cc-switch";
+var MAGPIE_ROUTE = "arg-bridge-magpie";
 var KEY_ENV = "ARG_BRIDGE_DSH_PROVIDER_KEY";
+var HEADER_ENV_PREFIX = "ARG_BRIDGE_DSH_SECRET_HEADER_";
+var ENRICHMENT_TTL_MS = 10 * 6e4;
+var ENRICHMENT_FAILURE_TTL_MS = 6e4;
+var EFFORT_SLOTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+var SLOT_OF = {
+  off: "off",
+  none: "off",
+  disabled: "off",
+  minimal: "minimal",
+  min: "minimal",
+  low: "low",
+  medium: "medium",
+  mid: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  "extra-high": "xhigh",
+  extra_high: "xhigh",
+  "very-high": "xhigh",
+  max: "max",
+  maximum: "max",
+  ultra: "max"
+};
+var LEVEL_RANK = {
+  off: 0,
+  none: 0,
+  disabled: 0,
+  minimal: 1,
+  min: 1,
+  low: 2,
+  medium: 3,
+  mid: 3,
+  high: 4,
+  xhigh: 5,
+  "extra-high": 5,
+  extra_high: 5,
+  "very-high": 5,
+  max: 6,
+  maximum: 6,
+  ultra: 7
+};
+function effortSlot(level) {
+  return SLOT_OF[level.trim().toLowerCase()];
+}
+function levelRank(level) {
+  return LEVEL_RANK[level.trim().toLowerCase()] ?? -1;
+}
+function effortSlots(levels) {
+  const slots = {};
+  for (const level of levels) {
+    const slot = effortSlot(level);
+    if (!slot) continue;
+    const name = level.trim();
+    const current = slots[slot];
+    if (current === void 0 || levelRank(name) > levelRank(current)) slots[slot] = name;
+  }
+  const names = Object.keys(slots);
+  if (names.length === 1 && names[0] === "off") return void 0;
+  return names.length ? slots : void 0;
+}
+function modelEffortSlots(route, model) {
+  const efforts = route.models.find((entry2) => entry2.id === model)?.efforts;
+  return efforts ? EFFORT_SLOTS.filter((slot) => efforts[slot] !== void 0) : [];
+}
+function safeBaseUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return void 0;
+    return url.href.replace(/\/+$/u, "");
+  } catch {
+    return void 0;
+  }
+}
+function message(error) {
+  return error instanceof Error ? error.message : String(error);
+}
 async function resolveDshProvider(config, env, refreshModels = false) {
   const provider = config.providerSource === "magpie" ? await resolveMagpieProvider({
     env,
@@ -23497,7 +23589,7 @@ async function resolveDshProvider(config, env, refreshModels = false) {
   const { summary, credentials } = provider;
   const key = summary.envKey ? credentials[summary.envKey] : void 0;
   if (!key || summary.credential.status !== "present") {
-    throw new Error(`provider ${summary.id} \u9700\u8981\u4E3A DeepSeek Harness \u914D\u7F6E API Key\u3002`);
+    throw new Error(`provider ${summary.id} \u9700\u8981\u4E3A DeepSeekRuntime \u914D\u7F6E API Key\u3002`);
   }
   const endpoint = new URL(summary.baseUrl);
   if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
@@ -23510,11 +23602,11 @@ async function resolveDshProvider(config, env, refreshModels = false) {
   for (const [name, variable] of Object.entries(summary.envHttpHeaders)) {
     const value = credentials[variable] ?? env[variable];
     if (!value) throw new Error(`provider ${summary.id} \u7F3A\u5C11\u8BF7\u6C42\u5934 ${name} \u7684\u914D\u7F6E\u3002`);
-    const ref = `ARG_BRIDGE_DSH_SECRET_HEADER_${Object.keys(headerRefs).length}`;
+    const ref = `${HEADER_ENV_PREFIX}${Object.keys(headerRefs).length}`;
     headerRefs[name] = ref;
     headerEnv[ref] = value;
   }
-  const catalogue = refreshModels ? config.providerSource === "magpie" ? { models: await discoverMagpieModels(summary.id, env).catch(() => []) } : await discoverProviderModels(provider, { env }).catch(() => void 0) : void 0;
+  const catalogue = refreshModels ? config.providerSource === "magpie" ? { models: (await readMagpieProviderCatalog(env).catch(() => void 0))?.models.filter((model) => model.id.startsWith(`${summary.id}/`)).map((model) => model.id) ?? [] } : await discoverProviderModels(provider, { env }).catch(() => void 0) : void 0;
   return {
     id: summary.id,
     name: summary.name,
@@ -23523,36 +23615,217 @@ async function resolveDshProvider(config, env, refreshModels = false) {
     model: summary.model,
     models: [.../* @__PURE__ */ new Set([summary.model, ...catalogue?.models ?? summary.configuredModels ?? []])],
     contextWindow: summary.contextWindow,
-    route: ROUTE,
+    route: config.providerSource === "magpie" ? MAGPIE_ROUTE : CC_SWITCH_ROUTE,
     keyEnv: KEY_ENV,
     headerRefs,
     env: { [KEY_ENV]: key, ...headerEnv },
     thirdParty: summary.thirdParty
   };
 }
-function dshProfilePatch(provider, model, previousModel) {
-  const route = {
-    api: provider.api,
-    baseURL: provider.baseURL,
-    apiKeyEnv: provider.keyEnv,
-    displayName: provider.name,
-    models: [.../* @__PURE__ */ new Set([model, ...previousModel ? [previousModel] : []])].map((id) => ({
-      id,
-      ...provider.contextWindow ? { contextWindow: provider.contextWindow } : {}
-    }))
+function magpieModels(models) {
+  return models.map((model) => {
+    const efforts = effortSlots(model.efforts);
+    return {
+      id: model.id,
+      ...model.name ? { name: model.name } : {},
+      ...model.contextWindow ? { contextWindow: model.contextWindow } : {},
+      ...efforts ? { efforts } : {}
+    };
+  });
+}
+async function magpieRoute(env, keyEnv, key) {
+  const catalog = await readMagpieProviderCatalog(env);
+  const baseURL = safeBaseUrl(catalog.gateway.baseUrl);
+  if (!baseURL || !catalog.models.length) return void 0;
+  return {
+    id: MAGPIE_ROUTE,
+    name: "Magpie \u7F51\u5173",
+    source: "magpie",
+    baseURL,
+    api: "openai-responses",
+    models: magpieModels(catalog.models),
+    keyEnv,
+    headerRefs: {},
+    env: { [keyEnv]: key },
+    thirdParty: true
   };
-  const providers = `({providers:{[${JSON.stringify(provider.route)}]:{... ${JSON.stringify(route)}, headers: Object.fromEntries(Object.entries(${JSON.stringify(provider.headerRefs)}).map(([name, ref]) => [name, process.env[ref]]))}}})`;
-  const selection = { provider: provider.route, model };
+}
+var enrichmentCache = /* @__PURE__ */ new Map();
+async function ccSwitchEnrichment(provider, env, refresh) {
+  const key = JSON.stringify([provider.id, provider.baseURL, provider.api]);
+  const now = Date.now();
+  if (!refresh) {
+    const hit = enrichmentCache.get(key);
+    if (hit && hit.expiresAt > now) return hit.value;
+  }
+  let value;
+  try {
+    const resolved = await resolveCurrentCcSwitchCodexProvider({ env, providerId: provider.id });
+    const discovered = await discoverProviderModels(resolved, { env });
+    value = { models: discovered.models, efforts: discovered.efforts ?? {} };
+  } catch (error) {
+    value = { models: [], efforts: {}, notice: `cc-switch \u8D26\u53F7 ${provider.name} \u7684\u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message(error)}` };
+  }
+  enrichmentCache.set(key, { value, expiresAt: now + (value.notice ? ENRICHMENT_FAILURE_TTL_MS : ENRICHMENT_TTL_MS) });
+  return value;
+}
+function ccSwitchRoute(provider, enrichment) {
+  const ids = [.../* @__PURE__ */ new Set([provider.model, ...provider.models, ...enrichment.models])].filter(validSubagentModel);
+  return {
+    id: CC_SWITCH_ROUTE,
+    name: provider.name,
+    source: "cc-switch",
+    baseURL: provider.baseURL,
+    api: provider.api,
+    models: ids.map((id) => {
+      const slots = effortSlots(enrichment.efforts[id] ?? []);
+      return {
+        id,
+        ...provider.contextWindow ? { contextWindow: provider.contextWindow } : {},
+        ...slots ? { efforts: slots } : {}
+      };
+    }),
+    keyEnv: provider.keyEnv,
+    headerRefs: provider.headerRefs,
+    env: provider.env,
+    thirdParty: provider.thirdParty
+  };
+}
+async function resolveDshRouteCatalog(config, env, options = {}) {
+  const provider = await resolveDshProvider(config, env, false);
+  const notices = [];
+  const routes = [];
+  const isMagpie = config.providerSource === "magpie";
+  const selectedKey = provider.env[provider.keyEnv] ?? MAGPIE_PLACEHOLDER_KEY;
+  const gateway = await magpieRoute(env, isMagpie ? provider.keyEnv : `${KEY_ENV}_MAGPIE`, isMagpie ? selectedKey : MAGPIE_PLACEHOLDER_KEY).catch((error) => {
+    notices.push(`Magpie \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message(error)}`);
+    return void 0;
+  });
+  if (isMagpie) {
+    routes.push(gateway ?? {
+      id: MAGPIE_ROUTE,
+      name: provider.name,
+      source: "magpie",
+      baseURL: provider.baseURL,
+      api: provider.api,
+      models: provider.models.map((id) => ({ id })),
+      keyEnv: provider.keyEnv,
+      headerRefs: provider.headerRefs,
+      env: provider.env,
+      thirdParty: provider.thirdParty
+    });
+  } else {
+    const enrichment = await ccSwitchEnrichment(provider, env, options.refresh === true);
+    if (enrichment.notice) notices.push(enrichment.notice);
+    routes.push(ccSwitchRoute(provider, enrichment));
+    if (gateway) routes.push(gateway);
+  }
+  const selectedRoute = routes[0];
+  if (!selectedRoute.models.some((model) => model.id === provider.model)) {
+    selectedRoute.models.unshift({
+      id: provider.model,
+      ...provider.contextWindow ? { contextWindow: provider.contextWindow } : {}
+    });
+  }
+  return {
+    provider,
+    routes,
+    selected: { routeId: selectedRoute.id, model: provider.model },
+    notices
+  };
+}
+function patchEntry(route, extraModels) {
+  const known = new Set(route.models.map((model) => model.id));
+  return {
+    body: {
+      api: route.api,
+      baseURL: route.baseURL,
+      apiKeyEnv: route.keyEnv,
+      displayName: route.name,
+      models: [
+        ...route.models.map((model) => ({
+          id: model.id,
+          ...model.name ? { name: model.name } : {},
+          ...model.contextWindow ? { contextWindow: model.contextWindow } : {},
+          ...model.efforts ? { reasoningEfforts: model.efforts } : {}
+        })),
+        ...extraModels.filter((id) => !known.has(id)).map((id) => ({ id }))
+      ]
+    },
+    headerRefs: route.headerRefs
+  };
+}
+function dshRoutesPatch(routes, selection, keep) {
+  const wanted = /* @__PURE__ */ new Map();
+  for (const item of [selection, keep]) {
+    if (!item) continue;
+    wanted.set(item.routeId, [...wanted.get(item.routeId) ?? [], item.model]);
+  }
+  const parts = routes.map((route) => {
+    const { body, headerRefs } = patchEntry(route, wanted.get(route.id) ?? []);
+    const headers = Object.keys(headerRefs).length ? `,headers:Object.fromEntries(Object.entries(${JSON.stringify(headerRefs)}).map(([name,ref])=>[name,process.env[ref]]))` : "";
+    return `[${JSON.stringify(route.id)}]:{...${JSON.stringify(body)}${headers}}`;
+  });
+  const providers = `({providers:{${parts.join(",")}}})`;
+  const chosen = { provider: selection.routeId, model: selection.model };
   return [
     "- id: llm-pi-ai",
     `  config: !!js ${JSON.stringify(providers)}`,
     `- id: acp
-  config: ${JSON.stringify(selection)}`,
+  config: ${JSON.stringify(chosen)}`,
     `- id: agent-default-model
-  config: ${JSON.stringify(selection)}`,
+  config: ${JSON.stringify(chosen)}`,
     "- id: session-title-llm\n  disabled: true",
     ""
   ].join("\n");
+}
+function modelView(route, entry2) {
+  const slots = modelEffortSlots(route, entry2.id);
+  const names = {};
+  for (const slot of slots) {
+    const name = entry2.efforts?.[slot];
+    if (name && name !== slot) names[slot] = name;
+  }
+  return {
+    id: entry2.id,
+    ...entry2.name ? { name: entry2.name } : {},
+    efforts: slots,
+    ...slots.length ? { highest: slots[slots.length - 1] } : {},
+    ...Object.keys(names).length ? { effortNames: names } : {}
+  };
+}
+function describeDshCatalog(catalog, chosen, running) {
+  let route = (chosen && catalog.routes.find((item) => item.id === chosen.routeId)) ?? catalog.routes.find((item) => item.id === catalog.selected.routeId) ?? catalog.routes[0];
+  if (!route.models.length) route = catalog.routes.find((item) => item.models.length) ?? route;
+  const fallback = route.id === catalog.selected.routeId ? catalog.selected.model : route.models[0]?.id;
+  const model = chosen && route.models.some((item) => item.id === chosen.model) ? chosen.model : fallback;
+  const efforts = model ? modelEffortSlots(route, model) : [];
+  const effort = chosen?.effort && efforts.includes(chosen.effort) ? chosen.effort : void 0;
+  return {
+    routes: catalog.routes.map((item) => ({
+      id: item.id,
+      name: item.name,
+      source: item.source,
+      models: item.models.map((entry2) => modelView(item, entry2))
+    })),
+    selected: { routeId: route.id, model: model ?? "", ...effort ? { effort } : {} },
+    running,
+    notices: catalog.notices
+  };
+}
+function resolveDshSelection(catalog, choice) {
+  const route = catalog.routes.find((item) => item.id === choice.routeId);
+  if (!route) throw new Error("\u6240\u9009\u8D26\u53F7\u5DF2\u4E0D\u53EF\u7528\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00 /model\u3002");
+  if (!route.models.some((item) => item.id === choice.model)) throw new Error("\u6240\u9009\u6A21\u578B\u4E0D\u5728\u8BE5\u8D26\u53F7\u7684\u76EE\u5F55\u91CC\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00 /model\u3002");
+  const efforts = modelEffortSlots(route, choice.model);
+  const requested = choice.effort && EFFORT_SLOTS.includes(choice.effort) ? choice.effort : void 0;
+  if (!requested) return { selection: { routeId: route.id, model: choice.model } };
+  if (efforts.includes(requested)) return { selection: { routeId: route.id, model: choice.model, effort: requested } };
+  const highest = efforts.length ? efforts[efforts.length - 1] : void 0;
+  return {
+    selection: { routeId: route.id, model: choice.model, ...highest ? { effort: highest } : {} },
+    ...highest ? { adjustedEffort: { requested, applied: highest } } : {}
+  };
 }
 
 // src/agent/dsh/model-state.ts
@@ -23567,19 +23840,24 @@ function modelFile(home, id) {
   const name = createHash17("sha256").update(id).digest("hex");
   return join46(home, "bridge-models", `${name}.json`);
 }
-async function readDshSessionModel(home, id) {
+async function readDshSessionRoute(home, id) {
   try {
-    const model = JSON.parse(await readFile28(modelFile(home, id), "utf8"));
-    return typeof model === "string" ? model : void 0;
+    const raw = JSON.parse(await readFile28(modelFile(home, id), "utf8"));
+    if (typeof raw === "string") return { model: raw };
+    if (raw && typeof raw === "object" && typeof raw.model === "string") {
+      const routeId2 = raw.routeId;
+      return { model: raw.model, ...typeof routeId2 === "string" ? { routeId: routeId2 } : {} };
+    }
+    return void 0;
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     return void 0;
   }
 }
-async function saveDshSessionModel(home, id, model) {
+async function saveDshSessionModel(home, id, model, routeId2) {
   const file = modelFile(home, id);
   await mkdir28(dirname28(file), { recursive: true, mode: 448 });
-  await writeFileAtomic(file, JSON.stringify(model), { mode: 384 });
+  await writeFileAtomic(file, JSON.stringify({ model, ...routeId2 ? { routeId: routeId2 } : {} }), { mode: 384 });
 }
 
 // src/agent/dsh/broker-mcp.ts
@@ -23667,8 +23945,18 @@ var DshSdkPeer = class {
   serial = 0;
   failure;
   closing;
-  constructor(binary, patch, cwd, env, receive, onExit) {
-    this.child = spawnProcess(binary, ["--profile", "sdk", "--patch", patch], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+  /** Extra pipes for the in-process steer plugin, when it is loaded. */
+  control;
+  constructor(binary, patch, cwd, env, receive, onExit, controlFds) {
+    const stdio = ["pipe", "pipe", "pipe"];
+    if (controlFds) stdio.push("pipe", "pipe");
+    this.child = spawnProcess(binary, ["--profile", "sdk", "--patch", patch], { cwd, env, stdio });
+    if (controlFds) {
+      this.control = {
+        input: this.child.stdio[controlFds.input],
+        output: this.child.stdio[controlFds.output]
+      };
+    }
     this.child.stderr?.resume();
     const input = createInterface6({ input: this.child.stdout, crlfDelay: Infinity });
     this.exited = new Promise((resolve14) => this.child.once("close", (code, signal) => {
@@ -23680,18 +23968,18 @@ var DshSdkPeer = class {
     this.child.once("error", (error) => this.fail(error));
     this.child.stdin?.on("error", (error) => this.fail(error));
     input.on("line", (line) => {
-      let message2;
+      let message3;
       try {
-        message2 = JSON.parse(line);
+        message3 = JSON.parse(line);
       } catch {
         return;
       }
-      if (!message2 || typeof message2 !== "object") return;
-      if (typeof message2.id === "number" && !message2.method) {
-        const entry2 = this.pending.get(message2.id);
-        if (message2.error) entry2?.fail(new Error(message2.error.message || "DeepSeek Harness SDK \u8BF7\u6C42\u5931\u8D25"));
-        else entry2?.accept(message2.result);
-      } else if (typeof message2.method === "string") receive(message2);
+      if (!message3 || typeof message3 !== "object") return;
+      if (typeof message3.id === "number" && !message3.method) {
+        const entry2 = this.pending.get(message3.id);
+        if (message3.error) entry2?.fail(new Error(message3.error.message || "DeepSeek Harness SDK \u8BF7\u6C42\u5931\u8D25"));
+        else entry2?.accept(message3.result);
+      } else if (typeof message3.method === "string") receive(message3);
     });
   }
   request(method, params, timeoutMs = 25e3) {
@@ -23732,13 +24020,236 @@ var DshSdkPeer = class {
       }
     })();
   }
-  write(message2) {
-    if (!this.failure) this.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", ...message2 })}
+  write(message3) {
+    if (!this.failure) this.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", ...message3 })}
 `);
   }
   fail(error) {
     this.failure ??= error;
     for (const entry2 of this.pending.values()) entry2.fail(this.failure);
+  }
+};
+
+// src/agent/dsh/steer-channel.ts
+import { randomUUID as randomUUID8 } from "crypto";
+
+// src/agent/dsh/steer-plugin.ts
+import { existsSync as existsSync7 } from "fs";
+import { chmod as chmod10, lstat as lstat9, mkdtemp as mkdtemp4, rm as rm19, writeFile as writeFile11 } from "fs/promises";
+import { fileURLToPath as fileURLToPath3 } from "url";
+import { dirname as dirname29, join as join47 } from "path";
+import { tmpdir as tmpdir6 } from "os";
+var PLUGIN_ID = "arg-bridge-steer";
+var DSH_STEER_FD_IN = 3;
+var DSH_STEER_FD_OUT = 4;
+var DSH_STEER_OP_HELLO = "hello";
+var SOURCE = `import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+
+export const name = '${PLUGIN_ID}';
+export const inject = ['agents'];
+
+const MAX_LINE = 1024 * 1024;
+const MAX_TEXT = 256 * 1024;
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+}
+
+export function apply(ctx) {
+  const input = createReadStream('', { fd: ${DSH_STEER_FD_IN} });
+  const output = createWriteStream('', { fd: ${DSH_STEER_FD_OUT} });
+  let buffer = '';
+  input.setEncoding('utf8');
+  const reply = (value) => { output.write(JSON.stringify(value) + '\\n'); };
+  // Announce a loaded plugin before the parent asks for anything, so a pipe
+  // without a plugin is never mistaken for a working channel.
+  reply({ id: 'hello', ok: true, plugin: '${PLUGIN_ID}' });
+  const handle = (line) => {
+    let request;
+    try { request = JSON.parse(line); } catch { return; }
+    if (!request || typeof request !== 'object' || typeof request.id !== 'string') return;
+    try {
+      if (request.op === '${DSH_STEER_OP_HELLO}') { reply({ id: request.id, ok: true, plugin: '${PLUGIN_ID}' }); return; }
+      if (request.op !== 'steer' && request.op !== 'model') { reply({ id: request.id, ok: false, reason: 'unknown-op' }); return; }
+      if (typeof request.sessionId !== 'string' || !request.sessionId) { reply({ id: request.id, ok: false, reason: 'invalid-request' }); return; }
+      const agent = ctx.agents.get(request.sessionId);
+      if (!agent) { reply({ id: request.id, ok: false, reason: 'no-session' }); return; }
+      if (request.op === 'model') {
+        if (typeof request.provider !== 'string' || typeof request.model !== 'string' || !request.provider || !request.model) {
+          reply({ id: request.id, ok: false, reason: 'invalid-request' }); return;
+        }
+        const selection = { provider: request.provider, model: request.model };
+        if (typeof request.reasoningEffort === 'string' && request.reasoningEffort) selection.reasoningEffort = request.reasoningEffort;
+        agent.model.select(selection);
+        const current = agent.model.current();
+        reply({ id: request.id, ok: true, current: current
+          ? { provider: current.provider, model: current.model, reasoningEffort: current.reasoningEffort ?? null }
+          : null });
+        return;
+      }
+      if (typeof request.text !== 'string' || !request.text || request.text.length > MAX_TEXT) {
+        reply({ id: request.id, ok: false, reason: 'invalid-request' }); return;
+      }
+      if (typeof agent.steer !== 'function') { reply({ id: request.id, ok: false, reason: 'unsupported' }); return; }
+      if (agent.status !== 'running') { reply({ id: request.id, ok: false, reason: 'no-active-turn' }); return; }
+      agent.steer(deepFreeze({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: request.text }],
+        source: { kind: 'user' },
+      }));
+      reply({ id: request.id, ok: true });
+    } catch (error) {
+      reply({ id: request.id, ok: false, reason: String(error && error.message ? error.message : error).slice(0, 300) });
+    }
+  };
+  input.on('data', (chunk) => {
+    buffer += chunk;
+    if (buffer.length > MAX_LINE) { buffer = ''; return; }
+    let index;
+    while ((index = buffer.indexOf('\\n')) >= 0) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      handle(line);
+    }
+  });
+  input.on('error', () => {});
+  output.on('error', () => {});
+  return () => { input.destroy(); output.destroy(); };
+}
+`;
+var cached;
+function ownedByMe(info) {
+  return (!process.getuid || info.uid === process.getuid()) && (info.mode & 63) === 0;
+}
+function dshSteerPlugin() {
+  cached ??= (async () => {
+    const bundled = fileURLToPath3(new URL("./dsh-steer-plugin.mjs", import.meta.url));
+    if (existsSync7(bundled)) return bundled;
+    const directory = await mkdtemp4(join47(tmpdir6(), "arg-bridge-dsh-steer-"));
+    const info = await lstat9(directory);
+    if (!info.isDirectory() || !ownedByMe(info)) {
+      await rm19(directory, { recursive: true, force: true }).catch(() => {
+      });
+      throw new Error("DSH \u6CE8\u5165\u63D2\u4EF6\u76EE\u5F55\u4E0D\u5B89\u5168\uFF0C\u672A\u52A0\u8F7D\u4E2D\u9014\u6CE8\u5165\u901A\u9053\u3002");
+    }
+    const file = join47(directory, `${PLUGIN_ID}.mjs`);
+    await writeFile11(file, SOURCE, { mode: 384 });
+    await chmod10(file, 384);
+    return file;
+  })();
+  return cached;
+}
+function dshSteerPatchEntry(plugin) {
+  return `- insert:
+    - id: ${PLUGIN_ID}
+      name: ${JSON.stringify(plugin)}
+`;
+}
+
+// src/agent/dsh/steer-channel.ts
+var DshSteerChannel = class {
+  constructor(input, output) {
+    this.input = input;
+    output.setEncoding("utf8");
+    output.on("data", (chunk) => {
+      this.buffer += chunk;
+      let index;
+      while ((index = this.buffer.indexOf("\n")) >= 0) {
+        const line = this.buffer.slice(0, index);
+        this.buffer = this.buffer.slice(index + 1);
+        let ack;
+        try {
+          ack = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (typeof ack.id !== "string") continue;
+        const settle = this.pending.get(ack.id);
+        if (!settle) continue;
+        this.pending.delete(ack.id);
+        settle({
+          ok: ack.ok === true,
+          ...typeof ack.reason === "string" ? { reason: ack.reason } : {},
+          ...ack.current !== void 0 ? { current: ack.current } : {}
+        });
+      }
+    });
+    output.on("error", (error) => this.fail(error instanceof Error ? error : new Error(String(error))));
+    output.on("close", () => this.fail(new Error("DSH steer \u901A\u9053\u5DF2\u5173\u95ED")));
+    input.on("error", (error) => this.fail(error instanceof Error ? error : new Error(String(error))));
+  }
+  input;
+  buffer = "";
+  pending = /* @__PURE__ */ new Map();
+  failure;
+  loaded = false;
+  hello;
+  /**
+   * Whether the plugin really loaded in the child. A pipe alone proves
+   * nothing, so this asks the plugin itself and only a plugin's own answer
+   * counts.
+   */
+  ready(timeoutMs = 5e3) {
+    this.hello ??= this.request({ id: randomUUID8(), op: DSH_STEER_OP_HELLO }, timeoutMs).then((ack) => {
+      this.loaded = ack.ok;
+      return ack.ok;
+    }).catch(() => false);
+    return this.hello;
+  }
+  /** Ask the plugin to inject one message into the running turn. */
+  steer(sessionId, text2, timeoutMs = 8e3) {
+    return this.request({ id: randomUUID8(), op: "steer", sessionId, text: text2 }, timeoutMs);
+  }
+  /**
+   * Change the route the turn's next model step uses. The loop validates the
+   * route at that step, so an acknowledgement only means the selection was
+   * recorded.
+   */
+  switchModel(sessionId, selection, timeoutMs = 8e3) {
+    return this.request({
+      id: randomUUID8(),
+      op: "model",
+      sessionId,
+      provider: selection.routeId,
+      model: selection.model,
+      ...selection.effort ? { reasoningEffort: selection.effort } : {}
+    }, timeoutMs);
+  }
+  request(payload, timeoutMs) {
+    if (this.failure) return Promise.resolve({ ok: false, reason: this.failure.message });
+    const id = payload.id;
+    return new Promise((resolve14) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        resolve14({ ok: false, reason: "ack-timeout" });
+      }, timeoutMs);
+      this.pending.set(id, (ack) => {
+        clearTimeout(timer);
+        resolve14(ack);
+      });
+      try {
+        this.input.write(`${JSON.stringify(payload)}
+`);
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        resolve14({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    });
+  }
+  close() {
+    this.fail(new Error("DSH steer \u901A\u9053\u5DF2\u5173\u95ED"));
+  }
+  fail(error) {
+    this.failure ??= error;
+    for (const settle of [...this.pending.values()]) settle({ ok: false, reason: this.failure.message });
+    this.pending.clear();
   }
 };
 
@@ -23761,6 +24272,8 @@ var DshStructuredSession = class {
   settings;
   sessionId;
   active;
+  live;
+  catalog;
   approval = /* @__PURE__ */ new Map();
   lastError;
   provider;
@@ -23799,6 +24312,79 @@ var DshStructuredSession = class {
   freeTextRequest() {
     return void 0;
   }
+  /** Every account and model this chat may switch to, with reasoning levels. */
+  async modelChoices(refresh = false) {
+    const catalog = refresh ? await this.currentCatalog(true) : await this.activeCatalog();
+    const stored = await this.settings.loadSelection?.().catch(() => void 0);
+    return describeDshCatalog(catalog, this.live?.selection ?? stored ?? catalog.selected, Boolean(this.live));
+  }
+  /**
+   * Switch account, model and reasoning effort. A running turn changes from
+   * its next model step; an idle chat changes from its next message.
+   */
+  async selectModel(choice) {
+    const catalog = await this.activeCatalog();
+    const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
+    const route = catalog.routes.find((item) => item.id === selection.routeId);
+    if (this.live?.switch) {
+      const previous = await this.settings.loadSelection?.().catch(() => void 0);
+      await this.settings.saveSelection?.(selection);
+      try {
+        await this.live.switch(selection);
+      } catch (error) {
+        await this.settings.saveSelection?.(previous).catch(() => {
+        });
+        throw error;
+      }
+      this.live.selection = selection;
+      this.provider = { id: route.name, model: selection.model };
+      return { applied: "running", selection, ...adjustedEffort ? { adjustedEffort } : {} };
+    }
+    await this.settings.saveSelection?.(selection);
+    this.provider = { id: route.name, model: selection.model };
+    return { applied: "next-turn", selection, ...adjustedEffort ? { adjustedEffort } : {} };
+  }
+  /** True while a running turn has a loaded channel that can accept input. */
+  get steerable() {
+    return Boolean(this.live?.steer);
+  }
+  /** Inject one message into the running turn; never starts or queues a turn. */
+  async steer(text2) {
+    const live = this.live;
+    if (!live?.steer) return false;
+    const ack = await live.steer.steer(live.sessionId, text2);
+    return ack.ok;
+  }
+  /**
+   * A running turn can only switch between the routes its own process loaded,
+   * so a live turn is validated against that catalog instead of a fresh one.
+   */
+  async activeCatalog() {
+    if (this.live && this.catalog) return this.catalog;
+    return this.currentCatalog();
+  }
+  async currentCatalog(refresh = false) {
+    const config = await this.settings.loadConfig?.() ?? this.settings.config;
+    this.catalog = await resolveDshRouteCatalog(config, this.settings.env, { refresh });
+    return this.catalog;
+  }
+  /**
+   * What this turn runs on: the card's saved choice, else a model the caller
+   * passed, else the account default. An effort the model no longer offers is
+   * dropped instead of failing the turn.
+   */
+  async turnSelection(catalog, requested) {
+    const stored = await this.settings.loadSelection?.().catch(() => void 0);
+    const route = (stored && catalog.routes.find((item) => item.id === stored.routeId)) ?? catalog.routes.find((item) => item.id === catalog.selected.routeId) ?? catalog.routes[0];
+    const model = requested && route.models.some((item) => item.id === requested) ? requested : stored && route.models.some((item) => item.id === stored.model) ? stored.model : catalog.selected.model;
+    const efforts = modelEffortSlots(route, model);
+    const effort = stored?.effort && efforts.includes(stored.effort) ? stored.effort : void 0;
+    return { routeId: route.id, model, ...effort ? { effort } : {} };
+  }
+  /** Secrets of every route in one patch, for redacting DSH error text. */
+  routeSecrets(catalog) {
+    return catalog.routes.flatMap((route) => Object.values(route.env)).filter((value) => value.length > 0);
+  }
   async answer(id, value) {
     const pending = this.approval.get(id);
     if (!pending) throw new Error("\u5BA1\u6279\u5DF2\u5931\u6548\uFF0C\u8BF7\u4F7F\u7528\u5F53\u524D\u5BA1\u6279\u5361\u7247\u3002");
@@ -23814,7 +24400,7 @@ var DshStructuredSession = class {
       if (native.concurrent && this.active?.goal) return [textEvent(await this.active.goal(native.line))];
       if (this.active) throw new Error("\u5DF2\u6709\u8FD0\u884C\u4E2D\u7684 DSH \u4EFB\u52A1\uFF1B\u8BF7\u7B49\u5F85\u4EFB\u52A1\u7ED3\u675F\uFF0C\u6216\u4F7F\u7528 /stop\u3002");
       const output = [];
-      await this.submit({ runId: randomUUID8(), prompt: input, liveInputMode: "command" }, (event) => output.push(event), new AbortController().signal);
+      await this.submit({ runId: randomUUID9(), prompt: input, liveInputMode: "command" }, (event) => output.push(event), new AbortController().signal);
       return output;
     }
     const [command, ...parts] = input.trim().split(/\s+/u);
@@ -23841,22 +24427,32 @@ var DshStructuredSession = class {
 ` + (this.lastError ? `\u6700\u8FD1\u4E00\u6B21\u9519\u8BEF\uFF1A${this.lastError}
 ` : "") + "\u4E0D\u4F1A\u81EA\u52A8\u91CD\u653E\u4E0D\u786E\u5B9A\u7684\u4EFB\u52A1\u3002\u7528 /recover continue \u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\uFF0C\u6216 /goal resume \u6062\u590D\u539F\u751F\u76EE\u6807\u3002")];
       case "/model": {
-        const config = await this.settings.loadConfig?.() ?? this.settings.config;
-        const provider = await resolveDshProvider(config, this.settings.env, true);
-        const active2 = await this.settings.loadModel(provider.id) ?? provider.model;
+        const choices = await this.modelChoices();
+        const route = choices.routes.find((item) => item.id === choices.selected.routeId);
         if (!parts.length) {
           return [textEvent([
-            `${provider.name} \xB7 \u4E0B\u4E00\u8F6E\u6A21\u578B ${active2}`,
-            ...provider.models.map((model2) => `- \`${model2}\``),
+            `${route?.name ?? "account"} \xB7 ${choices.running ? "\u5F53\u524D\u4EFB\u52A1" : "\u4E0B\u4E00\u8F6E"}\u6A21\u578B ${choices.selected.model}${choices.selected.effort ? ` \xB7 effort ${choices.selected.effort}` : ""}`,
+            ...choices.routes.flatMap((item) => [
+              `**${item.name}**`,
+              ...item.models.map((model) => `- \`${model.id}\`${model.efforts.length ? ` \xB7 effort ${model.efforts.join("/")}` : ""}`)
+            ]),
             "\u4F7F\u7528 /model <\u6A21\u578B\u540D>\uFF0C\u6216 /model default \u6062\u590D\u8D26\u53F7\u9ED8\u8BA4\u3002"
           ].join("\n"))];
         }
-        if (parts.length !== 1 || parts[0] !== "default" && !provider.models.includes(parts[0])) {
+        if (parts.length !== 1 || parts[0] !== "default" && !route?.models.some((model) => model.id === parts[0])) {
           throw new Error("\u6A21\u578B\u4E0D\u5728\u5F53\u524D provider \u7684\u76EE\u5F55\u91CC\u3002\u8BF7\u7528 /model \u67E5\u770B\u53EF\u9009\u6A21\u578B\u3002");
         }
-        const model = parts[0] === "default" ? void 0 : parts[0];
-        await this.settings.saveModel(provider.id, model);
-        return [textEvent(`DeepSeek Harness \u4E0B\u4E00\u8F6E\u5C06\u4F7F\u7528 ${model ?? provider.model}\u3002`)];
+        if (parts[0] === "default") {
+          await this.settings.saveSelection?.(void 0);
+          await this.settings.saveModel(route?.id ?? "", void 0);
+          return [textEvent(`DeepSeek Harness \u4E0B\u4E00\u8F6E\u5C06\u4F7F\u7528\u8D26\u53F7\u9ED8\u8BA4\u6A21\u578B\u3002`)];
+        }
+        const result = await this.selectModel({
+          routeId: choices.selected.routeId,
+          model: parts[0],
+          ...choices.selected.effort ? { effort: choices.selected.effort } : {}
+        });
+        return [textEvent(`DeepSeek Harness ${result.applied === "running" ? "\u5F53\u524D\u4EFB\u52A1\u4E0B\u4E00\u6B65" : "\u4E0B\u4E00\u8F6E"}\u5C06\u4F7F\u7528 ${parts[0]}${choices.selected.effort ? ` \xB7 effort ${choices.selected.effort}` : ""}\u3002`)];
       }
       case "/help":
         return [textEvent("DeepSeek Harness \u63A7\u5236\u547D\u4EE4\n/status \xB7 /model [\u6A21\u578B] \xB7 /goal \xB7 /compact \xB7 /recover \xB7 /stop \xB7 /answer \xB7 /btw")];
@@ -23892,22 +24488,25 @@ var DshStructuredSession = class {
     this.lastAssistantText = void 0;
     try {
       const config = await this.settings.loadConfig?.() ?? this.settings.config;
-      const provider = await resolveDshProvider(config, this.settings.env);
-      const model = await this.settings.loadModel(provider.id) ?? options.model ?? provider.model;
+      const catalog = await resolveDshRouteCatalog(config, this.settings.env);
+      this.catalog = catalog;
+      const provider = catalog.provider;
+      const selection = await this.turnSelection(catalog, options.model);
+      const model = selection.model;
       const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: provider.thirdParty });
       if (signalToStop.aborted) return;
-      this.provider = { id: provider.id, model };
+      this.provider = { id: catalog.routes.find((item) => item.id === selection.routeId)?.name ?? provider.id, model };
       const turnEnv = withArtifactDeliveryEnv(env, options.artifactDelivery);
-      const result = native ? await this.runSdkCommand(native, provider, model, turnEnv, options, emit2, signalToStop, config.binaryPath) : await this.runTurn(provider, model, turnEnv, options, emit2, signalToStop, config.binaryPath);
+      const result = native ? await this.runSdkCommand(native, catalog, selection, turnEnv, options, emit2, signalToStop, config.binaryPath) : await this.runTurn(catalog, selection, turnEnv, options, emit2, signalToStop, config.binaryPath);
       emit2({ type: "done", sessionId: this.sessionId, terminationReason: result });
     } catch (error) {
       if (signalToStop.aborted) {
         emit2({ type: "done", sessionId: this.sessionId, terminationReason: "interrupted" });
         return;
       }
-      const message2 = redactDiagnosticText(error instanceof Error ? error.message : String(error));
-      this.lastError = message2;
-      throw new Error(message2);
+      const message3 = redactDiagnosticText(error instanceof Error ? error.message : String(error));
+      this.lastError = message3;
+      throw new Error(message3);
     } finally {
       this.cancelApprovals();
       this.active = void 0;
@@ -23930,22 +24529,26 @@ var DshStructuredSession = class {
   async prepare(signal) {
     if (this.closed || this.active) throw new Error("DSH \u4F1A\u8BDD\u4E0D\u53EF\u7528\u4E8E\u9A8C\u8BC1");
     const config = await this.settings.loadConfig?.() ?? this.settings.config;
-    const provider = await resolveDshProvider(config, this.settings.env);
-    const model = await this.settings.loadModel(provider.id) ?? provider.model;
-    const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: provider.thirdParty });
-    await this.runTurn(provider, model, env, { runId: randomUUID8(), prompt: "" }, () => {
+    const catalog = await resolveDshRouteCatalog(config, this.settings.env);
+    const selection = await this.turnSelection(catalog);
+    const env = await sanitizeAgentEnv(this.settings.env, this.settings.network, { thirdPartyProvider: catalog.provider.thirdParty });
+    await this.runTurn(catalog, selection, env, { runId: randomUUID9(), prompt: "" }, () => {
     }, signal, config.binaryPath, true);
     signal.throwIfAborted();
     if (!this.id) throw new Error("DSH \u672A\u8FD4\u56DE\u53EF\u6062\u590D\u7684\u4F1A\u8BDD\u6807\u8BC6");
     return this.id;
   }
-  async runSdkCommand(command, provider, model, env, options, emit2, signal, binary) {
-    const directory = await mkdtemp4(join47(tmpdir6(), "arg-bridge-dsh-sdk-"));
-    const id = this.id || randomUUID8();
+  async runSdkCommand(command, catalog, selection, env, options, emit2, signal, binary) {
+    const directory = await mkdtemp5(join48(tmpdir7(), "arg-bridge-dsh-sdk-"));
+    const id = this.id || randomUUID9();
     let broker;
     let mcp;
     let controller;
     let peer;
+    const model = selection.model;
+    const routeEnv = Object.assign({}, ...catalog.routes.map((route) => route.env));
+    const secrets2 = this.routeSecrets(catalog);
+    let channel;
     const tools = /* @__PURE__ */ new Map();
     const completion = /* @__PURE__ */ new Map();
     let primary;
@@ -23980,7 +24583,7 @@ var DshStructuredSession = class {
           return controller ??= turnBroker.controller(id);
         } });
       }
-      const patchPath = join47(directory, "bridge.yml");
+      const patchPath = join48(directory, "bridge.yml");
       const mcpToken = mcp?.descriptor.headers[0]?.value;
       const sdkMcp = mcp ? [
         "- insert:",
@@ -23998,9 +24601,9 @@ var DshStructuredSession = class {
       ].join("\n") : "";
       await Promise.all([
         mkdir29(this.settings.home, { recursive: true, mode: 448 }),
-        writeFile11(
+        writeFile12(
           patchPath,
-          dshProfilePatch(provider, model) + [
+          dshRoutesPatch(catalog.routes, selection) + await steerPatchEntry() + [
             "command-goal",
             "command-compact",
             "goal-round-driver"
@@ -24011,16 +24614,16 @@ var DshStructuredSession = class {
         )
       ]);
       signal.throwIfAborted();
-      const receive = (message2) => {
-        const params = message2.params;
+      const receive = (message3) => {
+        const params = message3.params;
         if (params?.sessionId !== id) {
-          if (message2.id !== void 0 && message2.method === "approval/request") peer?.respond(message2.id, { outcome: "rejected" });
+          if (message3.id !== void 0 && message3.method === "approval/request") peer?.respond(message3.id, { outcome: "rejected" });
           return;
         }
-        if (message2.method === "session.query.completed" && typeof params.commandId === "string") {
+        if (message3.method === "session.query.completed" && typeof params.commandId === "string") {
           if (params.commandId === primary) settle(params);
           else if (!primary && completion.size < 64) completion.set(params.commandId, params);
-        } else if (message2.method === "session.event" && ready) {
+        } else if (message3.method === "session.event" && ready) {
           const event = dshObject(params.event);
           const data = dshObject(event.data);
           const response = dshObject(data.message);
@@ -24060,8 +24663,8 @@ var DshStructuredSession = class {
               isError: response.isError === true
             });
           }
-        } else if (message2.method === "approval/request" && message2.id !== void 0) {
-          const requestId = message2.id;
+        } else if (message3.method === "approval/request" && message3.id !== void 0) {
+          const requestId = message3.id;
           const args = typeof params.callId === "string" ? tools.get(params.callId) : void 0;
           if (signal.aborted || !args || requestsSandboxEscalation(args)) {
             peer?.respond(requestId, { outcome: "rejected" });
@@ -24075,16 +24678,18 @@ var DshStructuredSession = class {
       };
       const sdk = peer = new DshSdkPeer(binary, patchPath, this.settings.cwd, {
         ...env,
-        ...provider.env,
+        ...routeEnv,
         DSH_HOME: this.settings.home,
         DSH_TELEMETRY_DISABLED: "1",
         DSH_PERMISSION_MODE: options.sandbox ?? this.settings.sandbox ?? "workspace-write",
         ARG_BRIDGE_DSH_MCP_TOKEN: mcpToken
-      }, receive, exited);
+      }, receive, exited, { input: DSH_STEER_FD_IN, output: DSH_STEER_FD_OUT });
+      if (sdk.control) channel = new DshSteerChannel(sdk.control.input, sdk.control.output);
       const initialized = await sdk.request("initialize", {
         cwd: this.settings.cwd,
-        provider: provider.route,
+        provider: selection.routeId,
         model,
+        ...selection.effort ? { reasoningEffort: selection.effort } : {},
         approvalRequests: true
       }, START_TIMEOUT);
       if (initialized?.serverInfo?.name !== "deepseek-harness-sdk-runtime") throw new Error("\u5F53\u524D DSH \u4E0D\u652F\u6301\u539F\u751F SDK \u63A7\u5236");
@@ -24095,9 +24700,21 @@ var DshStructuredSession = class {
         await this.settings.onSessionId(id);
         this.sessionId = id;
       }
-      await saveDshSessionModel(this.settings.home, id, model);
+      await saveDshSessionModel(this.settings.home, id, model, selection.routeId);
       emit2({ type: "system", sessionId: id, cwd: this.settings.cwd, model });
       ready = true;
+      const steerLoaded = channel ? await channel.ready() : false;
+      this.live = {
+        sessionId: id,
+        selection,
+        ...steerLoaded ? { steer: channel } : {},
+        // Only a loaded plugin can change the route mid-turn; without it the
+        // card's choice is kept for the next turn instead.
+        ...steerLoaded ? { switch: async (next) => {
+          const ack = await channel.switchModel(id, next);
+          if (!ack.ok) throw new Error(`DeepSeek Harness \u672A\u63A5\u53D7\u6A21\u578B\u5207\u6362\uFF1A${ack.reason ?? "unknown"}`);
+        } } : {}
+      };
       const query = async (line) => {
         signal.throwIfAborted();
         if (line === "/goal pause") pauseRequested = true;
@@ -24112,8 +24729,8 @@ var DshStructuredSession = class {
       if (admitted.text) emit2(textEvent(admitted.text + "\n"));
       primary = admitted.id;
       if (command.line.startsWith("/goal") && this.active) this.active.goal = async (line) => (await query(line)).text;
-      const cached = completion.get(admitted.id);
-      if (cached) settle(cached);
+      const cached2 = completion.get(admitted.id);
+      if (cached2) settle(cached2);
       const result = await Promise.race([completed, disconnected.then((error) => {
         throw error;
       }), cancellation.then(() => void 0)]);
@@ -24121,10 +24738,12 @@ var DshStructuredSession = class {
       if (result.finishReason !== "completed") throw new Error(String(result.finalResponse || "DSH \u76EE\u6807\u672A\u786E\u8BA4\u5B8C\u6210\uFF1B\u8BF7\u7528 /goal \u67E5\u770B\u5B9E\u9645\u72B6\u6001\u3002"));
       return "normal";
     } catch (error) {
-      const message2 = error instanceof Error ? error.message : String(error);
-      throw new Error(Object.values(provider.env).reduce((value, secret) => value.split(secret).join("[REDACTED]"), message2));
+      const message3 = error instanceof Error ? error.message : String(error);
+      throw new Error(secrets2.reduce((value, secret) => value.split(secret).join("[REDACTED]"), message3));
     } finally {
       signal.removeEventListener("abort", cancel3);
+      this.live = void 0;
+      channel?.close();
       this.cancelApprovals();
       if (signal.aborted && goalChanged && !pauseRequested) {
         await peer?.request("session/query", {
@@ -24138,23 +24757,31 @@ var DshStructuredSession = class {
       });
       await controller?.then((host) => broker?.release ? broker.release(host) : host.close()).catch(() => {
       });
-      await rm19(directory, { recursive: true, force: true }).catch(() => {
+      await rm20(directory, { recursive: true, force: true }).catch(() => {
       });
     }
   }
-  async runTurn(provider, model, env, options, emit2, signal, binary, prepareOnly = false) {
-    const directory = await mkdtemp4(join47(tmpdir6(), "arg-bridge-dsh-"));
+  async runTurn(catalog, selection, env, options, emit2, signal, binary, prepareOnly = false) {
+    const directory = await mkdtemp5(join48(tmpdir7(), "arg-bridge-dsh-"));
     let mcp;
     let controller;
     let broker;
+    const model = selection.model;
+    const routeEnv = Object.assign({}, ...catalog.routes.map((route) => route.env));
+    const secrets2 = this.routeSecrets(catalog);
+    let channel;
     try {
       if (!prepareOnly) env = await this.executionEnv(env, options.sandbox);
-      const patch = join47(directory, "bridge.yml");
-      const previousModel = this.sessionId ? await readDshSessionModel(this.settings.home, this.sessionId) : void 0;
+      const patch = join48(directory, "bridge.yml");
+      const previous = this.sessionId ? await readDshSessionRoute(this.settings.home, this.sessionId) : void 0;
       await mkdir29(this.settings.home, { recursive: true, mode: 448 });
       const turnBroker = prepareOnly ? void 0 : await this.settings.broker?.(options);
       broker = turnBroker;
-      await writeFile11(patch, dshProfilePatch(provider, model, previousModel) + dshNativeToolPatch(turnBroker?.shadowNative), { mode: 384 });
+      await writeFile12(
+        patch,
+        dshRoutesPatch(catalog.routes, selection, previous ? { routeId: previous.routeId ?? selection.routeId, model: previous.model } : void 0) + dshNativeToolPatch(turnBroker?.shadowNative) + await steerPatchEntry(),
+        { mode: 384 }
+      );
       if (turnBroker) {
         mcp = await openDshBrokerMcp({
           namespace: turnBroker.namespace,
@@ -24171,12 +24798,12 @@ var DshStructuredSession = class {
         cwd: this.settings.cwd,
         env: {
           ...env,
-          ...provider.env,
+          ...routeEnv,
           DSH_HOME: this.settings.home,
           DSH_TELEMETRY_DISABLED: "1",
           DSH_PERMISSION_MODE: options.sandbox ?? this.settings.sandbox ?? "workspace-write"
         },
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"]
       });
       const exited = new Promise((resolve14) => {
         child.once("error", (error) => resolve14(error));
@@ -24192,6 +24819,7 @@ var DshStructuredSession = class {
       child.stderr?.resume();
       child.stdin?.on("error", () => {
       });
+      channel = new DshSteerChannel(child.stdio[DSH_STEER_FD_IN], child.stdio[DSH_STEER_FD_OUT]);
       let promptInFlight = false;
       let sessionId;
       let cancelTimer;
@@ -24226,8 +24854,8 @@ var DshStructuredSession = class {
         } catch (error) {
           const data = error?.data?.details;
           const detail = typeof data === "string" ? data : error instanceof Error ? error.message : String(error);
-          const message2 = Object.values(provider.env).reduce((value, secret) => value.split(secret).join("[REDACTED]"), detail);
-          throw new Error(`DeepSeek Harness ${method}: ${message2}`);
+          const message3 = secrets2.reduce((value, secret) => value.split(secret).join("[REDACTED]"), detail);
+          throw new Error(`DeepSeek Harness ${method}: ${message3}`);
         }
       };
       try {
@@ -24258,14 +24886,29 @@ var DshStructuredSession = class {
           await this.settings.onSessionId(created.sessionId);
           this.sessionId = created.sessionId;
         }
-        const modelSelection = JSON.stringify([provider.route, model]);
-        if (!configOptions?.some((option) => option.id === "model" && option.type === "select" && option.currentValue === modelSelection)) {
-          const updated = await request2("session/set_config_option", connection.setSessionConfigOption({ sessionId, configId: "model", value: modelSelection }), START_TIMEOUT);
-          if (!updated.configOptions.some((option) => option.id === "model" && option.type === "select" && option.currentValue === modelSelection)) {
-            throw new Error("DeepSeek Harness \u672A\u786E\u8BA4\u6240\u9009\u6A21\u578B");
+        const applySelection = async (next) => {
+          const value = JSON.stringify([next.routeId, next.model]);
+          const updated = await request2(
+            "session/set_config_option",
+            connection.setSessionConfigOption({ sessionId, configId: "model", value }),
+            START_TIMEOUT
+          );
+          if (!updated.configOptions.some((option) => option.id === "model" && option.type === "select" && option.currentValue === value)) {
+            throw new Error(`DeepSeek Harness \u672A\u786E\u8BA4\u6240\u9009\u6A21\u578B`);
           }
-        }
-        await saveDshSessionModel(this.settings.home, sessionId, model);
+          if (!next.effort) return;
+          const effort = await request2(
+            "session/set_config_option",
+            connection.setSessionConfigOption({ sessionId, configId: "reasoning_effort", value: next.effort }),
+            START_TIMEOUT
+          );
+          if (!effort.configOptions.some((option) => option.id === "reasoning_effort" && option.currentValue === next.effort)) {
+            throw new Error(`DeepSeek Harness \u672A\u786E\u8BA4\u6240\u9009 reasoning effort`);
+          }
+        };
+        const alreadySelected = configOptions?.some((option) => option.id === "model" && option.type === "select" && option.currentValue === JSON.stringify([selection.routeId, model])) && (!selection.effort || configOptions.some((option) => option.id === "reasoning_effort" && option.currentValue === selection.effort));
+        if (!alreadySelected) await applySelection(selection);
+        await saveDshSessionModel(this.settings.home, sessionId, model, selection.routeId);
         emit2({ type: "system", sessionId, cwd: this.settings.cwd, model });
         if (signal.aborted) return "interrupted";
         if (prepareOnly) return "normal";
@@ -24280,6 +24923,9 @@ var DshStructuredSession = class {
         }
         if (signal.aborted) return "interrupted";
         promptInFlight = true;
+        const steerLoaded = channel ? await channel.ready() : false;
+        this.live = { sessionId, selection, ...steerLoaded ? { steer: channel } : {}, switch: applySelection };
+        if (!steerLoaded) log.warn("agent", "dsh-steer-unavailable", { sessionId });
         const result = await request2("session/prompt", connection.prompt({ sessionId, prompt }));
         if (signal.aborted || result.stopReason === "cancelled") return "interrupted";
         if (result.stopReason !== "end_turn") throw new Error(`DeepSeek Harness \u7EC8\u6B62\u539F\u56E0\uFF1A${result.stopReason}\uFF1B\u672A\u786E\u8BA4\u4EFB\u52A1\u5B8C\u6210\u3002`);
@@ -24291,6 +24937,8 @@ var DshStructuredSession = class {
         throw error;
       } finally {
         promptInFlight = false;
+        this.live = void 0;
+        channel?.close();
         this.cancelApprovals();
         if (cancel3) signal.removeEventListener("abort", cancel3);
         if (cancelTimer) clearTimeout(cancelTimer);
@@ -24311,11 +24959,13 @@ var DshStructuredSession = class {
         });
       }
     } finally {
+      this.live = void 0;
+      channel?.close();
       await mcp?.close().catch(() => {
       });
       await controller?.then((host) => broker?.release ? broker.release(host) : host.close()).catch(() => {
       });
-      await rm19(directory, { recursive: true, force: true }).catch(() => {
+      await rm20(directory, { recursive: true, force: true }).catch(() => {
       });
     }
   }
@@ -24329,7 +24979,7 @@ var DshStructuredSession = class {
   }
   askOption(title, options, emit2) {
     if (!options.length) return Promise.resolve(void 0);
-    const id = randomUUID8();
+    const id = randomUUID9();
     return new Promise((finish) => {
       this.approval.set(id, { options, finish });
       emit2(interactionEvent({
@@ -24369,6 +25019,14 @@ var DshStructuredSession = class {
     }
   }
 };
+async function steerPatchEntry() {
+  try {
+    return dshSteerPatchEntry(await dshSteerPlugin());
+  } catch (error) {
+    log.warn("agent", "dsh-steer-plugin-unavailable", { err: String(error) });
+    return "";
+  }
+}
 function requestsSandboxEscalation(input) {
   return Boolean(input && typeof input === "object" && Object.hasOwn(input, "sandbox_permissions"));
 }
@@ -24409,11 +25067,11 @@ async function bounded(operation, ms) {
 
 // src/agent/dsh/native-pane.ts
 init_atomic_write();
-import { randomUUID as randomUUID9, timingSafeEqual as timingSafeEqual2 } from "crypto";
-import { chmod as chmod10, lstat as lstat9, mkdir as mkdir30, mkdtemp as mkdtemp5, readFile as readFile30, readdir as readdir8, realpath as realpath18, rm as rm20 } from "fs/promises";
+import { randomUUID as randomUUID10, timingSafeEqual as timingSafeEqual2 } from "crypto";
+import { chmod as chmod11, lstat as lstat10, mkdir as mkdir30, mkdtemp as mkdtemp6, readFile as readFile30, readdir as readdir8, realpath as realpath18, rm as rm21 } from "fs/promises";
 import { createServer as createServer5, request } from "http";
-import { hostname as hostname5, tmpdir as tmpdir7 } from "os";
-import { basename as basename12, dirname as dirname29, isAbsolute as isAbsolute13, join as join48 } from "path";
+import { hostname as hostname5, tmpdir as tmpdir8 } from "os";
+import { basename as basename12, dirname as dirname30, isAbsolute as isAbsolute13, join as join49 } from "path";
 init_logger();
 
 // src/agent/structured/tmux-discovery.ts
@@ -24564,7 +25222,7 @@ var SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 var PANE_ID = /^%[0-9]+$/u;
 var FORMAT = ["#{session_name}", "#{window_index}", "#{pane_index}", "#{pane_id}", "#{pane_pid}", "#{pane_current_path}", "#{pane_tty}"].join("	");
 function registry(profileDir) {
-  return join48(profileDir, "structured", "dsh-native-panes");
+  return join49(profileDir, "structured", "dsh-native-panes");
 }
 function owned2(entry2) {
   return (!process.getuid || entry2.uid === process.getuid()) && (entry2.mode & 63) === 0;
@@ -24607,17 +25265,17 @@ function targetOf(entry2) {
 }
 async function registrations(profileDir) {
   const root = registry(profileDir);
-  const directory = await lstat9(root).catch(() => void 0);
+  const directory = await lstat10(root).catch(() => void 0);
   if (!directory?.isDirectory() || !owned2(directory)) return [];
   const names = await readdir8(root);
   const records = await Promise.all(names.filter((name) => /^[a-f0-9-]{36}\.json$/u.test(name)).map(async (name) => {
-    const file = join48(root, name);
+    const file = join49(root, name);
     try {
-      const meta = await lstat9(file);
+      const meta = await lstat10(file);
       if (!meta.isFile() || !owned2(meta) || meta.size > 8192) return;
       const value = JSON.parse(await readFile30(file, "utf8"));
-      if (value?.version !== 1 || !SESSION_ID.test(value.sessionId) || !PANE_ID.test(value.paneId) || typeof value.token !== "string" || !/^[a-f0-9-]{36}$/u.test(value.token) || !Number.isSafeInteger(value.pid) || value.pid < 1 || !isAbsolute13(value.cwd) || !isAbsolute13(value.socket) || !isAbsolute13(value.address) || basename12(value.address) !== "control.sock" || !/^ab-dsh-pane-[a-zA-Z0-9]{6}$/u.test(basename12(dirname29(value.address)))) return;
-      const [parent, address] = await Promise.all([lstat9(dirname29(value.address)), lstat9(value.address)]);
+      if (value?.version !== 1 || !SESSION_ID.test(value.sessionId) || !PANE_ID.test(value.paneId) || typeof value.token !== "string" || !/^[a-f0-9-]{36}$/u.test(value.token) || !Number.isSafeInteger(value.pid) || value.pid < 1 || !isAbsolute13(value.cwd) || !isAbsolute13(value.socket) || !isAbsolute13(value.address) || basename12(value.address) !== "control.sock" || !/^ab-dsh-pane-[a-zA-Z0-9]{6}$/u.test(basename12(dirname30(value.address)))) return;
+      const [parent, address] = await Promise.all([lstat10(dirname30(value.address)), lstat10(value.address)]);
       if (parent.isDirectory() && address.isSocket() && owned2(parent) && owned2(address)) return value;
     } catch {
       return void 0;
@@ -24639,12 +25297,12 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
   if (!socket || !paneId || process.platform === "win32") return;
   const pane = readPane(socket, paneId);
   if (!pane?.paneTty || !isForeground(process.pid, pane.paneTty) || !sameTmuxPath(pane.paneCurrentPath, cwd)) return;
-  const base = await realpath18(tmpdir7());
-  const directory = await mkdtemp5(join48(Buffer.byteLength(join48(base, "ab-dsh-pane-XXXXXX", "control.sock")) < 104 ? base : "/tmp", "ab-dsh-pane-"));
-  const address = join48(directory, "control.sock");
+  const base = await realpath18(tmpdir8());
+  const directory = await mkdtemp6(join49(Buffer.byteLength(join49(base, "ab-dsh-pane-XXXXXX", "control.sock")) < 104 ? base : "/tmp", "ab-dsh-pane-"));
+  const address = join49(directory, "control.sock");
   const root = registry(profileDir);
-  const file = join48(root, `${randomUUID9()}.json`);
-  const token = randomUUID9();
+  const file = join49(root, `${randomUUID10()}.json`);
+  const token = randomUUID10();
   let sessionId;
   const server = createServer5((req, res) => {
     void (async () => {
@@ -24668,6 +25326,22 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
           if (typeof command.input !== "string" || !command.input.startsWith("/")) throw new Error("Invalid native control");
           await handler.command(command.input, (event) => frame(res, { event }));
           break;
+        case "steer":
+          if (!handler.steer) throw new Error("DSH native \u672A\u63D0\u4F9B\u4E2D\u9014\u6CE8\u5165");
+          if (typeof command.text !== "string" || !command.text) throw new Error("Invalid native steer");
+          frame(res, { value: await handler.steer(command.text) });
+          break;
+        case "models":
+          if (!handler.modelChoices) throw new Error("DSH native \u672A\u63D0\u4F9B\u6A21\u578B\u76EE\u5F55");
+          frame(res, { value: await handler.modelChoices() });
+          break;
+        case "select-model": {
+          if (!handler.selectModel) throw new Error("DSH native \u672A\u63D0\u4F9B\u6A21\u578B\u5207\u6362");
+          const choice = command.choice;
+          if (!choice || typeof choice.routeId !== "string" || typeof choice.model !== "string") throw new Error("Invalid native model choice");
+          frame(res, { value: await handler.selectModel(choice) });
+          break;
+        }
         case "submit": {
           const options = command.options;
           if (!options || typeof options.runId !== "string" || typeof options.prompt !== "string") throw new Error("Invalid native turn");
@@ -24682,7 +25356,7 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
   });
   try {
     await mkdir30(root, { recursive: true, mode: 448 });
-    const metadata = await lstat9(root);
+    const metadata = await lstat10(root);
     if (!metadata.isDirectory() || !owned2(metadata)) throw new Error("DSH native \u6CE8\u518C\u76EE\u5F55\u4E0D\u662F\u79C1\u6709\u76EE\u5F55");
     await new Promise((resolve14, reject4) => {
       server.once("error", reject4);
@@ -24691,13 +25365,13 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
         resolve14();
       });
     });
-    await chmod10(address, 384);
+    await chmod11(address, 384);
     server.unref();
     return {
       publish: async (id) => {
         if (!id) {
           sessionId = void 0;
-          await rm20(file, { force: true });
+          await rm21(file, { force: true });
           return;
         }
         if (!SESSION_ID.test(id)) throw new Error("Invalid DSH session id");
@@ -24721,13 +25395,13 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
           server.close(() => resolve14());
           server.closeAllConnections();
         });
-        await rm20(file, { force: true });
-        await rm20(directory, { recursive: true, force: true });
+        await rm21(file, { force: true });
+        await rm21(directory, { recursive: true, force: true });
       }
     };
   } catch (error) {
     server.close();
-    await rm20(directory, { recursive: true, force: true });
+    await rm21(directory, { recursive: true, force: true });
     throw error;
   }
 }
@@ -24792,6 +25466,15 @@ var RemoteDshPaneSession = class {
   }
   async interrupt() {
     return await this.call("interrupt", {}, void 0, AbortSignal.timeout(12e3)) === true;
+  }
+  async modelChoices() {
+    return await this.call("models", {}, void 0, AbortSignal.timeout(2e4));
+  }
+  async selectModel(choice) {
+    return await this.call("select-model", { choice }, void 0, AbortSignal.timeout(2e4));
+  }
+  async steer(text2) {
+    return await this.call("steer", { text: text2 }, void 0, AbortSignal.timeout(12e3)) === true;
   }
   diagnostics() {
     return this.indicator;
@@ -24878,8 +25561,8 @@ var RemoteDshPaneSession = class {
 init_atomic_write();
 init_logger();
 import { createHash as createHash18 } from "crypto";
-import { lstat as lstat10, readFile as readFile31 } from "fs/promises";
-import { join as join49 } from "path";
+import { lstat as lstat11, readFile as readFile31 } from "fs/promises";
+import { join as join50 } from "path";
 var MAX_ENTRIES = 64;
 var MAX_TEXT = 256 * 1024;
 var MAX_FILE = 2 * 1024 * 1024;
@@ -24887,7 +25570,7 @@ var DshTerminalReplies = class {
   file;
   constructor(profileDir, session, cwd) {
     const key = createHash18("sha256").update(JSON.stringify([session, cwd])).digest("hex");
-    this.file = join49(profileDir, "structured", "dsh-terminal-replies", `${key}.json`);
+    this.file = join50(profileDir, "structured", "dsh-terminal-replies", `${key}.json`);
   }
   async append(id, text2) {
     if (!text2.trim()) return;
@@ -24918,7 +25601,7 @@ var DshTerminalReplies = class {
   }
   async read() {
     try {
-      const info = await lstat10(this.file);
+      const info = await lstat11(this.file);
       if (!info.isFile() || info.size > MAX_FILE || (info.mode & 63) !== 0 || process.getuid && info.uid !== process.getuid()) {
         throw new TerminalReplyHistoryGap("DSH \u7EC8\u7AEF\u56DE\u590D\u8BB0\u5F55\u8DEF\u5F84\u4E0D\u5B89\u5168\u3002");
       }
@@ -24938,7 +25621,7 @@ init_profile_store();
 import { createHash as createHash19 } from "crypto";
 import { createReadStream } from "fs";
 import { mkdir as mkdir32, open as open6, readFile as readFile33, readdir as readdir9, realpath as realpath19, stat as stat8 } from "fs/promises";
-import { basename as basename13, dirname as dirname31, join as join52, resolve as resolve10 } from "path";
+import { basename as basename13, dirname as dirname32, join as join53, resolve as resolve10 } from "path";
 import { createInterface as createInterface7 } from "readline";
 init_atomic_write();
 init_logger();
@@ -24950,9 +25633,9 @@ init_thread_idle();
 init_profile_store();
 init_atomic_write();
 import { mkdir as mkdir31, readFile as readFile32 } from "fs/promises";
-import { dirname as dirname30, join as join50 } from "path";
+import { dirname as dirname31, join as join51 } from "path";
 async function codexRecoveryOptions(input) {
-  const path = join50(input.profileDir, "structured", "recovery-controls.json");
+  const path = join51(input.profileDir, "structured", "recovery-controls.json");
   const readEnabled = async () => (await readControls(path)).get(input.threadId);
   return {
     policy: input.policy,
@@ -24960,7 +25643,7 @@ async function codexRecoveryOptions(input) {
     enabled: await readEnabled(),
     readEnabled,
     onEnabledChange: async (enabled) => {
-      await mkdir31(dirname30(path), { recursive: true, mode: 448 });
+      await mkdir31(dirname31(path), { recursive: true, mode: 448 });
       await withConfigFileLock(path, async () => {
         const controls = await readControls(path);
         controls.set(input.threadId, enabled);
@@ -24981,20 +25664,20 @@ async function readControls(path) {
 
 // src/agent/structured/thread-owner.ts
 import {
-  existsSync as existsSync7,
+  existsSync as existsSync8,
   readFileSync as readFileSync9,
   readdirSync as readdirSync3,
   readlinkSync as readlinkSync2,
   realpathSync as realpathSync3,
   statSync as statSync2
 } from "fs";
-import { join as join51 } from "path";
+import { join as join52 } from "path";
 var MAX_PROCESS_FAMILY_DEPTH = 8;
 var MAX_ANCESTOR_DEPTH = 4;
 function discoverCodexThreadWriterOwners(codexHome, threadId) {
   if (process.platform !== "linux") return { pids: [], endpoints: [] };
-  const lockPath = join51(codexHome, "thread-writer-locks", `${threadId}.lock`);
-  if (!existsSync7(lockPath)) return { lockPath, pids: [], endpoints: [] };
+  const lockPath = join52(codexHome, "thread-writer-locks", `${threadId}.lock`);
+  if (!existsSync8(lockPath)) return { lockPath, pids: [], endpoints: [] };
   const pids = findLockOwnerPids(lockPath);
   if (pids.length === 0) return { lockPath, pids, endpoints: [] };
   const family = processFamily(pids);
@@ -25195,8 +25878,8 @@ async function prepareNativeCodexEnvironment(input) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : input.config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join52(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join52(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join53(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join53(env.CODEX_HOME, "auth.json")) : void 0
     }
   };
 }
@@ -25244,7 +25927,7 @@ async function createNativeBridgeSession(input) {
     if (input.threadId?.trim()) await claim(input.threadId.trim());
     if (input.adoptThreadId?.trim()) {
       await claim(`adopt:${input.adoptThreadId.trim()}`);
-      const head = await findLatestAdoptedThreadMarker(join52(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
+      const head = await findLatestAdoptedThreadMarker(join53(input.profileDir, "structured", "broker-threads.json"), input.adoptThreadId.trim(), input.config.subagents?.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE);
       if (head) await claim(head.threadId);
     }
     bridge = await createNativeBridgeSessionInternal(input);
@@ -25291,7 +25974,7 @@ async function createNativeBridgeSessionInternal(input) {
     );
   }
   const namespace = config.toolNamespace || DEFAULT_BROKER_TOOL_NAMESPACE;
-  const markerPath = join52(input.profileDir, "structured", "broker-threads.json");
+  const markerPath = join53(input.profileDir, "structured", "broker-threads.json");
   const requestedThread = input.threadId?.trim();
   const adoptThread = input.adoptThreadId?.trim();
   if (input.followCurrentProvider && !adoptThread && !requestedThread) {
@@ -25564,7 +26247,7 @@ async function createNativeBridgeSessionInternal(input) {
         source,
         cwd: sessionCwd,
         codexBin: input.binary,
-        stateDir: join52(input.profileDir, "structured"),
+        stateDir: join53(input.profileDir, "structured"),
         runtimePolicy: { role: "worker", webSearch: current.webSearch, sideReasoningEffort: current.sideReasoningEffort, providerOverrides: current.providerOverrides, providerPriority: current.providerPriority, source }
       });
       return {
@@ -25579,7 +26262,7 @@ async function createNativeBridgeSessionInternal(input) {
       threadId: markerThreadId,
       cwd: sessionCwd,
       scope: `native-bridge:${input.profileName}:${markerThreadId}`,
-      stateFile: join52(
+      stateFile: join53(
         input.profileDir,
         "structured",
         `broker-workers-${createHash19("sha256").update(markerThreadId).digest("hex").slice(0, 24)}.json`
@@ -25588,8 +26271,8 @@ async function createNativeBridgeSessionInternal(input) {
       namespace,
       getConfig,
       runtimeResolver,
-      auditFile: join52(input.profileDir, "structured", "subagent-authorizations.jsonl"),
-      sandboxStateDir: join52(input.profileDir, "structured"),
+      auditFile: join53(input.profileDir, "structured", "subagent-authorizations.jsonl"),
+      sandboxStateDir: join53(input.profileDir, "structured"),
       codexBin: input.binary
     });
     const preflight = await controller.call("list_routes", {}, AbortSignal.timeout(3e4));
@@ -25662,7 +26345,7 @@ async function verifyNativeProviderSelection(rpc, threadId, resumed, expected) {
   }
 }
 function historySnapshotPath(profileDir, threadId) {
-  return join52(
+  return join53(
     profileDir,
     "structured",
     "broker-thread-history",
@@ -25681,7 +26364,7 @@ async function readThreadHistorySnapshot(profileDir, threadId) {
 }
 async function writeThreadHistorySnapshot(profileDir, threadId, history, turnIds) {
   const path = historySnapshotPath(profileDir, threadId);
-  await mkdir32(dirname31(path), { recursive: true, mode: 448 });
+  await mkdir32(dirname32(path), { recursive: true, mode: 448 });
   const snapshot = {
     version: 1,
     threadId,
@@ -26046,7 +26729,7 @@ async function buildProviderCompatibilityConfig(codexHome, threadId, markerProvi
   const historical = await readHistoricalThreadIdentity(codexHome, threadId);
   const historicalProvider = markerProvider ?? historical.modelProvider;
   if (!historicalProvider || historicalProvider === selection.modelProvider) return void 0;
-  const config = await readCodexConfigSummary(join52(codexHome, "config.toml"));
+  const config = await readCodexConfigSummary(join53(codexHome, "config.toml"));
   const current = config.providers.get(selection.modelProvider);
   const officialCurrent = selection.modelProvider === "openai" || selection.modelProvider === "codex";
   if (!current?.baseUrl && !officialCurrent) return void 0;
@@ -26133,9 +26816,9 @@ async function findThreadRolloutFile(codexHome, threadId) {
   for (const rootName of ["sessions", "archived_sessions"]) {
     for (const offset of [-864e5, 0, 864e5]) {
       const date = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join52(codexHome, rootName, ...date);
+      const directory = join53(codexHome, rootName, ...date);
       for (const name of await readdir9(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) return join52(directory, name);
+        if (name.endsWith(`-${threadId}.jsonl`)) return join53(directory, name);
       }
     }
   }
@@ -26144,7 +26827,7 @@ async function findThreadRolloutFile(codexHome, threadId) {
 async function hostCatalogIsStale(profileDir, host, env) {
   const codexHome = env.CODEX_HOME ?? defaultCodexHome(env);
   if (!codexHome) return false;
-  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join52(codexHome, "config.toml"));
+  const { modelCatalogJson: catalogPath } = await readCodexConfigSummary(join53(codexHome, "config.toml"));
   if (!catalogPath) return false;
   const startedAt = (await readHostRegistry(profileDir)).find((item) => item.directory === host.directory)?.startedAt;
   if (!startedAt) return false;
@@ -26236,7 +26919,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
   const registry2 = (await readHostRegistry(profileDir)).filter((host) => processAlive(host.pid));
   const locateRegistration = async (host) => {
     for (const registration of registry2) {
-      const socket = await realpath19(join52(registration.directory, "server.sock")).catch(() => void 0);
+      const socket = await realpath19(join53(registration.directory, "server.sock")).catch(() => void 0);
       if (socket && `unix://${socket}` === host.endpoint) return { ...host, directory: registration.directory };
     }
     return host;
@@ -26263,7 +26946,7 @@ async function findLoadedThreadHost(profileDir, threadId, env) {
       `thread ${threadId} \u7684 writer \u7531 PID ${owner.pids.join(", ")} \u6301\u6709\uFF0C\u4F46\u5176\u5DF2\u77E5 App Server endpoint \u672A\u62A5\u544A\u8BE5 thread \u5DF2\u52A0\u8F7D\uFF1B\u5DF2\u62D2\u7EDD\u51B7\u542F\u52A8\u65B0\u7684 writer\u3002`
     );
   }
-  const registered = registry2.map((host) => join52(host.directory, "server.sock"));
+  const registered = registry2.map((host) => join53(host.directory, "server.sock"));
   const loaded = await probeLoadedEndpoints(
     registered,
     threadId,
@@ -26299,7 +26982,7 @@ async function probeLoadedEndpoints(socketPaths, threadId, env) {
         loaded.push({
           rpc,
           endpoint: `unix://${socketPath}`,
-          directory: dirname31(socketPath)
+          directory: dirname32(socketPath)
         });
         continue;
       }
@@ -26379,7 +27062,7 @@ async function writeThreadMarker(path, threadId, namespace, adoptedFrom, provide
       ...compatibilityProvider ? { compatibilityProvider } : {}
     } : {}
   };
-  await mkdir32(dirname31(path), { recursive: true, mode: 448 });
+  await mkdir32(dirname32(path), { recursive: true, mode: 448 });
   await writeFileAtomic(path, `${JSON.stringify({ version: 1, threads }, null, 2)}
 `, {
     mode: 384
@@ -26410,8 +27093,8 @@ init_provider_recovery();
 
 // src/agent/structured/view.ts
 import { createHash as createHash20 } from "crypto";
-import { mkdir as mkdir33, appendFile as appendFile2, lstat as lstat11, chmod as chmod11 } from "fs/promises";
-import { join as join53 } from "path";
+import { mkdir as mkdir33, appendFile as appendFile2, lstat as lstat12, chmod as chmod12 } from "fs/promises";
+import { join as join54 } from "path";
 
 // src/agent/structured/recovery-status.ts
 function recoveryStatusText(status) {
@@ -26453,11 +27136,11 @@ var StructuredView = class {
     if (native) this.nativeSpec = native;
     if (cwd) this.nativeCwd = cwd;
     await mkdir33(this.directory, { recursive: true, mode: 448 });
-    const info = await lstat11(this.directory);
+    const info = await lstat12(this.directory);
     if (info.isSymbolicLink() || !info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Unsafe terminal view directory");
-    await chmod11(this.directory, 448);
+    await chmod12(this.directory, 448);
     const name = `argbridge-api-${createHash20("sha256").update(this.key).digest("hex").slice(0, 16)}`;
-    this.logPath = join53(this.directory, `${name}.log`);
+    this.logPath = join54(this.directory, `${name}.log`);
     await appendFile2(this.logPath, "", { mode: 384 });
     if (!native) {
       await appendFile2(
@@ -26467,7 +27150,7 @@ var StructuredView = class {
       );
     }
     if (process.platform === "win32" || spawnProcessSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0) return;
-    const socket = join53(this.directory, "view.sock");
+    const socket = join54(this.directory, "view.sock");
     if (Buffer.byteLength(socket) > 100) return;
     const exists2 = spawnProcessSync("tmux", ["-S", socket, "has-session", "-t", name], { stdio: "ignore" });
     if (exists2.status === 0 && native) {
@@ -26778,8 +27461,8 @@ function artifactEnvFrom(options) {
   } : void 0;
 }
 function isTransportUnavailable(error) {
-  const message2 = error instanceof Error ? error.message : String(error);
-  return /^Server is draining\b|^RPC connection is not open$/i.test(message2);
+  const message3 = error instanceof Error ? error.message : String(error);
+  return /^Server is draining\b|^RPC connection is not open$/i.test(message3);
 }
 async function openSideWithRetry(adapter, current, options, emit2) {
   const attach = async (session) => {
@@ -26820,7 +27503,7 @@ async function resolveAppServerSocketPath2(candidate) {
   const resolvedPath = await realpath20(requested);
   await assertOwnedParents2(resolvedPath);
   if (requested !== resolvedPath) {
-    const requestedParent = await realpath20(join54(requested, ".."));
+    const requestedParent = await realpath20(join55(requested, ".."));
     await assertOwnedParents2(requestedParent);
   }
   const info = await stat9(resolvedPath);
@@ -26831,15 +27514,15 @@ async function resolveAppServerSocketPath2(candidate) {
   return resolvedPath;
 }
 async function assertOwnedParents2(target) {
-  let current = join54(target, "..");
+  let current = join55(target, "..");
   for (let level = 0; level < MAX_SOCKET_PARENT_LEVELS2; level += 1) {
     const directory = resolve11(current);
     if (directory === "/") return;
     if (trustedSocketParents2.has(directory)) return;
-    const info = await lstat12(directory);
+    const info = await lstat13(directory);
     if (!isSafeSocketParent2(info)) throw new Error("App Server socket \u4E0D\u5B89\u5168");
     trustedSocketParents2.add(directory);
-    current = join54(directory, "..");
+    current = join55(directory, "..");
   }
   throw new Error("App Server socket \u4E0D\u5B89\u5168");
 }
@@ -26855,10 +27538,10 @@ var StructuredAdapter = class {
     this.options = options;
     this.id = options.kind;
     this.displayName = options.kind === "codex" ? "Codex App Server" : options.kind === "dsh" ? "DeepSeek Harness" : "Claude Agent SDK";
-    this.bindingsFile = join54(options.profileDir, "structured", "tmux-bindings.json");
-    this.candidatesFile = join54(options.profileDir, "structured", "tmux-candidates.json");
-    this.sidesFile = join54(options.profileDir, "structured", options.nativeSessionId && this.id === "dsh" ? `subagent-sides-native-${createHash21("sha256").update(options.nativeSessionId).digest("hex").slice(0, 24)}.json` : "subagent-sides.json");
-    this.brokerThreadsFile = join54(options.profileDir, "structured", "broker-threads.json");
+    this.bindingsFile = join55(options.profileDir, "structured", "tmux-bindings.json");
+    this.candidatesFile = join55(options.profileDir, "structured", "tmux-candidates.json");
+    this.sidesFile = join55(options.profileDir, "structured", options.nativeSessionId && this.id === "dsh" ? `subagent-sides-native-${createHash21("sha256").update(options.nativeSessionId).digest("hex").slice(0, 24)}.json` : "subagent-sides.json");
+    this.brokerThreadsFile = join55(options.profileDir, "structured", "broker-threads.json");
     this.loadBindings();
     this.loadCandidates();
     this.loadMixagentsSides();
@@ -26927,12 +27610,12 @@ var StructuredAdapter = class {
           }
           const relay = this.terminalReplyStatuses.get(scope);
           const outbox = this.terminalOutboxes.get(scope);
-          const message2 = [
+          const message3 = [
             pane ? void 0 : "\u7ED3\u6784\u5316 pane \u5DF2\u5173\u95ED\u6216 resume \u5230\u5176\u4ED6\u4F1A\u8BDD\uFF1B\u7ED1\u5B9A\u4FDD\u7559",
             relay?.model ? `${relay.busy ? "\u8FD0\u884C\u4E2D \xB7 \u4E0B\u4E00\u8F6E\u6A21\u578B" : "\u5F53\u524D\u6A21\u578B"} ${relay.model}${relay.provider ? ` (${relay.provider})` : ""}` : void 0
           ].filter(Boolean).join("\uFF1B") || void 0;
           const replyDelivery = !binding.replyAnchor ? "\u672A\u5F00\u542F\uFF1B\u5728\u5F53\u524D\u7FA4\u6216\u8BDD\u9898\u91CD\u65B0\u6267\u884C /tmux bind\u3002" : !this.terminalDelivery ? "\u672A\u542F\u52A8\u3002" : binding.replyAccount && binding.replyAccount !== this.terminalDelivery.account ? "\u7ED1\u5B9A\u5C5E\u4E8E\u53E6\u4E00\u98DE\u4E66\u5E94\u7528\uFF1B\u8BF7\u91CD\u65B0\u7ED1\u5B9A\u3002" : outbox?.status ?? (relay ? "\u5DF2\u5F00\u542F\uFF0C\u6682\u65E0\u5F85\u53D1\u9001\u5206\u6BB5\u3002" : "\u7B49\u5F85\u6838\u5BF9\u539F Codex \u7EBF\u7A0B\u3002");
-          return pane ? { state: "external", target: pane, message: message2, replyDelivery } : { state: "invalid", target: binding.target, message: message2, replyDelivery };
+          return pane ? { state: "external", target: pane, message: message3, replyDelivery } : { state: "invalid", target: binding.target, message: message3, replyDelivery };
         }
         return (current?.sideView ?? current?.view)?.status() ?? (cwd ? (await this.saved(scope, cwd))?.view : void 0) ?? { state: "none" };
       },
@@ -27154,11 +27837,11 @@ var StructuredAdapter = class {
     }
     const current = this.sessions.get(scope);
     if (current?.main instanceof CodexStructuredSession) threads.set(current.main.id, current.cwd);
-    const directory = join54(this.options.profileDir, "structured");
+    const directory = join55(this.options.profileDir, "structured");
     for (const name of await readdir10(directory).catch(() => [])) {
       if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
       try {
-        const saved = JSON.parse(await readFile34(join54(directory, name), "utf8"));
+        const saved = JSON.parse(await readFile34(join55(directory, name), "utf8"));
         if (saved.scope === scope && saved.kind === "codex" && saved.id && saved.cwd && (!binding || saved.id === binding.threadId && sameTmuxPath(saved.cwd, binding.cwd))) {
           threads.set(saved.id, saved.cwd);
           if (!binding && saved.endpoint) recoverable.set(saved.id, { cwd: saved.cwd, endpoint: saved.endpoint });
@@ -27169,7 +27852,7 @@ var StructuredAdapter = class {
     const env = this.options.env ?? process.env;
     for (const [threadId, cwd] of threads) {
       await bindThreadArtifactDelivery(threadId, artifact, [cwd], env);
-      const workerStateFile = join54(directory, `broker-workers-${createHash21("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
+      const workerStateFile = join55(directory, `broker-workers-${createHash21("sha256").update(threadId).digest("hex").slice(0, 24)}.json`);
       await bindArtifactWorkerState(workerStateFile, artifact, env);
       try {
         const state = JSON.parse(await readFile34(workerStateFile, "utf8"));
@@ -27212,7 +27895,7 @@ var StructuredAdapter = class {
     }
   }
   async saveCandidates() {
-    await mkdir34(join54(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir34(join55(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.candidatesFile, JSON.stringify({ version: 1, candidates: Object.fromEntries(this.candidates) }, null, 2) + "\n", { mode: 384 });
   }
   loadMixagentsSides() {
@@ -27238,7 +27921,7 @@ var StructuredAdapter = class {
     }
   }
   async saveMixagentsSides() {
-    await mkdir34(join54(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir34(join55(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     const sides = Object.fromEntries(
       [...this.mixagentsSides.entries()].map(([key, side]) => [
         key,
@@ -27263,7 +27946,7 @@ var StructuredAdapter = class {
           scope: side.scope,
           socketPath: side.artifactSocketPath,
           token: side.artifactToken,
-          statePath: join54(this.options.profileDir, "artifact-grants.json")
+          statePath: join55(this.options.profileDir, "artifact-grants.json")
         }, [side.cwd], this.options.env ?? process.env);
       }
     }
@@ -27308,7 +27991,7 @@ var StructuredAdapter = class {
     }
   }
   async saveBrokerThreads() {
-    await mkdir34(join54(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir34(join55(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(
       this.brokerThreadsFile,
       `${JSON.stringify({ version: 1, threads: Object.fromEntries(this.brokerThreads) }, null, 2)}
@@ -27337,7 +28020,7 @@ var StructuredAdapter = class {
       threadId,
       cwd,
       scope,
-      stateFile: join54(
+      stateFile: join55(
         this.options.profileDir,
         "structured",
         `broker-workers-${createHash21("sha256").update(threadId).digest("hex").slice(0, 24)}.json`
@@ -27347,8 +28030,8 @@ var StructuredAdapter = class {
         ...buildLarkChannelEnv(this.options.larkChannel)
       },
       namespace,
-      auditFile: join54(this.options.profileDir, "structured", "subagent-authorizations.jsonl"),
-      sandboxStateDir: join54(this.options.profileDir, "structured"),
+      auditFile: join55(this.options.profileDir, "structured", "subagent-authorizations.jsonl"),
+      sandboxStateDir: join55(this.options.profileDir, "structured"),
       codexBin: this.id === "codex" ? this.options.binary : void 0,
       dsh: this.id === "dsh" ? this.options.dsh ?? { binaryPath: this.options.binary } : void 0,
       getConfig: () => this.currentSubagentsConfig(),
@@ -27370,7 +28053,7 @@ var StructuredAdapter = class {
       cwd,
       codexBin: this.id === "dsh" ? (this.options.env ?? process.env).CODEX_BINARY?.trim() || "codex" : this.options.binary,
       ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
-      stateDir: join54(this.options.profileDir, "structured"),
+      stateDir: join55(this.options.profileDir, "structured"),
       runtimePolicy: {
         role,
         webSearch: config.webSearch,
@@ -27403,7 +28086,7 @@ var StructuredAdapter = class {
     const config = await this.currentSubagentsConfig();
     if (!config.enabled || config.mode === "off" || config.mode === "fork") return void 0;
     if (this.id === "dsh" && state.route.local) {
-      const stateDir = join54(this.options.profileDir, "structured");
+      const stateDir = join55(this.options.profileDir, "structured");
       const local = await localDshWorker({
         config,
         cwd: state.cwd,
@@ -27424,7 +28107,7 @@ var StructuredAdapter = class {
     }
     const backend = new MixAgentsBrokerBackend(
       config,
-      await managedSandboxEnv(join54(this.options.profileDir, "structured"), {
+      await managedSandboxEnv(join55(this.options.profileDir, "structured"), {
         ...this.options.env ?? process.env,
         ...buildLarkChannelEnv(this.options.larkChannel),
         ...state.artifactSocketPath && state.artifactToken ? {
@@ -28156,7 +28839,7 @@ ${finalText}`));
         subagents: reviewerConfig,
         env: this.options.env ?? process.env,
         cwd: projectRoot,
-        stateDir: join54(this.options.profileDir, "structured"),
+        stateDir: join55(this.options.profileDir, "structured"),
         codexBin: this.id === "dsh" ? (this.options.env ?? process.env).CODEX_BINARY?.trim() || "codex" : this.options.binary,
         ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary }, allowCodexFork: false } : {},
         ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
@@ -28182,7 +28865,7 @@ ${finalText}`));
         return { ok: false, reason: error instanceof Error ? error.message : String(error) };
       }
     }
-    const manifest = await readFile34(join54(runDir, "manifest.json"), "utf8").catch(() => "{}");
+    const manifest = await readFile34(join55(runDir, "manifest.json"), "utf8").catch(() => "{}");
     const startedAt = Date.now();
     const task = [
       "Perform one bounded read-only Project RSI review.",
@@ -28324,7 +29007,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   }
   async writeRsiRepairEvidence(runDir, rounds, finalFailure) {
     await writeFileAtomic(
-      join54(runDir, "repair-loop.json"),
+      join55(runDir, "repair-loop.json"),
       `${JSON.stringify({
         version: 1,
         rounds,
@@ -28337,7 +29020,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     );
   }
   async saveBindings() {
-    await mkdir34(join54(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
+    await mkdir34(join55(this.options.profileDir, "structured"), { recursive: true, mode: 448 });
     await writeFileAtomic(this.bindingsFile, JSON.stringify({ version: 1, bindings: Object.fromEntries(this.bindings), disabled: [...this.autoDiscoveryDisabled] }, null, 2) + "\n", { mode: 384 });
   }
   async bindTmuxPane(scope, selector, replyAnchor) {
@@ -28750,11 +29433,11 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     const candidates = [];
     if (terminal && target instanceof CodexStructuredSession) candidates.push({ terminal, id: target.id, endpoint: target.endpoint });
     if (!current) {
-      const directory = join54(this.options.profileDir, "structured");
+      const directory = join55(this.options.profileDir, "structured");
       for (const name of await readdir10(directory).catch(() => [])) {
         if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
         try {
-          const saved = JSON.parse(await readFile34(join54(directory, name), "utf8"));
+          const saved = JSON.parse(await readFile34(join55(directory, name), "utf8"));
           if (saved.scope === scope && saved.kind === "codex" && saved.view?.terminal && saved.endpoint) {
             candidates.push({ terminal: saved.view.terminal, id: saved.id, endpoint: saved.endpoint });
           }
@@ -28870,7 +29553,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
         if (current.main instanceof CodexStructuredSession) {
           await bindThreadArtifactDelivery(current.main.id, options.artifactDelivery, [current.cwd], this.options.env ?? process.env);
           if (options.artifactDelivery) await bindArtifactWorkerState(
-            join54(this.options.profileDir, "structured", `broker-workers-${createHash21("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
+            join55(this.options.profileDir, "structured", `broker-workers-${createHash21("sha256").update(current.main.id).digest("hex").slice(0, 24)}.json`),
             options.artifactDelivery,
             this.options.env ?? process.env
           );
@@ -28956,7 +29639,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
             env: workerEnv,
             cwd: sideWorkspace,
             access: btw.access,
-            stateDir: join54(this.options.profileDir, "structured"),
+            stateDir: join55(this.options.profileDir, "structured"),
             codexBin: this.id === "dsh" ? workerEnv.CODEX_BINARY?.trim() || "codex" : this.options.binary,
             ...this.id === "dsh" ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary } } : {},
             ...this.options.codexHome ? { codexHome: this.options.codexHome } : {},
@@ -29150,11 +29833,23 @@ ${prompt}
           reason: "active target is not a steerable Codex turn"
         };
       }
+      if (activeTarget instanceof RemoteDshPaneSession) {
+        if (detached || abort.signal.aborted) {
+          return { available: false, kind: "run", reason: "DSH turn is stopping or detached" };
+        }
+        return { available: true };
+      }
+      if (activeTarget instanceof DshStructuredSession) {
+        if (detached || abort.signal.aborted) {
+          return { available: false, kind: "run", reason: "DSH turn is stopping or detached" };
+        }
+        return activeTarget.steerable ? { available: true } : { available: false, kind: "provider", reason: `DeepSeek Harness \u5F53\u524D\u8F6E\u6B21\u6CA1\u6709\u53EF\u7528\u7684\u4E2D\u9014\u6CE8\u5165\u901A\u9053\uFF1B\u672A\u63D0\u4EA4\u6D88\u606F\u3002` };
+      }
       if (detached || abort.signal.aborted || !(activeTarget instanceof CodexStructuredSession)) {
         return {
           available: false,
           kind: "run",
-          reason: this.id === "dsh" ? "DeepSeek Harness ACP \u6CA1\u6709\u539F\u5B50\u63D2\u5165\u6D3B\u52A8\u8F6E\u7684\u63A5\u53E3\uFF1B\u672A\u63D0\u4EA4\u6D88\u606F\u3002" : "no active Codex turn to steer"
+          reason: "no active Codex turn to steer"
         };
       }
       return activeTarget.steerCapability();
@@ -29171,6 +29866,14 @@ ${prompt}
         if (!capability.available) {
           return { status: "unavailable", reason: capability.reason };
         }
+        if (activeTarget instanceof RemoteDshPaneSession) {
+          const sent = await activeTarget.steer(request2.text);
+          return sent ? { status: "steered" } : { status: "unavailable", reason: `DeepSeek Harness \u5F53\u524D\u8F6E\u6B21\u6CA1\u6709\u63A5\u53D7\u8FD9\u6B21\u6CE8\u5165\uFF1B\u672A\u53D1\u9001\u3002` };
+        }
+        if (activeTarget instanceof DshStructuredSession) {
+          const sent = await activeTarget.steer(request2.text);
+          return sent ? { status: "steered" } : { status: "unavailable", reason: "DSH turn no longer accepts steering" };
+        }
         if (!(activeTarget instanceof CodexStructuredSession)) {
           return { status: "unavailable", reason: "no active Codex turn to steer" };
         }
@@ -29186,11 +29889,93 @@ ${prompt}
   }
   makeView(scope) {
     const key = `${this.options.profileDir}\0${scope}`;
-    const directory = join54(tmpdir8(), `ab-view-${process.getuid?.() ?? "user"}-${createHash21("sha256").update(key).digest("hex").slice(0, 12)}`);
+    const directory = join55(tmpdir9(), `ab-view-${process.getuid?.() ?? "user"}-${createHash21("sha256").update(key).digest("hex").slice(0, 12)}`);
     return new StructuredView(directory, key);
   }
+  /** Inject one message into this scope's running turn; never starts a turn. */
+  async steer(scope, cwd, text2) {
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.steer(text2);
+    if (session instanceof RemoteDshPaneSession) return session.steer(text2);
+    void cwd;
+    return false;
+  }
+  /** Every account, model and reasoning level this chat may switch to. */
+  async modelChoices(scope, cwd) {
+    if (this.id !== "dsh") throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.modelChoices();
+    if (session instanceof RemoteDshPaneSession) return session.modelChoices();
+    if (this.bindings.has(scope)) throw new Error("\u5DF2\u7ED1\u5B9A\u7684 DSH \u7EC8\u7AEF\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u6A21\u578B\u76EE\u5F55\uFF1B\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    const probe2 = new DshStructuredSession({
+      config: this.options.dsh ?? { binaryPath: this.options.binary },
+      cwd,
+      loadConfig: async () => (await this.reloadProfileConfig())?.dsh,
+      home: dshHome(this.options.profileDir, (this.options.dsh ?? { binaryPath: this.options.binary }).home),
+      env: { ...this.options.env ?? process.env, ...buildLarkChannelEnv(this.options.larkChannel) },
+      onSessionId: async () => {
+      },
+      loadModel: async () => void 0,
+      saveModel: async () => {
+      },
+      loadSelection: () => this.loadDshSelection(scope, cwd),
+      saveSelection: (selection) => this.saveDshSelection(scope, cwd, selection)
+    });
+    try {
+      return await probe2.modelChoices();
+    } finally {
+      await probe2.close().catch(() => {
+      });
+    }
+  }
+  /**
+   * Apply one picker choice. A running turn changes from its next model step;
+   * an idle chat keeps the choice for its next message.
+   */
+  async selectModel(scope, cwd, choice) {
+    if (this.id !== "dsh") throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
+    const session = this.sessions.get(scope)?.main;
+    if (session instanceof DshStructuredSession) return session.selectModel(choice);
+    if (session instanceof RemoteDshPaneSession) return session.selectModel(choice);
+    if (this.bindings.has(scope)) throw new Error("\u5DF2\u7ED1\u5B9A\u7684 DSH \u7EC8\u7AEF\u6682\u65F6\u65E0\u6CD5\u5207\u6362\u6A21\u578B\uFF1B\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    const catalog = await resolveDshRouteCatalog(
+      (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
+      { ...this.options.env ?? process.env, ...buildLarkChannelEnv(this.options.larkChannel) }
+    );
+    const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
+    await this.saveDshSelection(scope, cwd, selection);
+    return { applied: "next-turn", selection, ...adjustedEffort ? { adjustedEffort } : {} };
+  }
+  selectionFile(scope, cwd) {
+    return `${this.stateFile(scope, cwd)}.selection.json`;
+  }
+  async loadDshSelection(scope, cwd) {
+    try {
+      const stored = JSON.parse(await readFile34(this.selectionFile(scope, cwd), "utf8"));
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return void 0;
+      const value = stored;
+      if (typeof value.routeId !== "string" || typeof value.model !== "string") return void 0;
+      return {
+        routeId: value.routeId,
+        model: value.model,
+        ...typeof value.effort === "string" ? { effort: value.effort } : {}
+      };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return void 0;
+    }
+  }
+  async saveDshSelection(scope, cwd, selection) {
+    const file = this.selectionFile(scope, cwd);
+    await mkdir34(dirname33(file), { recursive: true, mode: 448 });
+    if (!selection) {
+      await rm22(file, { force: true });
+      return;
+    }
+    await writeFileAtomic(file, JSON.stringify(selection), { mode: 384 });
+  }
   stateFile(scope, cwd) {
-    return join54(this.options.profileDir, "structured", `${createHash21("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
+    return join55(this.options.profileDir, "structured", `${createHash21("sha256").update(scope).update("\0").update(cwd).digest("hex")}.json`);
   }
   async structuredHistory(scope, cwd) {
     if (this.id !== "dsh") return [];
@@ -29335,7 +30120,7 @@ ${prompt}
       this.recoveryObservers.delete(scope);
     }
     const cwd = options.cwd;
-    const directory = join54(this.options.profileDir, "structured");
+    const directory = join55(this.options.profileDir, "structured");
     const stateFile = this.stateFile(scope, cwd);
     const saved = await this.saved(scope, cwd);
     if (!saved && !bound2 && options.liveInputMode === "control") throw new Error("\u6CA1\u6709\u53EF\u6062\u590D\u7684\u7ED3\u6784\u5316\u4F1A\u8BDD\uFF1B\u9009\u62E9\u64CD\u4F5C\u672A\u542F\u52A8\u65B0\u4EFB\u52A1");
@@ -29647,6 +30432,8 @@ ${prompt}
         },
         loadModel: async (provider) => models.get(provider),
         saveModel,
+        loadSelection: () => this.loadDshSelection(scope, cwd),
+        saveSelection: (selection) => this.saveDshSelection(scope, cwd, selection),
         closeBroker: async () => {
           await dshBroker?.close();
         },
@@ -29667,7 +30454,7 @@ ${prompt}
       });
       if (this.options.nativeView !== false) await view.start(void 0, cwd);
     } else {
-      const id = saved?.id ?? randomUUID10();
+      const id = saved?.id ?? randomUUID11();
       const permissionMode = options.permissionMode ?? "default";
       const sdkOptions = {
         cwd,
@@ -29724,7 +30511,7 @@ ${prompt}
     const profile2 = this.options.profile ? root?.profiles[this.options.profile] : void 0;
     const policy = normalizeProviderRecovery(profile2?.codex?.providerRecovery ?? this.options.providerRecovery);
     const hosts = await readHostRegistry(this.options.profileDir);
-    const host = hosts.find((value) => endpoint === `unix://${join54(value.directory, "server.sock")}`);
+    const host = hosts.find((value) => endpoint === `unix://${join55(value.directory, "server.sock")}`);
     const providerIds = host?.runtimeIdentity ? [host.runtimeIdentity.ccSwitchProviderId, host.runtimeIdentity.codexProviderId].filter((value) => !!value) : [];
     if (!providerIds.length && policy.providers.length) {
       const config = await rpc.request("config/read", {}).catch(() => ({}));
@@ -29776,20 +30563,20 @@ ${prompt}
     return {
       credentials: fingerprintCredentialEnv(this.credentialResolution.env),
       networkMode: this.providerIsThirdParty ? "inherit:third-party-direct" : this.options.network?.mode ?? "inherit",
-      configStamp: home ? fileStamp(join54(home, "config.toml")) : void 0,
-      authStamp: home ? fileStamp(join54(home, "auth.json")) : void 0
+      configStamp: home ? fileStamp(join55(home, "config.toml")) : void 0,
+      authStamp: home ? fileStamp(join55(home, "auth.json")) : void 0
     };
   }
 };
 
 // src/agent/structured/preferred.ts
 import { readFileSync as readFileSync11 } from "fs";
-import { join as join55 } from "path";
+import { join as join56 } from "path";
 import { mkdir as mkdir35 } from "fs/promises";
 init_atomic_write();
 var UnverifiedTmuxBindingError = class extends Error {
-  constructor(message2) {
-    super(message2);
+  constructor(message3) {
+    super(message3);
     this.name = "UnverifiedTmuxBindingError";
   }
 };
@@ -29800,13 +30587,13 @@ var PreferredStructuredAdapter = class {
     this.directory = directory;
     this.id = structured.id;
     this.displayName = `${structured.displayName} (live fallback)`;
-    this.file = join55(directory, "preferred-panes.json");
+    this.file = join56(directory, "preferred-panes.json");
     try {
       const data = JSON.parse(readFileSync11(this.file, "utf8"));
       if (data.version === 1) for (const [scope, target] of Object.entries(data.targets ?? {})) this.targets.set(scope, target);
     } catch {
       try {
-        const old = JSON.parse(readFileSync11(join55(directory, "structured", "tmux-bindings.json"), "utf8"));
+        const old = JSON.parse(readFileSync11(join56(directory, "structured", "tmux-bindings.json"), "utf8"));
         if (old.version === 1) for (const [scope, binding] of Object.entries(old.bindings ?? {})) {
           const target = binding.target;
           if (target?.paneId) this.targets.set(scope, target);
@@ -30048,9 +30835,9 @@ import { homedir as homedir18 } from "os";
 
 // src/agent/artifact-relay.ts
 import { createHmac, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "crypto";
-import { lstat as lstat13, mkdir as mkdir36, open as open7, readFile as readFile35, readdir as readdir11 } from "fs/promises";
+import { lstat as lstat14, mkdir as mkdir36, open as open7, readFile as readFile35, readdir as readdir11 } from "fs/promises";
 import { homedir as homedir15 } from "os";
-import { join as join56 } from "path";
+import { join as join57 } from "path";
 var PREFIX = "ARG_BRIDGE_FILE_REQUEST_V1:";
 var MAX_AGE_MS = 5 * 6e4;
 function artifactRelayRequest(artifact, path, caption) {
@@ -30088,7 +30875,7 @@ function signature(payload, token) {
 var ArtifactRelayReader = class {
   offsets = /* @__PURE__ */ new Map();
   async read(source) {
-    const info = await lstat13(source.path);
+    const info = await lstat14(source.path);
     if (!info.isFile() || info.isSymbolicLink() || process.getuid && info.uid !== process.getuid()) return "";
     const previous = this.offsets.get(source.path);
     const offset = previous && previous.offset <= info.size ? previous.offset : Math.max(0, info.size - 256 * 1024);
@@ -30115,12 +30902,12 @@ var ArtifactRelayReader = class {
   }
 };
 async function claimArtifactRelayRequest(nonce, env = process.env) {
-  const directory = join56(artifactContextDirectory(env), "relay-receipts");
+  const directory = join57(artifactContextDirectory(env), "relay-receipts");
   await mkdir36(directory, { recursive: true, mode: 448 });
-  const info = await lstat13(directory);
+  const info = await lstat14(directory);
   if (!info.isDirectory() || info.isSymbolicLink() || process.getuid && info.uid !== process.getuid()) return false;
   try {
-    const file = await open7(join56(directory, `${nonce}.json`), "wx", 384);
+    const file = await open7(join57(directory, `${nonce}.json`), "wx", 384);
     await file.close();
     return true;
   } catch (err) {
@@ -30135,22 +30922,22 @@ async function findArtifactRelaySources(homes, threadIds) {
     const timestamp = Number.parseInt(threadId.replaceAll("-", "").slice(0, 12), 16);
     for (const home of homes) for (const offset of [-864e5, 0, 864e5]) {
       const day = new Date(timestamp + offset).toISOString().slice(0, 10).split("-");
-      const directory = join56(home, "sessions", ...day);
+      const directory = join57(home, "sessions", ...day);
       for (const name of await readdir11(directory).catch(() => [])) {
-        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join56(directory, name) });
+        if (name.endsWith(`-${threadId}.jsonl`)) sources.push({ threadId, path: join57(directory, name) });
       }
     }
   }
   return sources;
 }
 function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.env) {
-  let cached = [];
+  let cached2 = [];
   let refreshedAt = 0;
   return async (socketPath, scopes) => {
-    if (Date.now() - refreshedAt < 3e3) return cached;
-    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join56(homedir15(), ".codex")]);
+    if (Date.now() - refreshedAt < 3e3) return cached2;
+    const homes = /* @__PURE__ */ new Set([codexHome ?? env.CODEX_HOME ?? join57(homedir15(), ".codex")]);
     try {
-      const bindings = JSON.parse(await readFile35(join56(profileDir, "structured", "tmux-bindings.json"), "utf8"));
+      const bindings = JSON.parse(await readFile35(join57(profileDir, "structured", "tmux-bindings.json"), "utf8"));
       for (const binding of Object.values(bindings.bindings ?? {})) {
         const home = binding.target?.structured?.codexHome;
         if (home) homes.add(home);
@@ -30158,30 +30945,30 @@ function createArtifactRelaySourceResolver(profileDir, codexHome, env = process.
     } catch {
     }
     const dataDirs = /* @__PURE__ */ new Set();
-    const generated = join56(profileDir, "structured", "cc-switch", "mixagents-data");
+    const generated = join57(profileDir, "structured", "cc-switch", "mixagents-data");
     for (const name of await readdir11(generated).catch(() => [])) {
-      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join56(generated, name));
+      if (/^[a-f0-9]{16}$/u.test(name)) dataDirs.add(join57(generated, name));
     }
     try {
-      const path = env.MIXAGENTS_BROKER_CONFIG || join56(env.XDG_CONFIG_HOME || join56(homedir15(), ".config"), "mixagents", "broker.json");
+      const path = env.MIXAGENTS_BROKER_CONFIG || join57(env.XDG_CONFIG_HOME || join57(homedir15(), ".config"), "mixagents", "broker.json");
       const config = JSON.parse(await readFile35(path, "utf8"));
       if (typeof config.dataDir === "string") dataDirs.add(config.dataDir);
     } catch {
     }
     for (const dataDir of dataDirs) {
-      const runtimes = join56(dataDir, "runtimes");
+      const runtimes = join57(dataDir, "runtimes");
       for (const name of await readdir11(runtimes).catch(() => [])) {
-        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join56(runtimes, name));
+        if (/^[A-Za-z0-9._-]+$/u.test(name)) homes.add(join57(runtimes, name));
       }
     }
-    cached = await findArtifactRelaySources([...homes], await artifactRelayThreadIds(socketPath, scopes, env));
+    cached2 = await findArtifactRelaySources([...homes], await artifactRelayThreadIds(socketPath, scopes, env));
     refreshedAt = Date.now();
-    return cached;
+    return cached2;
   };
 }
 
 // src/bot/channel.ts
-import { dirname as dirname34, join as join61 } from "path";
+import { dirname as dirname36, join as join62 } from "path";
 
 // src/agent/bridge-system-prompt.ts
 var BRIDGE_SYSTEM_PROMPT = `# arg-bridge \u8FD0\u884C\u7EA6\u5B9A
@@ -30539,8 +31326,8 @@ function buildAgentPrompt(input) {
     sections.push(
       [
         "\u6B64\u524D\u8BDD\u9898\u5185\u5BB9\uFF1A",
-        ...input.topicContext.map((message2, index) => `--- ${index + 1} ---
-${message2.content}`)
+        ...input.topicContext.map((message3, index) => `--- ${index + 1} ---
+${message3.content}`)
       ].join("\n")
     );
   }
@@ -30548,8 +31335,8 @@ ${message2.content}`)
     sections.push(
       [
         "\u5F15\u7528\u5185\u5BB9\uFF1A",
-        ...input.quotedMessages.map((message2, index) => `--- ${index + 1} ---
-${message2.content}`)
+        ...input.quotedMessages.map((message3, index) => `--- ${index + 1} ---
+${message3.content}`)
       ].join("\n")
     );
   }
@@ -30592,10 +31379,10 @@ function safeJsonStringify(value) {
 }
 
 // src/commands/index.ts
-import { randomUUID as randomUUID11 } from "crypto";
-import { lstat as lstat14, readFile as readFile36, realpath as realpath21 } from "fs/promises";
+import { randomUUID as randomUUID12 } from "crypto";
+import { lstat as lstat15, readFile as readFile36, realpath as realpath21 } from "fs/promises";
 import { homedir as homedir17 } from "os";
-import { basename as basename14, dirname as dirname32, isAbsolute as isAbsolute15, relative as relative5, sep as sep4 } from "path";
+import { basename as basename14, dirname as dirname34, isAbsolute as isAbsolute15, relative as relative5, sep as sep4 } from "path";
 
 // src/agent/model-catalog.ts
 var SOURCE_LABEL = {
@@ -30619,11 +31406,11 @@ async function buildModelCatalog(agentKind, env = process.env, options = {}) {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 4e3);
   const [ccSwitch, magpie] = await Promise.all([
     readCcSwitchProviderCatalog(env).catch((error) => {
-      notices.push(`cc-switch \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message(error)}`);
+      notices.push(`cc-switch \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message2(error)}`);
       return void 0;
     }),
     readMagpieProviderCatalog(env, { ...options.fetch ? { fetch: options.fetch } : {} }).catch((error) => {
-      notices.push(`Magpie \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message(error)}`);
+      notices.push(`Magpie \u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u8BFB\uFF1A${message2(error)}`);
       return void 0;
     })
   ]);
@@ -30651,7 +31438,7 @@ async function buildModelCatalog(agentKind, env = process.env, options = {}) {
     }));
     for (const item of discovered) {
       if ("error" in item) {
-        notices.push(`cc-switch ${item.provider.name} \u6A21\u578B\u4E0D\u53EF\u8BFB\uFF1A${message(item.error)}`);
+        notices.push(`cc-switch ${item.provider.name} \u6A21\u578B\u4E0D\u53EF\u8BFB\uFF1A${message2(item.error)}`);
         continue;
       }
       for (const model of item.catalog.models) {
@@ -30665,7 +31452,7 @@ async function buildModelCatalog(agentKind, env = process.env, options = {}) {
   }
   return { options: defaults, notices };
 }
-function message(error) {
+function message2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -31287,6 +32074,121 @@ function configFailedCard(reason) {
     config: { summary: { content: "\u4FDD\u5B58\u5931\u8D25" } },
     body: {
       elements: [{ tag: "markdown", content: `\u4FDD\u5B58\u5931\u8D25\uFF1A${reason}` }]
+    }
+  };
+}
+var EFFORT_LABELS = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max"
+};
+function dshModelFormCard(opts) {
+  const effortLevels = [...new Set(opts.routes.flatMap((route) => route.models.flatMap((model) => model.efforts)))].sort((left, right) => effortRank(left) - effortRank(right));
+  const current = opts.routes.flatMap((route) => route.models.map((model) => ({ route, model }))).find((item) => item.route.id === opts.selected.routeId && item.model.id === opts.selected.model);
+  const initialEffort = opts.selected.effort && effortLevels.includes(opts.selected.effort) ? opts.selected.effort : current?.model.highest ?? effortLevels[effortLevels.length - 1] ?? NO_EFFORT;
+  return {
+    schema: "2.0",
+    config: { summary: { content: "\u6A21\u578B\u8BBE\u7F6E" } },
+    body: {
+      elements: [
+        {
+          tag: "markdown",
+          content: "\u2699\uFE0F **DeepSeekRuntime \u6A21\u578B\u8BBE\u7F6E**\n\n" + (opts.running ? "\u5F53\u524D\u4EFB\u52A1\u6B63\u5728\u8FD0\u884C\uFF1A\u4FDD\u5B58\u540E\u4ECE\u5B83\u7684\u4E0B\u4E00\u4E2A\u6A21\u578B\u6B65\u751F\u6548\uFF0C\u4E0D\u4F1A\u4E2D\u65AD\u6216\u91CD\u542F\u4EFB\u52A1\u3002" : "\u5F53\u524D\u6CA1\u6709\u8FD0\u884C\u4E2D\u7684\u4EFB\u52A1\uFF1A\u4FDD\u5B58\u540E\u4ECE\u4E0B\u4E00\u6761\u6D88\u606F\u751F\u6548\u3002") + "\n\n\u8D26\u53F7\uFF1Asettings \u9009\u5B9A\u7684 cc-switch \u8D26\u53F7\uFF0C\u4EE5\u53CA\u672C\u673A Magpie \u7F51\u5173\uFF08\u5305\u542B\u5B83\u66B4\u9732\u7684\u5168\u90E8 provider \u548C\u8DEF\u7531\u7EC4\uFF09\u3002" + (opts.notice ? `
+
+\u26A0\uFE0F ${opts.notice}` : "")
+        },
+        { tag: "hr" },
+        {
+          tag: "form",
+          name: "model_form",
+          elements: [
+            { tag: "markdown", content: "**\u8D26\u53F7\u4E0E\u6A21\u578B**" },
+            {
+              tag: "select_static",
+              name: "model",
+              initial_option: JSON.stringify([opts.selected.routeId, opts.selected.model]),
+              options: opts.routes.flatMap((route) => route.models.map((model) => ({
+                text: {
+                  tag: "plain_text",
+                  content: `${route.name} \xB7 ${model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}` + (model.efforts.length ? ` \xB7 effort ${model.efforts.join("/")}` : " \xB7 \u65E0 effort")
+                },
+                value: JSON.stringify([route.id, model.id])
+              })))
+            },
+            { tag: "markdown", content: "\n**Reasoning effort**\n_\u9ED8\u8BA4\u9009\u4E2D\u8BE5\u6A21\u578B\u652F\u6301\u7684\u6700\u9AD8\u7B49\u7EA7_" },
+            {
+              tag: "select_static",
+              name: "reasoning_effort",
+              initial_option: initialEffort,
+              options: effortLevels.length ? effortLevels.map((level) => ({
+                text: { tag: "plain_text", content: EFFORT_LABELS[level] ?? level },
+                value: level
+              })) : [{ text: { tag: "plain_text", content: "\u8BE5\u8D26\u53F7\u7684\u6A21\u578B\u4E0D\u63D0\u4F9B reasoning effort" }, value: NO_EFFORT }]
+            },
+            { tag: "hr" },
+            {
+              tag: "column_set",
+              flex_mode: "flow",
+              horizontal_spacing: "small",
+              columns: [
+                {
+                  tag: "column",
+                  width: "auto",
+                  elements: [{
+                    tag: "button",
+                    name: "submit_btn",
+                    text: { tag: "plain_text", content: "\u4FDD\u5B58" },
+                    type: "primary",
+                    form_action_type: "submit",
+                    behaviors: [{ type: "callback", value: { cmd: "model.submit" } }]
+                  }]
+                },
+                {
+                  tag: "column",
+                  width: "auto",
+                  elements: [{
+                    tag: "button",
+                    name: "cancel_btn",
+                    text: { tag: "plain_text", content: "\u53D6\u6D88" },
+                    behaviors: [{ type: "callback", value: { cmd: "model.cancel" } }]
+                  }]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  };
+}
+var NO_EFFORT = "__no_effort__";
+function effortRank(level) {
+  const order = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const rank = order.indexOf(level);
+  return rank < 0 ? order.length : rank;
+}
+function dshModelSavedCard(opts) {
+  return {
+    schema: "2.0",
+    config: { summary: { content: "\u6A21\u578B\u5DF2\u4FDD\u5B58" } },
+    body: {
+      elements: [
+        {
+          tag: "markdown",
+          content: `\u2705 **\u6A21\u578B\u5DF2\u4FDD\u5B58**
+
+**\u8D26\u53F7**\uFF1A${opts.routeName}
+**\u6A21\u578B**\uFF1A\`${opts.model}\`
+` + (opts.effort ? `**Reasoning effort**\uFF1A\`${EFFORT_LABELS[opts.effort] ?? opts.effort}\`
+` : "") + (opts.adjustedEffort ? `
+\u26A0\uFE0F \u8BE5\u6A21\u578B\u4E0D\u63D0\u4F9B \`${opts.adjustedEffort.requested}\`\uFF0C\u5DF2\u6539\u7528\u5B83\u652F\u6301\u7684\u6700\u9AD8\u7B49\u7EA7 \`${opts.adjustedEffort.applied}\`\u3002
+` : "") + (opts.applied === "running" ? "\n\u5F53\u524D\u4EFB\u52A1\u4ECE\u4E0B\u4E00\u4E2A\u6A21\u578B\u6B65\u5F00\u59CB\u4F7F\u7528\u3002" : "\n\u4E0B\u4E00\u6761\u6D88\u606F\u5F00\u59CB\u751F\u6548\u3002")
+        }
+      ]
     }
   };
 }
@@ -32705,7 +33607,7 @@ function markIdleTimeout(state, minutes) {
     { clearTool: true }
   );
 }
-function markRunFailed(state, message2) {
+function markRunFailed(state, message3) {
   if (state.terminal !== "running") return state;
   return withLiveness(
     {
@@ -32713,7 +33615,7 @@ function markRunFailed(state, message2) {
       blocks: closeStreamingText(state.blocks),
       reasoning: { ...state.reasoning, active: false },
       terminal: "error",
-      errorMsg: message2,
+      errorMsg: message3,
       footer: null
     },
     Date.now(),
@@ -32739,7 +33641,7 @@ function finalizeIfRunning(state) {
 import { createReadStream as createReadStream2 } from "fs";
 import { readdir as readdir12, stat as stat10 } from "fs/promises";
 import { homedir as homedir16 } from "os";
-import { join as join57 } from "path";
+import { join as join58 } from "path";
 import { createInterface as createInterface8 } from "readline";
 
 // src/session/preview.ts
@@ -32778,7 +33680,7 @@ function encodeCwd(cwd) {
   return cwd.replace(/[^A-Za-z0-9]/g, "-");
 }
 function claudeProjectDir(cwd) {
-  return join57(homedir16(), ".claude", "projects", encodeCwd(cwd));
+  return join58(homedir16(), ".claude", "projects", encodeCwd(cwd));
 }
 async function listRecentSessions(cwd, limit = 5) {
   const dir = claudeProjectDir(cwd);
@@ -32792,7 +33694,7 @@ async function listRecentSessions(cwd, limit = 5) {
   const jsonls = files.filter((f) => f.endsWith(".jsonl"));
   const withStats = await Promise.all(
     jsonls.map(async (f) => {
-      const path = join57(dir, f);
+      const path = join58(dir, f);
       try {
         const st = await stat10(path);
         return { file: f, path, mtime: st.mtimeMs };
@@ -32863,11 +33765,11 @@ function formatRelTime(mtime) {
 
 // src/session/codex-history.ts
 import { createInterface as createInterface9 } from "readline";
-import { join as join58 } from "path";
+import { join as join59 } from "path";
 var CodexHistoryError = class extends Error {
   code;
-  constructor(code, message2, options) {
-    super(message2, options);
+  constructor(code, message3, options) {
+    super(message3, options);
     this.name = "CodexHistoryError";
     this.code = code;
   }
@@ -32978,7 +33880,7 @@ function spawnCodexAppServer(options) {
   if (options.codexHome) {
     envOverrides.CODEX_HOME = options.codexHome;
   } else if (options.inheritCodexHome === false) {
-    envOverrides.CODEX_HOME = join58(options.profileStateDir, "codex-home");
+    envOverrides.CODEX_HOME = join59(options.profileStateDir, "codex-home");
   }
   return spawnProcess(options.binary, ["app-server", "--listen", "stdio://"], {
     env: mergeProcessEnv(process.env, envOverrides),
@@ -33330,8 +34232,8 @@ function isMessageAuditReject(err) {
   if (!err || typeof err !== "object") return false;
   const record = err;
   if (record.code === 230028) return true;
-  const message2 = String(record.message ?? record.msg ?? "");
-  return /not pass the audit/i.test(message2);
+  const message3 = String(record.message ?? record.msg ?? "");
+  return /not pass the audit/i.test(message3);
 }
 function expandTilde(p4) {
   if (p4 === "~") return homedir17();
@@ -33350,7 +34252,7 @@ async function handleSendFile(args, ctx) {
   const requestedPath = expandTilde(input);
   let entry2;
   try {
-    entry2 = await lstat14(requestedPath);
+    entry2 = await lstat15(requestedPath);
   } catch {
     await reply(ctx, "\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u8BBF\u95EE\u3002");
     return;
@@ -33410,8 +34312,8 @@ async function resolveSendFileRoots(ctx) {
   return [...new Set(roots.filter((path) => Boolean(path)))];
 }
 function sendFileFailureMessage(err) {
-  const message2 = err instanceof Error ? err.message : String(err);
-  if (/allowedFileDirs|outside allowed directories|file path is not allowed/i.test(message2)) {
+  const message3 = err instanceof Error ? err.message : String(err);
+  if (/allowedFileDirs|outside allowed directories|file path is not allowed/i.test(message3)) {
     return "\u6587\u4EF6\u8DEF\u5F84\u672A\u88AB\u5141\u8BB8\uFF0C\u8BF7\u68C0\u67E5 `outbound.allowedFileDirs`\u3002";
   }
   return "\u6587\u4EF6\u4E0A\u4F20\u5230\u98DE\u4E66\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5E94\u7528\u6743\u9650\u3001token \u548C\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002";
@@ -33788,8 +34690,8 @@ async function applyResume(sessionId, ctx) {
 }
 function issueResumeCandidate(identity2, target) {
   pruneResumeCandidates();
-  let nonce = randomUUID11().slice(0, 12);
-  while (resumeCandidates.has(nonce)) nonce = randomUUID11().slice(0, 12);
+  let nonce = randomUUID12().slice(0, 12);
+  while (resumeCandidates.has(nonce)) nonce = randomUUID12().slice(0, 12);
   resumeCandidates.set(nonce, {
     scopeId: identity2.scopeId,
     agentId: identity2.agentId,
@@ -34361,8 +35263,89 @@ async function handleModel(args, ctx) {
       await reply(ctx, "\u7528\u6CD5:`/model`");
   }
 }
+function dshModelScope(ctx) {
+  const cwd = effectiveWorkspaceCwd(ctx);
+  return cwd ? { scope: ctx.scope, cwd } : void 0;
+}
+async function showDshModelForm(ctx) {
+  const target = dshModelScope(ctx);
+  if (!target) {
+    await reply(ctx, "\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u5DE5\u4F5C\u76EE\u5F55\uFF1B\u8BF7\u5148\u7528 /cd \u9009\u62E9\u3002");
+    return;
+  }
+  let choices;
+  try {
+    const read = ctx.agent.modelChoices?.(target.scope, target.cwd);
+    if (!read) throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
+    choices = await read;
+  } catch (err) {
+    await reply(ctx, `\u26A0\uFE0F \u65E0\u6CD5\u8BFB\u53D6\u6A21\u578B\u76EE\u5F55\uFF1A${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  const card = dshModelFormCard({
+    routes: choices.routes,
+    selected: choices.selected,
+    running: choices.running,
+    ...choices.notices.length ? { notice: choices.notices.join("\n") } : {}
+  });
+  if (ctx.fromCardAction) await recallMessage(ctx, ctx.msg.messageId);
+  await sendManagedCard(ctx.channel, ctx.msg.chatId, card, commandReplyOptions(ctx));
+}
+async function submitDshModel(ctx) {
+  const fv = ctx.formValue ?? {};
+  const formMsgId = ctx.msg.messageId;
+  let parsed;
+  try {
+    const value = JSON.parse(String(fv.model ?? ""));
+    if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string" || typeof value[1] !== "string") throw new Error("bad value");
+    parsed = [value[0], value[1]];
+  } catch {
+    await showResultCardInPlace(ctx, formMsgId, configFailedCard("\u63D0\u4EA4\u7684\u6A21\u578B\u9009\u9879\u65E0\u6548\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00 /model\u3002"));
+    return;
+  }
+  const rawEffort = String(fv.reasoning_effort ?? "").trim();
+  const target = dshModelScope(ctx);
+  if (!target) {
+    await showResultCardInPlace(ctx, formMsgId, configFailedCard("\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u5DE5\u4F5C\u76EE\u5F55\u3002"));
+    return;
+  }
+  void (async () => {
+    const submittedAt = Date.now();
+    const waitForSettle = async () => {
+      const elapsed = Date.now() - submittedAt;
+      if (elapsed < FORM_SETTLE_MS) await new Promise((r) => setTimeout(r, FORM_SETTLE_MS - elapsed));
+    };
+    try {
+      const choice = {
+        routeId: parsed[0],
+        model: parsed[1],
+        ...rawEffort && rawEffort !== NO_EFFORT ? { effort: rawEffort } : {}
+      };
+      const apply = ctx.agent.selectModel?.(target.scope, target.cwd, choice);
+      if (!apply) throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
+      const result = await apply;
+      const view = await ctx.agent.modelChoices?.(target.scope, target.cwd);
+      const routeName = view?.routes.find((route) => route.id === result.selection.routeId)?.name ?? result.selection.routeId;
+      log.info("command", "dsh-model-saved", { route: result.selection.routeId, model: result.selection.model, applied: result.applied });
+      await waitForSettle();
+      await showResultCardInPlace(ctx, formMsgId, dshModelSavedCard({
+        routeName,
+        model: result.selection.model,
+        ...result.selection.effort ? { effort: result.selection.effort } : {},
+        applied: result.applied,
+        ...result.adjustedEffort ? { adjustedEffort: result.adjustedEffort } : {}
+      }));
+    } catch (err) {
+      log.fail("command", err, { step: "dsh-model.save" });
+      reportMetric("command_fail", 1, { step: "dsh-model.save" });
+      await waitForSettle();
+      await showResultCardInPlace(ctx, formMsgId, configFailedCard(err instanceof Error ? err.message : "\u6A21\u578B\u8BBE\u7F6E\u672A\u5199\u5165\u3002"));
+    }
+  })();
+}
 async function showModelForm(ctx) {
   const agentKind = ctx.controls.profileConfig.agentKind;
+  if (agentKind === "dsh") return showDshModelForm(ctx);
   const catalog = agentKind === "codex" ? await buildModelCatalog(agentKind, process.env).catch(() => void 0) : void 0;
   const card = modelFormCard({
     agentKind,
@@ -34386,6 +35369,7 @@ async function cancelModel(ctx) {
 async function submitModel(ctx) {
   const fv = ctx.formValue ?? {};
   const agentKind = ctx.controls.profileConfig.agentKind;
+  if (agentKind === "dsh") return submitDshModel(ctx);
   const rawModel = String(fv.model ?? "").trim();
   const modelValid = rawModel !== "" && (agentKind === "codex" ? isCodexModelId(rawModel) : supportedModels(agentKind).some((m) => m.value === rawModel));
   const modelSelection = modelValid ? rawModel : normalizeModelSelection(agentKind, ctx.controls.cfg.preferences?.model);
@@ -35417,7 +36401,7 @@ function configFailureMessage(step, rollbackFailed, larkCliPolicyApplied) {
 }
 function commandProfilePaths(ctx) {
   return resolveAppPaths({
-    rootDir: dirname32(ctx.controls.configPath),
+    rootDir: dirname34(ctx.controls.configPath),
     profile: ctx.controls.profile
   });
 }
@@ -36976,10 +37960,10 @@ function footerLine(status) {
 init_logger();
 
 // src/media/cache.ts
-import { createHash as createHash24, randomUUID as randomUUID12 } from "crypto";
+import { createHash as createHash24, randomUUID as randomUUID13 } from "crypto";
 import { createWriteStream as createWriteStream2 } from "fs";
-import { chmod as chmod12, lstat as lstat15, mkdir as mkdir37, readdir as readdir13, rename as rename4, rm as rm21, stat as stat11 } from "fs/promises";
-import { basename as basename15, join as join59 } from "path";
+import { chmod as chmod13, lstat as lstat16, mkdir as mkdir37, readdir as readdir13, rename as rename4, rm as rm23, stat as stat11 } from "fs/promises";
+import { basename as basename15, join as join60 } from "path";
 import { Transform } from "stream";
 import { pipeline } from "stream/promises";
 init_logger();
@@ -37127,9 +38111,9 @@ var MediaCache = class {
   async resolve(items, options = {}) {
     if (items.length === 0) return [];
     await mkdir37(this.rootDir, { recursive: true, mode: 448 });
-    const info = await lstat15(this.rootDir);
+    const info = await lstat16(this.rootDir);
     if (!info.isDirectory() || process.getuid && info.uid !== process.getuid()) throw new Error("Bridge \u9644\u4EF6\u7F13\u5B58\u76EE\u5F55\u4E0D\u53EF\u7528");
-    if (process.getuid && (info.mode & 63) !== 0) await chmod12(this.rootDir, 448);
+    if (process.getuid && (info.mode & 63) !== 0) await chmod13(this.rootDir, 448);
     const policy = { ...DEFAULT_ATTACHMENT_POLICY, ...options };
     const normalized = [];
     let requestedCount = 0;
@@ -37198,7 +38182,7 @@ var MediaCache = class {
   async resolveOne(item, maxBytes2) {
     const { messageId, resource: r } = item;
     const kind = r.type;
-    const tmpPath = join59(this.rootDir, `.tmp-${randomUUID12()}`);
+    const tmpPath = join60(this.rootDir, `.tmp-${randomUUID13()}`);
     try {
       const response = await this.channel.rawClient.im.v1.messageResource.get({ path: { message_id: messageId, file_key: r.fileKey }, params: { type: kind === "image" ? "image" : "file" } });
       const digest2 = createHash24("sha256");
@@ -37216,13 +38200,13 @@ var MediaCache = class {
       const hash = digest2.digest("hex");
       const rawMime = response.headers?.["content-type"] ?? response.headers?.["Content-Type"];
       const mime = typeof rawMime === "string" && rawMime.split(";", 1)[0]?.trim().toLowerCase() || defaultMime(kind);
-      const absPath = join59(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
+      const absPath = join60(this.rootDir, `${hash}.${safeExtensionForMime(mime, kind === "file" ? r.fileName : void 0)}`);
       const candidate = { absPath, kind, size, mime, hash, source: "lark", sourceMessageId: messageId, sourceFileKey: r.fileKey, originalName: r.fileName };
       const [result] = normalizeAttachments([candidate], { maxBytes: maxBytes2, maxFileBytes: maxBytes2, imageMaxBytes: maxBytes2 });
       if (result.decision === "accepted") await rename4(tmpPath, absPath);
       return result;
     } finally {
-      await rm21(tmpPath, { force: true });
+      await rm23(tmpPath, { force: true });
     }
   }
 };
@@ -37239,7 +38223,7 @@ async function gcMediaCache(maxAgeMs, root = paths.mediaDir) {
     try {
       const st = await stat11(p4);
       if (st.isFile() && st.mtimeMs < cutoff) {
-        await rm21(p4);
+        await rm23(p4);
         removed++;
       }
     } catch {
@@ -37263,7 +38247,7 @@ async function listFiles(root) {
   const out = [];
   const entries = await readdir13(root, { withFileTypes: true }).catch(() => []);
   for (const entry2 of entries) {
-    const full = join59(root, entry2.name);
+    const full = join60(root, entry2.name);
     if (entry2.isDirectory()) {
       out.push(...await listFiles(full));
     } else if (entry2.isFile()) {
@@ -37283,24 +38267,24 @@ async function enforceCacheMaxBytes(root, maxBytes2, protectedPaths) {
   let total = files.reduce((sum, file) => sum + file.size, 0);
   for (const file of files.filter((item) => !protectedPaths.has(item.path)).sort((a, b) => a.mtimeMs - b.mtimeMs)) {
     if (total <= maxBytes2) break;
-    await rm21(file.path, { force: true });
+    await rm23(file.path, { force: true });
     total -= file.size;
   }
 }
 
 // src/media/workspace.ts
 import { constants as constants5 } from "fs";
-import { chmod as chmod13, copyFile as copyFile3, lstat as lstat16, mkdir as mkdir38, mkdtemp as mkdtemp6, realpath as realpath22, rm as rm22 } from "fs/promises";
-import { basename as basename16, join as join60 } from "path";
+import { chmod as chmod14, copyFile as copyFile3, lstat as lstat17, mkdir as mkdir38, mkdtemp as mkdtemp7, realpath as realpath22, rm as rm24 } from "fs/promises";
+import { basename as basename16, join as join61 } from "path";
 async function stageWorkspaceFiles(cwdRealpath, attachments) {
   if (!attachments.some((file) => file.kind === "file" && file.decision === "accepted")) return attachments;
-  const inbox = join60(cwdRealpath, ".arg-bridge-inbox");
+  const inbox = join61(cwdRealpath, ".arg-bridge-inbox");
   await mkdir38(inbox, { recursive: true, mode: 448 });
-  const info = await lstat16(inbox);
+  const info = await lstat17(inbox);
   if (!info.isDirectory() || await realpath22(inbox) !== inbox || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) {
     throw new Error("\u5DE5\u4F5C\u533A\u9644\u4EF6\u76EE\u5F55\u5FC5\u987B\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u76EE\u5F55\uFF0C\u4E0D\u80FD\u662F\u94FE\u63A5");
   }
-  const batch = await mkdtemp6(join60(inbox, "msg-"));
+  const batch = await mkdtemp7(join61(inbox, "msg-"));
   const staged = [];
   try {
     for (const file of attachments) {
@@ -37309,14 +38293,14 @@ async function stageWorkspaceFiles(cwdRealpath, attachments) {
         continue;
       }
       const name = `${staged.length + 1}-${basename16(file.absPath)}`;
-      const path = join60(batch, name);
+      const path = join61(batch, name);
       await copyFile3(file.absPath, path, constants5.COPYFILE_EXCL);
-      await chmod13(path, 384);
+      await chmod14(path, 384);
       staged.push({ ...file, absPath: path, path });
     }
     return staged;
   } catch (error) {
-    await rm22(batch, { recursive: true, force: true });
+    await rm24(batch, { recursive: true, force: true });
     throw error;
   }
 }
@@ -37367,7 +38351,7 @@ async function fetchOwnerId(source) {
 }
 
 // src/runtime/run-executor.ts
-import { randomUUID as randomUUID13 } from "crypto";
+import { randomUUID as randomUUID14 } from "crypto";
 
 // src/bot/active-runs.ts
 function requestRunStop(handle, options = {}) {
@@ -37752,7 +38736,7 @@ var RunExecutor = class {
     this.agent = deps.agent;
     this.pool = deps.pool;
     this.activeRuns = deps.activeRuns;
-    this.createRunId = deps.createRunId ?? randomUUID13;
+    this.createRunId = deps.createRunId ?? randomUUID14;
     this.now = deps.now ?? Date.now;
     this.postDoneExitGraceMs = deps.postDoneExitGraceMs ?? DEFAULT_POST_DONE_EXIT_GRACE_MS;
   }
@@ -38184,9 +39168,9 @@ var ChatModeCache = class {
 };
 
 // src/bot/comments.ts
-import { randomUUID as randomUUID14 } from "crypto";
+import { randomUUID as randomUUID15 } from "crypto";
 import { mkdir as mkdir39 } from "fs/promises";
-import { dirname as dirname33 } from "path";
+import { dirname as dirname35 } from "path";
 init_app_paths();
 init_logger();
 
@@ -38705,7 +39689,7 @@ function commentRunRejectedReply(code) {
   }
 }
 function commentExecutionScopeId(commentThreadScopeId) {
-  return `${commentThreadScopeId}:${randomUUID14().slice(0, 12)}`;
+  return `${commentThreadScopeId}:${randomUUID15().slice(0, 12)}`;
 }
 function commentDocumentSessionScopeId(fileToken) {
   return `doc:${commentTokenDigest(fileToken)}`;
@@ -38808,7 +39792,7 @@ async function resolveManagedCommentWorkingDirectory(managedFallbackCwd, fallbac
 }
 function managedDefaultWorkspaceForComments(controls) {
   return resolveAppPaths({
-    rootDir: dirname33(controls.configPath),
+    rootDir: dirname35(controls.configPath),
     profile: controls.profile
   }).defaultWorkspaceDir;
 }
@@ -39373,7 +40357,7 @@ init_logger();
 init_atomic_write();
 import { randomBytes as randomBytes9 } from "crypto";
 import { constants as constants6 } from "fs";
-import { lstat as lstat17, open as open8, realpath as realpath23 } from "fs/promises";
+import { lstat as lstat18, open as open8, realpath as realpath23 } from "fs/promises";
 import { basename as basename17, isAbsolute as isAbsolute16, relative as relative6, resolve as resolve12, sep as sep5 } from "path";
 var ExpiredGrantError = class extends Error {
 };
@@ -39414,9 +40398,9 @@ var ArtifactBroker = class {
       this.running = true;
       this.relayTimer = setInterval(() => {
         void this.ensureListening().catch((error) => {
-          const message2 = error instanceof Error ? error.message : String(error);
-          if (message2 !== this.healthError) log.warn("artifact", "socket-recovery-deferred", { message: message2 });
-          this.healthError = message2;
+          const message3 = error instanceof Error ? error.message : String(error);
+          if (message3 !== this.healthError) log.warn("artifact", "socket-recovery-deferred", { message: message3 });
+          this.healthError = message3;
         });
         void this.pollRelay();
       }, 1e3);
@@ -39457,7 +40441,7 @@ var ArtifactBroker = class {
     this.ensuring = (async () => {
       await this.socket.ensureListening();
       if (this.persistentStatePath && (this.target.account || this.persistentTokensByScope.size)) {
-        const persisted = await lstat17(this.persistentStatePath).catch((error) => {
+        const persisted = await lstat18(this.persistentStatePath).catch((error) => {
           if (error.code !== "ENOENT") throw error;
           return void 0;
         });
@@ -39577,10 +40561,10 @@ var ArtifactBroker = class {
             if (target.account !== this.target.account) continue;
             await this.deliver({ token: grant.token, cwd: request2.cwd, path: request2.path, caption: request2.caption }, target);
           } catch (err) {
-            const message2 = err instanceof Error ? err.message : "\u6587\u4EF6\u53D1\u9001\u5931\u8D25";
+            const message3 = err instanceof Error ? err.message : "\u6587\u4EF6\u53D1\u9001\u5931\u8D25";
             await target.channel.send(
               grant.chatId,
-              { markdown: `\u98DE\u4E66\u9644\u4EF6\u672A\u53D1\u9001\u6210\u529F\uFF1A${message2}` },
+              { markdown: `\u98DE\u4E66\u9644\u4EF6\u672A\u53D1\u9001\u6210\u529F\uFF1A${message3}` },
               { replyTo: grant.replyTo, ...grant.replyInThread ? { replyInThread: true } : {} }
             );
           }
@@ -39669,7 +40653,7 @@ var ArtifactBroker = class {
     let entry2;
     for (const root2 of roots) {
       const candidate = resolve12(root2, request2.path);
-      const candidateEntry = await lstat17(candidate).catch(() => void 0);
+      const candidateEntry = await lstat18(candidate).catch(() => void 0);
       if (!candidateEntry) continue;
       requested = candidate;
       entry2 = candidateEntry;
@@ -39707,7 +40691,7 @@ var ArtifactBroker = class {
   async loadPersistentGrants() {
     if (!this.persistentStatePath) return false;
     try {
-      const state = await lstat17(this.persistentStatePath);
+      const state = await lstat18(this.persistentStatePath);
       if (!state.isFile() || state.nlink !== 1 || process.getuid && (state.uid !== process.getuid() || (state.mode & 63) !== 0)) {
         throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u6587\u4EF6");
       }
@@ -39757,7 +40741,7 @@ var ArtifactBroker = class {
   }
   async persist(snapshot) {
     if (!this.persistentStatePath) return;
-    const state = await lstat17(this.persistentStatePath).catch((error) => {
+    const state = await lstat18(this.persistentStatePath).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return void 0;
     });
@@ -40620,8 +41604,8 @@ function buildQuietLogger() {
     },
     warn: (...args) => log.warn("sdk", "warn", { args: stringifyArgs(args) }),
     info: (...args) => log.info("sdk", "info", { args: stringifyArgs(args) }),
-    debug: (message2) => {
-      const skipped = typeof message2 === "string" && /^safety: drop (stale|duplicate|in-flight) message /u.exec(message2);
+    debug: (message3) => {
+      const skipped = typeof message3 === "string" && /^safety: drop (stale|duplicate|in-flight) message /u.exec(message3);
       if (skipped) log.info("intake", "sdk-skipped", { reason: skipped[1] });
     },
     trace: () => {
@@ -40640,7 +41624,7 @@ function stringifyArgs(args) {
 }
 function expandHomeDirectory(path) {
   if (path === "~") return homedir18();
-  return path.startsWith("~/") ? join61(homedir18(), path.slice(2)) : path;
+  return path.startsWith("~/") ? join62(homedir18(), path.slice(2)) : path;
 }
 async function startChannel(deps) {
   const { cfg, agent, sessions, sessionCatalog, workspaces, controls } = deps;
@@ -40650,10 +41634,10 @@ async function startChannel(deps) {
   const pool = new ProcessPool(() => getMaxConcurrentRuns(controls.cfg));
   const executor = new RunExecutor({ agent, pool, activeRuns });
   const appSecret = await resolveAppSecret(cfg, deps.appPaths);
-  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join61(dirname34(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
+  const callbackNonceStore = deps.appPaths?.mediaDir ? new CallbackNonceStore(join62(dirname36(deps.appPaths.mediaDir), "callback-nonces.json")) : void 0;
   await callbackNonceStore?.load();
   const inboundMessages = deps.inboundMessages ?? new InboundMessageLedger(
-    deps.appPaths?.mediaDir ? join61(dirname34(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
+    deps.appPaths?.mediaDir ? join62(dirname36(deps.appPaths.mediaDir), "inbound-message-ledger.json") : void 0
   );
   if (!deps.inboundMessages) await inboundMessages.load();
   const callbackAuth = callbackNonceStore ? new CallbackAuth({
@@ -40742,14 +41726,14 @@ async function startChannel(deps) {
   };
   const channel = createLarkChannel(opts);
   const media = new MediaCache(channel, deps.appPaths?.mediaDir);
-  const artifactStateDir = deps.appPaths?.mediaDir ? dirname34(deps.appPaths.mediaDir) : void 0;
+  const artifactStateDir = deps.appPaths?.mediaDir ? dirname36(deps.appPaths.mediaDir) : void 0;
   const artifacts = deps.artifacts ?? new ArtifactLifecycle(
-    join61(artifactStateDir ?? join61(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
-    artifactStateDir ? join61(artifactStateDir, "artifact-grants.json") : void 0
+    join62(artifactStateDir ?? join62(process.cwd(), ".arg-bridge-media"), "artifact-broker.sock"),
+    artifactStateDir ? join62(artifactStateDir, "artifact-grants.json") : void 0
   );
   const artifactSources = artifactStateDir && controls.profileConfig.agentKind === "codex" ? createArtifactRelaySourceResolver(
     artifactStateDir,
-    controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join61(artifactStateDir, "codex-home") : void 0)
+    controls.profileConfig.codex?.codexHome ?? (controls.profileConfig.codex?.inheritCodexHome === false ? join62(artifactStateDir, "codex-home") : void 0)
   ) : void 0;
   let artifactBroker;
   const startupInbox = new ChannelStartupInbox();
@@ -41413,7 +42397,8 @@ async function intakeMessage(deps) {
     });
   }
   const lifecycleScopes = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim()) ? sideConversationScopesForChat(sideConversationByScope, msg.chatId, ["opening", "closing"]) : [];
-  const nativeModelCommand = controls.profileConfig.agentKind === "dsh" ? /^\/model(?:\s|$)/iu.test(routedMsg.content.trim()) : routedMsg.content.trim() === "/model";
+  const dshModelCard = controls.profileConfig.agentKind === "dsh" && /^\/model\s*$/iu.test(routedMsg.content.trim());
+  const nativeModelCommand = controls.profileConfig.agentKind === "dsh" ? /^\/model\s+\S/iu.test(routedMsg.content.trim()) : routedMsg.content.trim() === "/model";
   if (agent.structuredControl && agent.id !== "dsh" && /^\/(?:reset|resume)(?:\s|$)|^\/new(?:\s*$|\s+(?!chat\b))/i.test(routedMsg.content.trim())) {
     await channel.send(msg.chatId, { markdown: "\u7ED3\u6784\u5316\u9884\u89C8\u5C1A\u672A\u5F00\u653E\u65E7\u4F1A\u8BDD\u5BFC\u5165\u4E0E\u91CD\u7F6E\u3002\u8BF7\u4F7F\u7528\u72EC\u7ACB profile \u6D4B\u8BD5\uFF1B\u73B0\u6709\u7EC8\u7AEF\u4F1A\u8BDD\u672A\u6539\u53D8\u3002" }, {
       replyTo: msg.messageId,
@@ -41421,7 +42406,7 @@ async function intakeMessage(deps) {
     });
     return;
   }
-  if (nativeModelCommand && !canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok) {
+  if ((nativeModelCommand || dshModelCard) && !canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok) {
     log.info("command", "admin-deny", {
       cmd: "/model",
       sender: msg.senderId.slice(-6)
@@ -42132,7 +43117,7 @@ async function runAgentBatch(deps) {
       }
       return;
     }
-    for (const message2 of batch) pending.push(scope, message2);
+    for (const message3 of batch) pending.push(scope, message3);
     log.info("flush", "ordinary-batch-deferred-during-side", {
       scope,
       batchSize: batch.length
@@ -42142,8 +43127,8 @@ async function runAgentBatch(deps) {
   const chatId = firstMsg.chatId;
   const threadId = firstMsg.threadId;
   const sendOpts = { replyTo: lastMsg.messageId, ...mode === "topic" && threadId ? { replyInThread: true } : {} };
-  const checkAccess = (message2) => message2.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, message2.senderId) : canUseGroup(controls.profileConfig, controls, message2.chatId, message2.senderId);
-  if (batch.some((message2) => message2.chatId !== chatId || message2.threadId !== threadId || !checkAccess(message2).ok)) return;
+  const checkAccess = (message3) => message3.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, message3.senderId) : canUseGroup(controls.profileConfig, controls, message3.chatId, message3.senderId);
+  if (batch.some((message3) => message3.chatId !== chatId || message3.threadId !== threadId || !checkAccess(message3).ok)) return;
   const batchIds = new Set(batch.map((m) => m.messageId));
   const quoteTargets = [
     ...new Set(
@@ -42163,10 +43148,10 @@ async function runAgentBatch(deps) {
     }
     if (stopRequested("quote")) return;
   }
-  const resources = [...batch, ...quotes].flatMap((message2) => (message2.resources ?? []).map((resource) => ({
-    messageId: message2.messageId,
+  const resources = [...batch, ...quotes].flatMap((message3) => (message3.resources ?? []).map((resource) => ({
+    messageId: message3.messageId,
     resource,
-    forwarded: message2.rawContentType === "merge_forward"
+    forwarded: message3.rawContentType === "merge_forward"
   })));
   const nativeCommand = nativeAgentCommandForBatch(batch);
   const nativeInputMode = nativeCommand ? liveInputModeForBatch(batch, nativeCommand) : void 0;
@@ -44465,9 +45450,9 @@ function isPersistedLiveInteraction(value) {
 }
 
 // src/session/catalog.ts
-import { randomUUID as randomUUID15 } from "crypto";
+import { randomUUID as randomUUID16 } from "crypto";
 import { open as open9, readFile as readFile40, rename as rename5, mkdir as mkdir40 } from "fs/promises";
-import { dirname as dirname35 } from "path";
+import { dirname as dirname37 } from "path";
 init_logger();
 var DEFAULT_MAX_ARCHIVED_AGE_MS = 90 * 24 * 60 * 60 * 1e3;
 var DEFAULT_MAX_ENTRIES_PER_SCOPE = 20;
@@ -44590,8 +45575,8 @@ var SessionCatalog = class {
     });
   }
   async persist() {
-    await mkdir40(dirname35(this.path), { recursive: true });
-    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID15()}.tmp`;
+    await mkdir40(dirname37(this.path), { recursive: true });
+    const tmp = `${this.path}.${process.pid}.${Date.now()}.${randomUUID16()}.tmp`;
     const payload = `${JSON.stringify(this.entries(), null, 2)}
 `;
     const fh = await open9(tmp, "w", 384);
@@ -44603,7 +45588,7 @@ var SessionCatalog = class {
     }
     await rename5(tmp, this.path);
     try {
-      const dir = await open9(dirname35(this.path), "r");
+      const dir = await open9(dirname37(this.path), "r");
       try {
         await dir.sync();
       } finally {
@@ -45208,9 +46193,9 @@ function formatAgo3(ms) {
 // src/cli/commands/agent-sendfile.ts
 import { spawnSync as spawnSync4 } from "child_process";
 import { constants as constants7 } from "fs";
-import { lstat as lstat18, open as open10, realpath as realpath24 } from "fs/promises";
+import { lstat as lstat19, open as open10, realpath as realpath24 } from "fs/promises";
 import { connect as connect5 } from "net";
-import { dirname as dirname36, isAbsolute as isAbsolute17, join as join62, relative as relative7, sep as sep6 } from "path";
+import { dirname as dirname38, isAbsolute as isAbsolute17, join as join63, relative as relative7, sep as sep6 } from "path";
 function resolveAgentArtifactDelivery(env = process.env, readTmuxEnvironment = readTmuxSessionEnvironment) {
   const scope = env.ARG_BRIDGE_ARTIFACT_SCOPE;
   const socketPath = env.ARG_BRIDGE_ARTIFACT_SOCKET;
@@ -45271,8 +46256,8 @@ async function runAgentSendFile(path, caption) {
 `);
     return;
   }
-  const message2 = typeof response.message === "string" ? response.message : "";
-  if (response.ok !== true && (response.code === "expired-grant" || message2 === "\u6587\u4EF6\u80FD\u529B\u4EE4\u724C\u5DF2\u5931\u6548\uFF1B\u5BA2\u6237\u7AEF\u4F1A\u5C1D\u8BD5\u4ECE\u5F53\u524D profile \u7684\u6700\u65B0\u6388\u6743\u6062\u590D")) {
+  const message3 = typeof response.message === "string" ? response.message : "";
+  if (response.ok !== true && (response.code === "expired-grant" || message3 === "\u6587\u4EF6\u80FD\u529B\u4EE4\u724C\u5DF2\u5931\u6548\uFF1B\u5BA2\u6237\u7AEF\u4F1A\u5C1D\u8BD5\u4ECE\u5F53\u524D profile \u7684\u6700\u65B0\u6388\u6743\u6062\u590D")) {
     const renewed = await recoverArtifactDelivery(artifact);
     if (renewed && renewed.token !== artifact.token) {
       response = await requestArtifactDelivery(renewed, path, caption);
@@ -45325,10 +46310,10 @@ function requestArtifactDelivery(artifact, path, caption) {
 }
 async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   if (!stale.scope) return void 0;
-  const statePath = stale.statePath ?? join62(dirname36(stale.socketPath), "artifact-grants.json");
+  const statePath = stale.statePath ?? join63(dirname38(stale.socketPath), "artifact-grants.json");
   let parsed;
   try {
-    const info = await lstat18(statePath);
+    const info = await lstat19(statePath);
     if (!info.isFile() || info.nlink !== 1 || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) return void 0;
     const file = await open10(statePath, constants7.O_RDONLY | (constants7.O_NOFOLLOW ?? 0));
     try {
@@ -45386,13 +46371,13 @@ function isWithin2(path, root) {
 // src/cli/commands/native.ts
 init_app_paths();
 import { readFile as readFile42 } from "fs/promises";
-import { join as join63 } from "path";
+import { join as join64 } from "path";
 
 // src/cli/commands/dsh-native.ts
 init_profile_schema();
 init_profile_store();
 import { createInterface as createInterface11 } from "readline";
-import { randomUUID as randomUUID16 } from "crypto";
+import { randomUUID as randomUUID17 } from "crypto";
 import { realpath as realpath25 } from "fs/promises";
 var ACCESS = ["read-only", "workspace-write", "danger-full-access"];
 async function runDshNative(input) {
@@ -45542,8 +46527,11 @@ ${interaction.choices.map((choice) => `${choice.label}  /answer ${interaction.id
         emit2(event);
       });
     },
-    command: async (prompt, emit2) => submit({ runId: randomUUID16(), prompt, liveInputMode: "command" }, emit2),
+    command: async (prompt, emit2) => submit({ runId: randomUUID17(), prompt, liveInputMode: "command" }, emit2),
     interrupt,
+    modelChoices: async () => adapter.modelChoices(scope(), cwd),
+    selectModel: async (choice) => adapter.selectModel(scope(), cwd, choice),
+    steer: async (text2) => adapter.steer(scope(), cwd, text2),
     diagnostics: async () => await adapter.tmux.diagnostics?.(scope(), cwd) ?? { phase: active2.size ? "busy" : "idle", inputState: active2.size ? "submitted" : "empty", retryCount: 0 }
   }, env);
   const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -45605,7 +46593,7 @@ ${interaction.choices.map((choice) => `${choice.label}  /answer ${interaction.id
       const sideInput = /^\/btw(?:\s|$)/iu.test(prompt) || sideOpen && !prompt.startsWith("/");
       const liveInputMode = sideInput ? /^\/btw\s+out\s*$/iu.test(prompt) ? "side-exit" : "side" : prompt.startsWith("/") ? "command" : void 0;
       const text2 = sideInput && !prompt.startsWith("/") ? `/btw ${prompt}` : prompt;
-      const runId = randomUUID16();
+      const runId = randomUUID17();
       const replies = new DshTerminalReplies(input.profileDir, id, cwd);
       let response = "";
       let finished = false;
@@ -45780,7 +46768,7 @@ async function runNative(thread, opts) {
       }
     }
   }
-  for (const file of [join63(paths2.profileDir, "structured", "tmux-bindings.json"), join63(paths2.profileDir, "preferred-panes.json")]) {
+  for (const file of [join64(paths2.profileDir, "structured", "tmux-bindings.json"), join64(paths2.profileDir, "preferred-panes.json")]) {
     try {
       const stored = JSON.parse(await readFile42(file, "utf8"));
       for (const entry2 of Object.values(stored.bindings ?? stored.targets ?? {})) {
@@ -45833,8 +46821,8 @@ async function runNative(thread, opts) {
     fingerprint: {
       credentials: fingerprintCredentialEnv(credential.env),
       networkMode: thirdParty ? "inherit:third-party-direct" : config.network?.mode ?? "inherit",
-      configStamp: env.CODEX_HOME ? fileStamp(join63(env.CODEX_HOME, "config.toml")) : void 0,
-      authStamp: env.CODEX_HOME ? fileStamp(join63(env.CODEX_HOME, "auth.json")) : void 0
+      configStamp: env.CODEX_HOME ? fileStamp(join64(env.CODEX_HOME, "config.toml")) : void 0,
+      authStamp: env.CODEX_HOME ? fileStamp(join64(env.CODEX_HOME, "auth.json")) : void 0
     },
     ...runtimeIdentity ? { runtimeIdentity } : {}
   }));
@@ -45889,12 +46877,12 @@ async function waitChild(child) {
 init_provider_recovery();
 import { realpath as realpath26 } from "fs/promises";
 import { homedir as homedir20 } from "os";
-import { dirname as dirname38, isAbsolute as isAbsolute18, join as join65, parse as parse4, resolve as resolve13 } from "path";
+import { dirname as dirname40, isAbsolute as isAbsolute18, join as join66, parse as parse4, resolve as resolve13 } from "path";
 import * as p3 from "@clack/prompts";
 
 // src/agent/subagents/diagnostics.ts
 import { homedir as homedir19 } from "os";
-import { basename as basename18, dirname as dirname37, join as join64 } from "path";
+import { basename as basename18, dirname as dirname39, join as join65 } from "path";
 import { readFile as readFile43 } from "fs/promises";
 init_host_registry();
 async function collectSubagentDiagnostics(input) {
@@ -46003,7 +46991,7 @@ async function collectSubagentDiagnostics(input) {
       loaded: Boolean(routeMapState.config),
       ...routeMapState.error ? { error: redactSecrets(routeMapState.error) } : {}
     },
-    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join64(env.XDG_CONFIG_HOME?.trim() || join64(homedir19(), ".config"), "mixagents", "broker.json"),
+    brokerConfigPath: env.MIXAGENTS_BROKER_CONFIG?.trim() || join65(env.XDG_CONFIG_HOME?.trim() || join65(homedir19(), ".config"), "mixagents", "broker.json"),
     selectedRoute: { id: null },
     selectedWriteRoute: { id: null },
     readRoutes: [],
@@ -46242,7 +47230,7 @@ async function inspectStructuredRuntime(stateDir, _namespace) {
   }
   let markers = [];
   try {
-    const parsed = JSON.parse(await readFile43(join64(stateDir, "broker-threads.json"), "utf8"));
+    const parsed = JSON.parse(await readFile43(join65(stateDir, "broker-threads.json"), "utf8"));
     if (isRecord6(parsed) && parsed.version === 1 && isRecord6(parsed.threads)) {
       markers = Object.entries(parsed.threads).flatMap(([threadId, value]) => {
         if (!isRecord6(value)) return [];
@@ -46254,7 +47242,7 @@ async function inspectStructuredRuntime(stateDir, _namespace) {
     }
   } catch {
   }
-  const hosts = await readHostRegistry(dirname37(stateDir));
+  const hosts = await readHostRegistry(dirname39(stateDir));
   return {
     brokerThreadMarkers: markers,
     appServerHosts: hosts.length,
@@ -47179,7 +48167,7 @@ async function loadSettingsSnapshot(options = {}) {
       dsh: profile2.dsh,
       cwd,
       env,
-      stateDir: join65(paths2.profileDir, "structured"),
+      stateDir: join66(paths2.profileDir, "structured"),
       codexHome,
       codexBin: profile2.codex?.binaryPath ?? "codex"
     }),
@@ -47342,7 +48330,7 @@ async function validatedRsiRoot(input) {
   if (!input || input.includes("\0")) throw new Error("Project RSI root \u65E0\u6548");
   const candidate = await realpath26(resolve13(input)).catch(() => void 0);
   if (!candidate) throw new Error(`Project RSI root \u4E0D\u5B58\u5728\uFF1A${input}`);
-  if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname38(candidate) === parse4(candidate).root) {
+  if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname40(candidate) === parse4(candidate).root) {
     throw new Error("Project RSI root \u4E0D\u80FD\u662F /\u3001home \u6216\u5BBD\u6CDB\u7236\u76EE\u5F55");
   }
   const project = await discoverProjectRsi(candidate, candidate);
@@ -47412,8 +48400,8 @@ init_profile_schema();
 init_app_paths();
 init_profile_store();
 import { createHash as createHash28 } from "crypto";
-import { mkdir as mkdir41, mkdtemp as mkdtemp7, rm as rm23 } from "fs/promises";
-import { join as join66 } from "path";
+import { mkdir as mkdir41, mkdtemp as mkdtemp8, rm as rm25 } from "fs/promises";
+import { join as join67 } from "path";
 async function runDoctor(options = {}) {
   if (options.messages) {
     if (options.probeRoute !== void 0 || options.sandbox || options.probeIdempotency) {
@@ -47454,7 +48442,7 @@ async function buildDoctorReport2(options, snapshot) {
     message: `profile=${snapshot.profile} agentKind=${snapshot.agentKind}`
   });
   const appPaths2 = resolveAppPaths({ rootDir: (options.env ?? process.env).LARK_CHANNEL_HOME, profile: snapshot.profile });
-  const artifactBroker = await inspectArtifactBrokerSocket(join66(appPaths2.profileDir, "artifact-broker.sock"));
+  const artifactBroker = await inspectArtifactBrokerSocket(join67(appPaths2.profileDir, "artifact-broker.sock"));
   checks.push({ id: "artifact-broker", status: artifactBroker.state === "ready" ? "pass" : "warn", message: formatArtifactStatus(artifactBroker) });
   checks.push({
     id: "broker-model-tools",
@@ -47689,7 +48677,7 @@ async function probeSandbox(snapshot, options) {
   const paths2 = resolveAppPaths({ rootDir: env.LARK_CHANNEL_HOME, profile: snapshot.profile });
   try {
     const profile2 = (await loadRootConfig(paths2.configFile))?.profiles[snapshot.profile];
-    const selection = await selectSandbox(join66(paths2.profileDir, "structured"), {
+    const selection = await selectSandbox(join67(paths2.profileDir, "structured"), {
       env,
       configuredPath: snapshot.subagents.config.sandboxPath,
       codexBin: profile2?.codex?.binaryPath ?? env.CODEX_BINARY?.trim() ?? "codex",
@@ -47720,7 +48708,7 @@ async function probeIdempotency(profileDir) {
   let root;
   try {
     await mkdir41(profileDir, { recursive: true, mode: 448 });
-    const directory = await mkdtemp7(join66(profileDir, ".doctor-idempotency-"));
+    const directory = await mkdtemp8(join67(profileDir, ".doctor-idempotency-"));
     root = directory;
     const operation = operationId({ principal: "doctor", threadId: "probe", tool: "spawn_agent", key: "probe" });
     const hash = requestHash({ tool: "spawn_agent", args: { task: "synthetic probe" } });
@@ -47738,7 +48726,7 @@ async function probeIdempotency(profileDir) {
   } catch (error) {
     return { status: "fail", executeClaims: 0, replayed: false, error: error instanceof Error ? error.message : String(error) };
   } finally {
-    if (root) await rm23(root, { recursive: true, force: true }).catch(() => {
+    if (root) await rm25(root, { recursive: true, force: true }).catch(() => {
     });
   }
 }
@@ -47774,10 +48762,10 @@ async function probeSubagentRoute(options, requestedRoute, profileName) {
       },
       env,
       cwd: options.cwd ?? profile2.workspaces.default ?? process.cwd(),
-      stateDir: join66(paths2.profileDir, "structured"),
+      stateDir: join67(paths2.profileDir, "structured"),
       codexBin: profile2.codex?.binaryPath ?? "codex",
       ...profile2.agentKind === "dsh" ? { dsh: profile2.dsh ?? { binaryPath: "dsh" }, allowCodexFork: false } : {},
-      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join66(paths2.profileDir, "codex-home") } : {},
+      ...profile2.codex?.codexHome ? { codexHome: profile2.codex.codexHome } : profile2.codex?.inheritCodexHome === false ? { codexHome: join67(paths2.profileDir, "codex-home") } : {},
       requestedRoute,
       signal: controller.signal
     });
@@ -47813,13 +48801,13 @@ async function probeSubagentRoute(options, requestedRoute, profileName) {
       });
     }
   } catch (error) {
-    const message2 = error instanceof Error ? error.message : String(error);
+    const message3 = error instanceof Error ? error.message : String(error);
     return {
       requestedRoute,
       status: "fail",
       access: "read-only",
-      error: message2,
-      errorClass: classifyProbeError(message2, controller.signal.aborted),
+      error: message3,
+      errorClass: classifyProbeError(message3, controller.signal.aborted),
       note: "explicit-paid-request; no fallback or replay"
     };
   } finally {
@@ -47828,11 +48816,11 @@ async function probeSubagentRoute(options, requestedRoute, profileName) {
     });
   }
 }
-function classifyProbeError(message2, aborted) {
-  if (aborted || /abort|timed out|timeout/i.test(message2)) return "timeout";
-  if (/\b401\b|unauthori[sz]ed|invalid api key/i.test(message2)) return "auth";
-  if (/\b402\b|insufficient balance|quota/i.test(message2)) return "balance";
-  if (/\b429\b|rate limit|too many requests/i.test(message2)) return "rate-limit";
+function classifyProbeError(message3, aborted) {
+  if (aborted || /abort|timed out|timeout/i.test(message3)) return "timeout";
+  if (/\b401\b|unauthori[sz]ed|invalid api key/i.test(message3)) return "auth";
+  if (/\b402\b|insufficient balance|quota/i.test(message3)) return "balance";
+  if (/\b429\b|rate limit|too many requests/i.test(message3)) return "rate-limit";
   return "unknown";
 }
 
@@ -47843,14 +48831,14 @@ init_atomic_write();
 import { createHash as createHash29 } from "crypto";
 import {
   copyFile as copyFile4,
-  lstat as lstat19,
+  lstat as lstat20,
   mkdir as mkdir42,
   readFile as readFile44,
   readdir as readdir14,
-  writeFile as writeFile12
+  writeFile as writeFile13
 } from "fs/promises";
-import { basename as basename19, dirname as dirname39, join as join67 } from "path";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import { basename as basename19, dirname as dirname41, join as join68 } from "path";
+import { fileURLToPath as fileURLToPath4 } from "url";
 var POC_MARKERS = [
   "ARG_BRIDGE_LOCAL_POC_MANAGED",
   "arg-bridge-local-poc",
@@ -47898,7 +48886,7 @@ async function migrateLocalPoc(options = {}) {
     rollback: []
   };
   for (const relative8 of ["dist/cli.js", "dist/broker-side.js"]) {
-    const path = join67(packageDir, relative8);
+    const path = join68(packageDir, relative8);
     const body = await readFile44(path, "utf8").catch(() => void 0);
     if (body === void 0) continue;
     const marker = POC_MARKERS.some((item) => body.includes(item));
@@ -47942,7 +48930,7 @@ async function migrateLocalPoc(options = {}) {
       action: "restore-backup"
     });
   }
-  const sideMapPath = join67(paths2.profileDir, "structured", "subagent-sides.json");
+  const sideMapPath = join68(paths2.profileDir, "structured", "subagent-sides.json");
   let sideMap = await migrateSideMap(sideMapPath, false, timestamp);
   if (sideMap) {
     report.sideMap = sideMap;
@@ -47952,7 +48940,7 @@ async function migrateLocalPoc(options = {}) {
   }
   const changes = report.package.patchedFiles.some((file) => file.action === "restore-backup") || report.sideMap?.action === "upgrade";
   if (apply && report.conflicts.length === 0 && changes) {
-    const hasConfig = await lstat19(rootPaths.configFile).then((info) => info.isFile()).catch(() => false);
+    const hasConfig = await lstat20(rootPaths.configFile).then((info) => info.isFile()).catch(() => false);
     if (hasConfig) {
       const backup = `${rootPaths.configFile}.local-poc-${timestamp}`;
       await copyFile4(rootPaths.configFile, backup);
@@ -47973,9 +48961,9 @@ async function migrateLocalPoc(options = {}) {
     }
   }
   if (apply && report.conflicts.length === 0 && changes) {
-    const markerFile = join67(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
-    await mkdir42(dirname39(markerFile), { recursive: true, mode: 448 });
-    await writeFile12(markerFile, `${JSON.stringify({
+    const markerFile = join68(paths2.profileDir, ".arg-bridge", "migrations", "local-poc-v1.json");
+    await mkdir42(dirname41(markerFile), { recursive: true, mode: 448 });
+    await writeFile13(markerFile, `${JSON.stringify({
       version: 1,
       appliedAt: (/* @__PURE__ */ new Date()).toISOString(),
       profile: profileName,
@@ -48054,7 +49042,7 @@ function normalizeSideMap(input) {
   };
 }
 async function findOriginalBackup(path) {
-  const names = await readdir14(dirname39(path)).catch(() => []);
+  const names = await readdir14(dirname41(path)).catch(() => []);
   const stem = basename19(path);
   const candidates = names.filter(
     (name) => [
@@ -48063,13 +49051,13 @@ async function findOriginalBackup(path) {
       `${stem}.arg-bridge-original`,
       `${stem}.bak`
     ].includes(name)
-  ).map((name) => join67(dirname39(path), name));
+  ).map((name) => join68(dirname41(path), name));
   return candidates.length === 1 ? candidates[0] : void 0;
 }
 async function locatePackageDir() {
-  let current = dirname39(fileURLToPath3(import.meta.url));
+  let current = dirname41(fileURLToPath4(import.meta.url));
   for (; ; ) {
-    const packageFile = await readFile44(join67(current, "package.json"), "utf8").catch(() => void 0);
+    const packageFile = await readFile44(join68(current, "package.json"), "utf8").catch(() => void 0);
     if (packageFile) {
       try {
         const parsed = JSON.parse(packageFile);
@@ -48077,14 +49065,14 @@ async function locatePackageDir() {
       } catch {
       }
     }
-    const parent = dirname39(current);
+    const parent = dirname41(current);
     if (parent === current) throw new Error("\u65E0\u6CD5\u5B9A\u4F4D\u5DF2\u5B89\u88C5\u7684 arg-bridge package");
     current = parent;
   }
 }
 async function readPackageVersion(packageDir) {
   try {
-    const parsed = JSON.parse(await readFile44(join67(packageDir, "package.json"), "utf8"));
+    const parsed = JSON.parse(await readFile44(join68(packageDir, "package.json"), "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.version === "string" ? parsed.version : void 0;
   } catch {
     return void 0;

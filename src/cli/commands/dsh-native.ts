@@ -133,6 +133,9 @@ export async function runDshNative(input: {
     },
     command: async (prompt, emit) => submit({ runId: randomUUID(), prompt, liveInputMode: 'command' }, emit),
     interrupt,
+    modelChoices: async () => adapter.modelChoices(scope(), cwd),
+    selectModel: async choice => adapter.selectModel(scope(), cwd, choice),
+    steer: async text => adapter.steer(scope(), cwd, text),
     diagnostics: async () => (await adapter.tmux.diagnostics?.(scope(), cwd)) ??
       { phase: active.size ? 'busy' : 'idle', inputState: active.size ? 'submitted' : 'empty', retryCount: 0 },
   }, env);
