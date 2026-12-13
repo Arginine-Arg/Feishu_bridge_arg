@@ -199,7 +199,7 @@ function parseRoute(id: string, value: unknown): RouteConfig {
   }
   const localHttp =
     parsedUrl.protocol === "http:" &&
-    ["localhost", "127.0.0.1", "::1"].includes(parsedUrl.hostname);
+    ["localhost", "127.0.0.1", "[::1]"].includes(parsedUrl.hostname);
   if (parsedUrl.protocol !== "https:" && !localHttp) {
     throw new BrokerError(
       "invalid_config",

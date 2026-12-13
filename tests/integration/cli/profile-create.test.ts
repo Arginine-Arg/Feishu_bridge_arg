@@ -26,12 +26,15 @@ const roots: string[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
 describe('profile create command', () => {
   it('migrates Codex settings and local app credentials to a separate DSH profile', async () => {
     const root = await makeRoot();
+    const harness = await writeVersionExecutable(root, 'dsh', '0.2.2-rc.5');
+    vi.stubEnv('ARG_BRIDGE_DSH_BIN', harness);
     await writeProfiles(root, 'codex-dev', ['codex-dev']);
     const sourcePaths = resolveAppPaths({ rootDir: root, profile: 'codex-dev' });
     const source = JSON.parse(await readFile(sourcePaths.configFile, 'utf8')) as RootConfig;
@@ -48,7 +51,7 @@ describe('profile create command', () => {
     expect(result?.activeProfile).toBe('codex-dev');
     expect(result?.profiles['codex-dev']?.preferences.model).toBe('gpt-5.5');
     expect(result?.profiles.dsh).toMatchObject({
-      agentKind: 'dsh', dsh: { binaryPath: 'dsh' },
+      agentKind: 'dsh', dsh: { binaryPath: harness },
       preferences: { agentTransport: 'structured', agentSessionMode: 'live' },
       accounts: profile.accounts,
     });

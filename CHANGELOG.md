@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.28.0
+
+- Use the official DeepSeek Harness SDK for native `/goal` and `/compact`, retaining ACP for ordinary turns and using the same model selection, permissions and Broker routing in both.
+- Bind Bridge-managed DSH tmux panes by session ID, route Feishu input to their single writer, and deliver terminal-origin replies without replaying old turns.
+- Bring `/btw`, `workspace-local`, Broker MCP, Project RSI configuration and explicit recovery to DSH terminal and Feishu paths. Preserve worker identities and report `unknown` after an ambiguous process loss instead of automatically redispatching.
+- Qualify the official DSH `0.2.2-rc.1` and `0.2.2-rc.5` builds in Linux CI, alongside the existing Codex release gates.
+
 ## 1.27.3
 
 - Verify Linux Bubblewrap with real user/network namespace, filesystem, hash readback, and denied-write checks. Select a passing implementation for Bridge-managed workers, or fail closed with diagnostics; never widen the sandbox. `settings` exposes `subagents.sandboxPath` and `doctor --sandbox` shows the probe evidence.

@@ -23,7 +23,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Validate release version
@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap tmux
-          npm install -g @deepseek-ai/dsh@0.2.2-rc.1 --no-fund --no-audit
+          npm install -g @deepseek-ai/dsh@0.2.2-rc.5 --no-fund --no-audit
 
       - name: Test source (Linux)
         shell: bash

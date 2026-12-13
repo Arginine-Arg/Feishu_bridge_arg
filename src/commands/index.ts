@@ -1342,7 +1342,7 @@ async function handleTmux(args: string, ctx: CommandContext): Promise<void> {
       }
       const panes = await tmux.list(socket || undefined);
       if (panes.length === 0) {
-        await reply(ctx, '没有发现正在运行的 Codex/Claude tmux pane。普通 shell 不会列出。');
+        await reply(ctx, '没有发现正在运行的 Codex、Claude 或 Bridge-managed DSH tmux pane。普通 shell 不会列出。');
         return;
       }
       await reply(ctx, formatTmuxList(panes, ctx.controls.profile));
@@ -1350,7 +1350,7 @@ async function handleTmux(args: string, ctx: CommandContext): Promise<void> {
     }
     if (action === 'bind') {
       if (!value) {
-        await reply(ctx, '用法：`/tmux bind <编号|pane id|socket::pane id>`');
+        await reply(ctx, '用法：`/tmux bind <编号|pane id|socket::pane id>`；DSH 也支持 `/tmux bind thread <session-id>`。');
         return;
       }
       if (ctx.activeRuns.get(ctx.scope)) {
@@ -1365,7 +1365,7 @@ async function handleTmux(args: string, ctx: CommandContext): Promise<void> {
         ? buildStructuredPaneCommand(target, ctx.controls.profile)
         : undefined;
       const connection = structured?.endpoint
-        ? 'structured（共享 App Server）'
+        ? target.agentKind === 'dsh' ? 'structured（DSH 单写入会话）' : 'structured（共享 App Server）'
         : 'live fallback（当前 pane 没有共享 endpoint）';
       await reply(
         ctx,
@@ -1503,8 +1503,8 @@ function formatTmuxList(panes: TmuxPaneTarget[], profile = 'codex'): string {
       `   cwd: \`${pane.paneCurrentPath}\``,
       ...(pane.structured
         ? [
-            `   thread: \`${pane.structured.threadId}\``,
-            `   endpoint: \`${pane.structured.endpoint ?? 'live 回退（无共享 endpoint）'}\``,
+            `   ${pane.agentKind === 'dsh' ? 'session' : 'thread'}: \`${pane.structured.threadId}\``,
+            `   endpoint: \`${pane.agentKind === 'dsh' ? '本机 DSH 控制通道' : pane.structured.endpoint ?? 'live 回退（无共享 endpoint）'}\``,
             ...(!pane.structured.endpoint && pane.agentKind === 'codex'
               ? ['   structured 命令：', fencedCodeBlock(buildStructuredPaneCommand(pane, profile))]
               : []),

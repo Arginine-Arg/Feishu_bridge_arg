@@ -1,17 +1,21 @@
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { build } from 'tsup';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnProcessSync } from '../../src/platform/spawn';
 import { DshStructuredSession } from '../../src/agent/dsh/session';
 import { StructuredAdapter } from '../../src/agent/structured/adapter';
+import { loadDoctorReport } from '../../src/cli/commands/doctor';
 import type { AgentEvent } from '../../src/agent/types';
 import { resolveDshProvider, dshProfilePatch } from '../../src/agent/dsh/provider';
 import { brokerToolSpecs, type BrokerToolHost } from '../../src/agent/subagents/broker-tools';
 import { resolveSubagents } from '../../src/agent/subagents/registry';
-import { DEFAULT_SUBAGENT_CONFIG } from '../../src/config/profile-schema';
+import { createDefaultProfileConfig, DEFAULT_SUBAGENT_CONFIG } from '../../src/config/profile-schema';
+import { createRootConfig, saveRootConfig } from '../../src/config/profile-store';
+import { DshTerminalReplies } from '../../src/agent/dsh/terminal-replies';
 
 const enabled = process.env.ARG_BRIDGE_TEST_DSH === '1';
 const binary = process.env.ARG_BRIDGE_DSH_BIN ?? 'dsh';
@@ -28,7 +32,7 @@ async function fixture() {
   const attemptedWrites = new Set<string>();
   let held = false;
   const server = createServer(async (req, res) => {
-    if (req.headers.authorization !== 'Bearer test-dsh-credential') {
+    if (!['Bearer test-dsh-credential', 'Bearer loopback'].includes(req.headers.authorization ?? '')) {
       res.writeHead(401).end();
       return;
     }
@@ -50,8 +54,8 @@ async function fixture() {
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const brokerRequest = body.includes('call the Bridge route tool');
-    const escalationRequest = body.includes('request sandbox escalation');
+    const brokerRequest = userInputs.some(input => input.includes('call the Bridge route tool'));
+    const escalationRequest = userInputs.includes(JSON.stringify('request sandbox escalation'));
     const fileWrite = userInputs.reverse().map(input => /fixture write ([a-z]+(?:\/[a-z]+)?\.txt)/u.exec(input)?.[1])
       .find(file => file && !attemptedWrites.has(file));
     const shellWrite = userInputs.some(input => input.includes('fixture shell writes')) && !attemptedWrites.has('shell');
@@ -136,7 +140,7 @@ async function fixture() {
   await switchTo('model-a');
   const config = { binaryPath: binary, api: 'openai-completions' as const };
   const models = new Map<string, string>();
-  const session = (sessionId?: string, controller?: BrokerToolHost) => {
+  const session = (sessionId?: string, controller?: BrokerToolHost, shadowNative = false) => {
     const result = new DshStructuredSession({
       config, cwd: root, home, env, sessionId,
       onSessionId: async () => {},
@@ -144,13 +148,13 @@ async function fixture() {
       saveModel: async (id, model) => { if (model) models.set(id, model); else models.delete(id); },
       sandbox: 'read-only',
       ...(controller ? { broker: async () => ({
-        namespace: 'arg_bridge', controller: async () => controller,
+        namespace: 'arg_bridge', shadowNative, controller: async () => controller,
       }) } : {}),
     });
     cleanups.push(() => result.close());
     return result;
   };
-  return { root, config, env, home, requests, switchTo, session };
+  return { root, config, env, home, requests, switchTo, session, baseUrl: `http://127.0.0.1:${port}/v1` };
 }
 
 function listen(server: Server): Promise<void> {
@@ -238,6 +242,15 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
 
     const active = await launch('hold the active prompt', 'read-only');
     await expect.poll(() => f.requests.at(-1)?.body.includes('hold the active prompt'), { timeout: 20_000 }).toBe(true);
+    expect(await backend.wait(active, signal, 100)).toMatchObject({ status: 'timeout' });
+    const other = (await resolveSubagents({ cwd, env: f.env, stateDir: join(f.root, 'broker'), dsh: f.config, signal,
+      subagents: { ...DEFAULT_SUBAGENT_CONFIG, mode: 'broker' } })).backend;
+    if (!other) throw new Error('Missing second Broker client');
+    cleanups.push(async () => { await other.closeBackend?.(); });
+    const requestCount = f.requests.length;
+    await expect(other.interrupt(active, signal)).rejects.toThrow(/belongs to another Broker process/u);
+    expect(await other.wait(active, signal, 100)).toMatchObject({ status: 'timeout' });
+    expect(f.requests).toHaveLength(requestCount);
     await backend.interrupt(active, signal);
     expect(await backend.wait(active, signal, 20_000)).toMatchObject({ status: 'interrupted' });
     const requests = f.requests.length;
@@ -245,6 +258,30 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
       .toMatchObject({ status: 'completed', text: '完整回复。' });
     expect(f.requests).toHaveLength(requests + 1);
   }, 90_000);
+
+  it.runIf(process.platform === 'linux')('keeps a worker identity after a hard Broker exit without replaying the active task', async () => {
+    const f = await fixture();
+    const signal = AbortSignal.timeout(70_000);
+    const { backend, route } = await resolveSubagents({ cwd: f.root, env: f.env, stateDir: join(f.root, 'broker'), dsh: f.config,
+      signal, subagents: { ...DEFAULT_SUBAGENT_CONFIG, mode: 'broker' } });
+    if (!backend || !route) throw new Error('Missing DSH worker route');
+    cleanups.push(async () => { await backend.closeBackend?.(); });
+    const agent = await backend.createOrReuse({ route, cwd: f.root, scope: 'dsh-crash', task: 'hold the active prompt',
+      access: 'read-only', signal });
+    await expect.poll(() => f.requests.length, { timeout: 22_000 }).toBe(1);
+    const runtimeId = agent.agentId.split(':')[1];
+    const vendorState = join(f.root, 'broker', 'cc-switch', 'mixagents-data', route.revision!, 'runtimes', runtimeId!, 'agents', `${agent.threadId}.json`);
+    const saved = JSON.parse(await readFile(vendorState, 'utf8')) as { owner: { pid: number } };
+    const pid = saved.owner.pid;
+    const argv = (await readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
+    expect(argv.some(arg => arg.endsWith('/mixagents-broker/dist/server.js'))).toBe(true);
+    process.kill(pid, 'SIGKILL');
+    expect(await backend.wait(agent, signal, 25_000)).toMatchObject({ status: 'unknown' });
+    expect(f.requests).toHaveLength(1);
+    expect(await backend.send(agent, 'explicit continuation after checking prior effects', signal, 27_000)).toMatchObject({ status: 'completed' });
+    expect(f.requests.at(-1)?.body).toContain('explicit continuation after checking prior effects');
+    expect(agent.threadId).toBeTruthy();
+  }, 85_000);
 
   it('delivers a real DSH worker result through the structured /btw entry point', async () => {
     const f = await fixture();
@@ -264,6 +301,152 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]?.body).toContain('check the fixture');
   }, 60_000);
+
+  it.runIf(process.platform === 'linux')('keeps private side work on the explicit DSH loopback route and honors the permission profile', async () => {
+    const f = await fixture();
+    await writeFile(join(f.root, '.arg-bridge-private'), '');
+    const adapter = new StructuredAdapter({ kind: 'dsh', binary, profileDir: join(f.root, 'profile'), nativeView: false,
+      env: { ...f.env, CODEX_BINARY: join(f.root, 'missing-codex') }, dsh: { ...f.config, home: f.home },
+      sandbox: 'read-only', subagents: { ...DEFAULT_SUBAGENT_CONFIG, defaultAccess: 'read-only',
+        localRoute: { baseUrl: f.baseUrl, model: 'model-b' } } });
+    cleanups.push(() => adapter.shutdown());
+    const run = async (prompt: string) => {
+      const events: AgentEvent[] = [];
+      for await (const event of adapter.runSide({ runId: prompt, scopeId: 'private', cwd: f.root, prompt, liveInputMode: 'side' }).events) events.push(event);
+      return events;
+    };
+    expect(await run('/btw do not transmit this')).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'error' })]));
+    expect(f.requests).toHaveLength(0);
+    const read = await run('/btw --route workspace-local fixture write isolated.txt');
+    expect(read.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+    expect(read).toContainEqual(expect.objectContaining({ type: 'text', delta: expect.stringContaining('access=read-only') }));
+    await expect(readFile(join(f.root, 'isolated.txt'))).rejects.toHaveProperty('code', 'ENOENT');
+    const write = await run('/btw --route workspace-local --write fixture write local.txt');
+    expect(write.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+    expect(await readFile(join(f.root, 'local.txt'), 'utf8')).toBe('worker fixture\n');
+    expect(f.requests.every(request => request.model === 'model-b')).toBe(true);
+  }, 65_000);
+
+  it('executes native goal and compaction controls on the original Harness session', async () => {
+    const f = await fixture();
+    const session = f.session(undefined, {
+      specs: brokerToolSpecs(),
+      call: async () => ({ success: true, text: 'test' }),
+      close: async () => {},
+    }, true);
+    await session.submit({ runId: 'first', prompt: 'Remember this synthetic context.' }, () => {}, AbortSignal.timeout(20_000));
+    const id = session.id;
+    const seen: AgentEvent[] = [];
+    const goal = session.submit({ runId: 'goal', liveInputMode: 'command', prompt: '/goal hold the active prompt' },
+      event => seen.push(event), AbortSignal.timeout(35_000));
+    await Promise.race([expect.poll(() => f.requests.length, { timeout: 22_000 }).toBeGreaterThan(1), goal.then(() => { throw new Error('goal stopped before its first round'); })]);
+    const goalTools = JSON.parse(f.requests[1]!.body).tools.map((tool: { function: { name: string } }) => tool.function.name);
+    expect(goalTools).toContain('mcp__arg_bridge__spawn_agent');
+    expect(goalTools).not.toContain('subagent');
+    expect((await session.command('/goal status')).map(event => event.type === 'text' ? event.delta : '')).toContainEqual(expect.stringContaining('Status: active'));
+    expect((await session.command('/goal pause')).map(event => event.type === 'text' ? event.delta : '')).toContainEqual(expect.stringContaining('Goal paused'));
+    await goal;
+    expect(seen.at(-1)).toMatchObject({ type: 'done', sessionId: id, terminationReason: 'interrupted' });
+    const reopened = f.session(id);
+    expect((await reopened.command('/goal')).find(event => event.type === 'text')).toMatchObject({ delta: expect.stringContaining('Status: paused') });
+    expect((await reopened.command('/goal edit new bounded objective')).find(event => event.type === 'text')).toMatchObject({ delta: expect.stringContaining('Goal updated') });
+    expect((await reopened.command('/goal clear')).find(event => event.type === 'text')).toMatchObject({ delta: expect.stringContaining('Goal cleared') });
+    expect((await f.session().command('/compact')).find(event => event.type === 'text')).toMatchObject({ delta: expect.stringContaining('compactable history') });
+    expect(f.requests[1]?.body).toContain('<goal_round>');
+  }, 95_000);
+
+  it.runIf(process.platform === 'linux')('binds an official Harness native pane, forwards one Feishu turn, and reconnects the same session', async () => {
+    const f = await fixture();
+    const appHome = join(f.root, 'bridge');
+    const profileDir = join(appHome, 'profiles', 'dsh');
+    const configFile = join(appHome, 'config.json');
+    const profile = createDefaultProfileConfig({ agentKind: 'dsh', dsh: { ...f.config, home: f.home },
+      sandbox: { defaultMode: 'read-only', maxMode: 'workspace-write' },
+      accounts: { app: { id: 'dsh-fixture', secret: 'unused', tenant: 'feishu' } } });
+    profile.workspaces.default = f.root;
+    profile.subagents = { ...DEFAULT_SUBAGENT_CONFIG, mode: 'broker', allowForkFallback: false, nativeToolPolicy: 'shadow' };
+    await saveRootConfig(createRootConfig('dsh', profile), configFile);
+    const doctor = await loadDoctorReport({ profile: 'dsh', cwd: f.root, env: { ...f.env, LARK_CHANNEL_HOME: appHome } });
+    expect(doctor.runtimeBinding.match).toBe('dsh-per-turn');
+    expect(doctor.mixagents.modelTools.brokerWired).toBe(true);
+    const outDir = join(f.root, 'cli');
+    await symlink(resolve('node_modules'), join(f.root, 'node_modules'), 'dir');
+    await symlink(resolve('vendor'), join(f.root, 'vendor'), 'dir');
+    await build({ config: 'tsup.config.ts', entry: { cli: 'src/cli/index.ts' }, outDir, dts: false, silent: true,
+      outExtension: () => ({ js: '.mjs' }) });
+    const socket = join(f.root, 'tmux.sock');
+    const environment = { ...f.env, LARK_CHANNEL_HOME: appHome };
+    const tmux = (...args: string[]) => spawnProcessSync('tmux', ['-S', socket, ...args], { env: environment, encoding: 'utf8' });
+    cleanups.push(async () => { tmux('kill-server'); });
+    const command = [process.execPath, join(outDir, 'cli.mjs'), 'native', '--bridge', '--profile', 'dsh'];
+    const created = tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'harness', '-c', f.root, ...command);
+    expect(created.status, String(created.stderr)).toBe(0);
+    tmux('set-option', '-t', 'harness', 'remain-on-exit', 'on');
+    const client = () => new StructuredAdapter({ kind: 'dsh', binary, nativeView: false, profileDir,
+      env: f.env, dsh: { ...f.config, home: f.home }, subagents: profile.subagents });
+    const first = client();
+    cleanups.push(() => first.shutdown());
+    await expect.poll(async () => (await first.tmux.list(socket)).length, { timeout: 30_000 }).toBe(1);
+    const [pane] = await first.tmux.list(socket);
+    const sessionId = pane!.structured!.threadId;
+    const delivered: string[] = [];
+    const stopRelay = first.tmux.relayTerminalReplies!(async reply => { delivered.push(reply.text); }, 'test-account');
+    cleanups.push(stopRelay);
+    expect(await first.tmux.bind('chat:dsh', `thread ${sessionId}`, 'first-reply')).toMatchObject({ agentKind: 'dsh', paneId: pane!.paneId });
+    await expect(first.tmux.bind('other-chat', `thread ${sessionId}`)).rejects.toThrow(/另一处/u);
+    const turn = async (adapter: StructuredAdapter, text: string) => {
+      const events: AgentEvent[] = [];
+      for await (const event of adapter.run({ runId: text, prompt: text, cwd: f.root, scopeId: 'chat:dsh' }).events) events.push(event);
+      return events;
+    };
+    expect(await turn(first, 'Feishu original task')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'done', sessionId, terminationReason: 'normal' }),
+    ]));
+    const firstUser = f.requests.map(item => (JSON.parse(item.body).messages as Array<{ role: string; content: unknown }>)
+      .filter(message => message.role === 'user' && JSON.stringify(message.content).includes('Feishu original task')));
+    expect(Math.max(...firstUser.map(messages => messages.length))).toBe(1);
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]?.body).toContain('file policy: read-only');
+    expect(JSON.parse(f.requests[0]!.body).tools.map((tool: { function: { name: string } }) => tool.function.name))
+      .toContain('mcp__arg_bridge__wait_agent');
+    expect(await turn(first, 'Feishu original task')).toContainEqual(expect.objectContaining({ type: 'error' }));
+    expect(f.requests).toHaveLength(1);
+    const afterFeishu = f.requests.length;
+    const nativeLine = (text: string) => {
+      tmux('send-keys', '-t', pane!.paneId, '-l', text);
+      tmux('send-keys', '-t', pane!.paneId, 'Enter');
+    };
+    nativeLine('native terminal reply');
+    await expect.poll(() => delivered[0], { timeout: 30_000 }).toBe('完整回复。');
+    expect(await new DshTerminalReplies(profileDir, sessionId, f.root).latest()).toEqual(expect.any(String));
+    const localRequests = f.requests.slice(afterFeishu);
+    expect(localRequests).toHaveLength(1);
+    expect(localRequests).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining('Feishu original task') })]));
+    nativeLine('/btw --read-only hold the active prompt');
+    await expect.poll(() => f.requests.length, { timeout: 25_000 }).toBe(afterFeishu + 2);
+    expect(f.requests.at(-1)?.body).toContain('hold the active prompt');
+    const exitSide = first.runSide({ runId: 'close-side', prompt: '/btw out', cwd: f.root, scopeId: 'chat:dsh', liveInputMode: 'side-exit' });
+    const exitEvents: AgentEvent[] = [];
+    for await (const event of exitSide.events) exitEvents.push(event);
+    expect(exitEvents).toContainEqual(expect.objectContaining({ type: 'system', sideConversation: 'exited' }));
+    expect(exitEvents.some(event => event.type === 'error')).toBe(false);
+    const afterNative = f.requests.length;
+    nativeLine('/exit');
+    await expect.poll(async () => (await first.tmux.status('chat:dsh')).state, { timeout: 15_000 }).toBe('invalid');
+    expect(await turn(first, 'must not fall back')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'error', message: expect.stringContaining('绑定保留') }),
+    ]));
+    expect(f.requests).toHaveLength(afterNative);
+    expect(tmux('respawn-pane', '-k', '-t', pane!.paneId, '-c', f.root, ...command, sessionId).status).toBe(0);
+    const restarted = client();
+    cleanups.push(() => restarted.shutdown());
+    await expect.poll(async () => (await restarted.tmux.status('chat:dsh')).state, { timeout: 30_000 }).toBe('external');
+    expect(await turn(restarted, 'Feishu resume original')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'system', sessionId }),
+    ]));
+    expect(f.requests.slice(afterNative)).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining('native terminal reply') })]));
+    expect(f.requests).toHaveLength(4);
+  }, 150_000);
 
   it('forwards complete text, releases the writer, and follows cc-switch on the same session', async () => {
     expect(spawnProcessSync(binary, ['--version']).status).toBe(0);
@@ -309,13 +492,16 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
   it('exposes the existing Bridge broker tools to a real DSH model turn through MCP', async () => {
     const f = await fixture();
     const calls: string[] = [];
+    const deliveries: unknown[] = [];
     const session = f.session(undefined, {
       specs: brokerToolSpecs(),
-      call: async tool => { calls.push(tool); return { success: true, text: 'Bridge fixture route result' }; },
+      call: async (tool, _args, _signal, delivery) => { calls.push(tool); deliveries.push(delivery); return { success: true, text: 'Bridge fixture route result' }; },
       close: async () => {},
     });
     await session.submit({ runId: '1', prompt: 'call the Bridge route tool' }, () => {}, new AbortController().signal);
     expect(calls).toEqual(['list_routes']);
+    expect(deliveries).toEqual([{ turnId: '1', callId: expect.any(String) }]);
+    expect(f.requests[0]?.body).toContain('Proactive delegation is active for this Bridge thread.');
     expect(f.requests[1]?.body).toContain('Bridge fixture route result');
   }, 60_000);
 

@@ -4,13 +4,14 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { NewSessionRequest } from '@agentclientprotocol/sdk';
-import { brokerToolSpecs, type BrokerToolHost } from '../subagents/broker-tools';
+import { BrokerToolController, brokerToolSpecs, type BrokerToolHost } from '../subagents/broker-tools';
 
 export async function openDshBrokerMcp(input: {
   namespace: string;
+  turnId?: string;
   controller(): Promise<BrokerToolHost>;
   signal: AbortSignal;
-}): Promise<{ descriptor: NewSessionRequest['mcpServers'][number]; close(): Promise<void> }> {
+}): Promise<{ descriptor: Extract<NewSessionRequest['mcpServers'][number], { type: 'http' }>; close(): Promise<void> }> {
   const token = randomBytes(32).toString('hex');
   const auth = Buffer.from(`Bearer ${token}`);
   const tools = brokerToolSpecs(input.namespace).flatMap(namespace => namespace.tools.map(
@@ -25,15 +26,23 @@ export async function openDshBrokerMcp(input: {
       return;
     }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    const mcp = new Server({ name: 'arg-bridge', version: '1' }, { capabilities: { tools: {} } });
+    const mcp = new Server({ name: 'arg-bridge', version: '1' }, {
+      capabilities: { tools: {} },
+      instructions: (BrokerToolController.modeInstructions(input.namespace) + '\n' + BrokerToolController.instructions(input.namespace))
+        .replaceAll(`${input.namespace}.`, `mcp__${input.namespace}__`),
+    });
     mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
     mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, context) => {
       if (!tools.some(tool => tool.name === params.name)) {
         return { isError: true, content: [{ type: 'text', text: 'Unknown Bridge tool' }] };
       }
-      const result = await (await input.controller()).call(
-        params.name, params.arguments, AbortSignal.any([signal, context.signal]),
-      );
+      const args = params.arguments ?? {};
+      const timeout = args.timeout_ms;
+      const bounded = params.name === 'wait_agent' && (timeout === undefined || typeof timeout === 'number' && timeout > 45_000)
+        ? { ...args, timeout_ms: 45_000 } : args;
+      const result = await (await input.controller()).call(params.name, bounded,
+        AbortSignal.any([signal, context.signal]),
+        input.turnId ? { turnId: input.turnId, callId: context.requestId == null ? undefined : String(context.requestId) } : undefined);
       return { isError: !result.success, content: [{ type: 'text', text: result.text }] };
     });
     res.once('close', () => { void mcp.close().catch(() => {}); });

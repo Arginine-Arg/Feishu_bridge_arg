@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { resolveAppPaths } from '../../config/app-paths';
 import { runDshNative } from './dsh-native';
 import { normalizeProfileConfig } from '../../config/profile-schema';
+import { readActiveProfile } from '../../config/profile-store';
 import { connectCodexHost } from '../../agent/structured/host';
 import {
   codexRemotePermissionArgs,
@@ -56,18 +57,18 @@ export async function runNative(
   validateNativeControlOptions(thread, opts);
   const rootPaths = resolveAppPaths();
   const root = JSON.parse(await readFile(rootPaths.configFile, 'utf8'));
-  const profileName = opts.profile ?? root.activeProfile;
+  const profileName = opts.profile ?? await readActiveProfile(rootPaths.rootDir) ?? root.activeProfile;
   const paths = resolveAppPaths({ profile: profileName });
   if (!root.profiles?.[profileName]) throw new Error(`Unknown profile: ${profileName}`);
   const config = normalizeProfileConfig(root.profiles[profileName]);
   const cwd = process.cwd();
   if (config.agentKind === 'dsh') {
-    if (opts.adopt) throw new Error('DeepSeek Harness 原生会话用 positional session ID 恢复，Codex 历史不能直接作为 DSH 会话加载。');
+    if (thread && opts.adopt) throw new Error('不能同时提供 positional session 和 --adopt');
     if (opts.yolo || opts.dangerouslyBypassApprovalsAndSandbox || opts.sandbox || opts.askForApproval) {
       throw new Error('DeepSeek Harness 使用 profile 的权限设置。');
     }
-    await runDshNative({ profile: config, profileDir: paths.profileDir, cwd,
-      sandbox: config.sandbox.defaultMode, sessionId: thread });
+    await runDshNative({ profile: config, profileName, profileDir: paths.profileDir, configFile: rootPaths.configFile, cwd,
+      sandbox: config.sandbox.defaultMode, sessionId: opts.adopt ?? thread });
     return;
   }
   const permissions = resolveCodexPermissionSettings(config.sandbox.defaultMode, opts);

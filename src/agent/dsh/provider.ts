@@ -36,7 +36,7 @@ export async function resolveDshProvider(
   for (const [name, variable] of Object.entries(summary.envHttpHeaders)) {
     const value = credentials[variable] ?? env[variable];
     if (!value) throw new Error(`provider ${summary.id} 缺少请求头 ${name} 的配置。`);
-    const ref = `ARG_BRIDGE_DSH_HEADER_${Object.keys(headerRefs).length}`;
+    const ref = `ARG_BRIDGE_DSH_SECRET_HEADER_${Object.keys(headerRefs).length}`;
     headerRefs[name] = ref;
     headerEnv[ref] = value;
   }
@@ -84,6 +84,7 @@ export function dshProfilePatch(provider: DshProvider, model: string, previousMo
     `  config: !!js ${JSON.stringify(providers)}`,
     `- id: acp\n  config: ${JSON.stringify(selection)}`,
     `- id: agent-default-model\n  config: ${JSON.stringify(selection)}`,
+    '- id: session-title-llm\n  disabled: true',
     '',
   ].join('\n');
 }

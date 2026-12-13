@@ -6,11 +6,13 @@
 
 [DeepSeek Harness 安装、配置与迁移](./docs/deepseek-harness.md)
 
+`1.28.0` 将 DSH 原生 `/goal`、`/compact`、`/btw` 与飞书和终端打通。Linux 上可在 tmux 内运行 `arg-bridge native --bridge --profile dsh`，再从飞书用 `/tmux bind thread <session-id>` 连接同一个 Harness 会话，无需安装 Codex。DSH 的原生目标控制与 Codex 的 App Server 不是同一个协议；兼容范围见上面的 DSH 指南。
+
 [断线后何时会自动续跑](./docs/structured-backend.md#provider-recovery) · [Bridge 稳定性检查与改进清单](./docs/stability-review.zh.md)
 
 **改了设置或 Magpie 模型列表？** tmux 不用退出，直接运行 `arg-bridge restart --profile codex`。只要 Codex 终端还连着，即使停在输入框，Bridge 也不会关掉它。看到「已核对」后，在原终端重新打开 `/model` 就能看到新列表。在原 pane 退出再打开同一条原生会话，也不用回飞书重新 `/tmux bind`；消息仍回到原来的聊天或话题。
 
-`1.23.3` 修复了飞书在 Codex 长时间无进展时提前结束转发的问题。等待提示显示在当前卡片上，Codex 恢复输出后，同一张卡片会继续接收完整正文。结构化 Codex 会话中的 `/recover continue` 会先检查当前任务及待处理审批，确认中断后在原线程发送 `continue`。DeepSeek Harness 会话请先用 `/stop`，确认任务结束后再在同一聊天中发送后续消息。
+`1.23.3` 修复了飞书在 Codex 长时间无进展时提前结束转发的问题。等待提示显示在当前卡片上，Codex 恢复输出后，同一张卡片会继续接收完整正文。结构化 Codex 会话中的 `/recover continue` 会先检查当前任务及待处理审批，确认中断后在原线程发送 `continue`。从 `1.28.0` 起，空闲的 DSH 原会话也可以用 `/recover continue` 显式继续；活动任务不会被悄悄中断或重发。
 
 `1.22.0` 修复 native 退出后切换 provider 无法恢复、以及恢复时沿用旧模型的问题。活动重连不再追加 continue；自动恢复按同一故障阶段一小时计时。subagent 设置支持多个 provider、自动读取模型列表，并按所选优先级为新任务选择可用线路。
 

@@ -643,12 +643,12 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     credentialProvider = '';
   }
 
-  if (!dsh) p.note([
+  p.note([
     'Project RSI 是“项目完成证据校验”：只有项目已经创建 .project-rsi/config.json 时才启用。',
     '普通问答不会触发；产生文件修改或高影响结论时，才要求项目自己的 runner/validator 生成新证据。',
     'Bridge 不会自动初始化项目、伪造 receipt 或降低项目校验标准。',
   ].join('\n'), '步骤 4 / 5 · 项目完成证据校验');
-  const rsiMode = dsh ? 'off' : await p.select<RsiConfig['mode']>({
+  const rsiMode = await p.select<RsiConfig['mode']>({
     message: '产生文件修改时要不要做项目证据校验？',
     initialValue: currentRsi.mode,
     options: [
@@ -734,14 +734,14 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
     });
     assertPrompt(toolsConfirm);
     modelTools = toolsConfirm;
-    const nativeChoice = dsh ? 'preserve' : await p.select<SubagentConfig['nativeToolPolicy']>({
-      message: 'Codex 自带的子代理工具怎么处理？',
+    const nativeChoice = await p.select<SubagentConfig['nativeToolPolicy']>({
+      message: dsh ? 'DeepSeek Harness 自带的子代理工具怎么处理？' : 'Codex 自带的子代理工具怎么处理？',
       initialValue: nativeToolPolicy,
       options: [
         {
           value: 'shadow',
           label: '隐藏 native 工具（推荐）',
-          hint: '只走 Broker，避免第三方 provider 收到加密子任务后无法读取',
+          hint: dsh ? '仅向主模型提供 MixAgents 子代理工具，使用选定的路由和权限。' : '只走 Broker，避免第三方 provider 收到加密子任务后无法读取',
         },
         {
           value: 'preserve',
@@ -877,7 +877,7 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
       `本机执行=${localBaseUrl || '(未启用)'}。子代理与 side、reviewer 共用同一组候选优先级。`,
       '子代理权限',
     );
-    const repairText = dsh ? '0' : await p.text({
+    const repairText = await p.text({
       message: 'RSI 校验失败后，最多自动修复几轮？（0-10）',
       initialValue: String(maxRepairRounds),
     });
@@ -974,7 +974,7 @@ export async function runSettings(options: SettingsOptions = {}): Promise<void> 
         : '关闭'}`,
     `/btw：备用 reasoning=${sideReasoningEffort} fast-notice=${sideTimeoutMs / 1_000}s；` +
     `等待窗口 ${workerTimeoutMs / 60_000} 分钟；超时返回仍在运行，/btw result 查询，/btw out 取消`,
-    ...(!dsh ? [`项目证据校验：${rsiMode === 'off' ? '关闭' : '自动（只对已初始化项目）'}`] : []),
+    `项目证据校验：${rsiMode === 'off' ? '关闭' : '自动（只对已初始化项目）'}`,
     advanced ? '高级参数：已展开编辑' : '高级参数：保持原值',
   ].join('\n'), '步骤 5 / 5 · 保存前确认');
 

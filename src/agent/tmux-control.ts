@@ -12,7 +12,7 @@ import { resolveWorkingDirectory } from '../policy/workspace';
 import type { ArtifactDeliveryEnv } from './lark-channel-env';
 import type { LiveSessionDiagnostics } from './types';
 
-export type TmuxAgentKind = 'codex' | 'claude';
+export type TmuxAgentKind = 'codex' | 'claude' | 'dsh';
 export type TmuxOwnership = 'managed' | 'external';
 
 export interface TmuxPaneTarget {

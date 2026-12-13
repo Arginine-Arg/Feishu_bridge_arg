@@ -58,6 +58,7 @@ import {
 } from '../subagents/broker-tools';
 import { redactSecrets } from '../subagents/mcp-client';
 import { managedSandboxEnv } from '../subagents/sandbox';
+import { assertPrivateWorkspaceBoundary } from '../subagents/authorization';
 import {
   SubagentAgentNotFoundError,
   subagentRouteFingerprint,
@@ -82,6 +83,9 @@ import { TerminalReplyDeliveryPaused, TerminalReplyOutbox, terminalReplyKey } fr
 import { ClaudeStructuredSession } from './claude';
 import { DshStructuredSession } from '../dsh/session';
 import { dshHome } from '../dsh/model-state';
+import { listDshNativePanes, RemoteDshPaneSession, resumedDshPane } from '../dsh/native-pane';
+import { DshTerminalReplies } from '../dsh/terminal-replies';
+import { localDshWorker } from '../dsh/local-worker';
 import { findLoadedThreadHost } from './native-bridge';
 import type { StructuredSession } from './contracts';
 import { textEvent } from './contracts';
@@ -229,7 +233,7 @@ function truncateSnapshot(value: string, max: number): string {
 
 function isPersistentToolEvent(name: string, input: unknown): boolean {
   if (/(?:apply_patch|file_?change|edit|write|patch|multiedit)/iu.test(name)) return true;
-  if (!/command|shell|exec/iu.test(name)) return false;
+  if (!/command|shell|exec|bash/iu.test(name)) return false;
   const serialized = typeof input === 'string' ? input : JSON.stringify(input ?? '');
   return /(?:^|[;&|]\s*)(?:cp|mv|rm|mkdir|touch|tee|install|chmod|chown)\s|sed\s+-i|perl\s+-pi|git\s+apply|git\s+commit|(?:>|>>)\s*[^&]/iu.test(serialized);
 }
@@ -440,6 +444,7 @@ export interface StructuredAdapterOptions {
   subagentResolver?: typeof resolveSubagents;
   /** Liveness-only progress while the Broker mailbox has no token stream. */
   sideHeartbeatMs?: number;
+  nativeSessionId?: string;
 }
 
 export class StructuredAdapter implements AgentAdapter {
@@ -478,14 +483,16 @@ export class StructuredAdapter implements AgentAdapter {
       : options.kind === 'dsh' ? 'DeepSeek Harness' : 'Claude Agent SDK';
     this.bindingsFile = join(options.profileDir, 'structured', 'tmux-bindings.json');
     this.candidatesFile = join(options.profileDir, 'structured', 'tmux-candidates.json');
-    this.sidesFile = join(options.profileDir, 'structured', 'subagent-sides.json');
+    this.sidesFile = join(options.profileDir, 'structured', options.nativeSessionId && this.id === 'dsh'
+      ? `subagent-sides-native-${createHash('sha256').update(options.nativeSessionId).digest('hex').slice(0, 24)}.json`
+      : 'subagent-sides.json');
     this.brokerThreadsFile = join(options.profileDir, 'structured', 'broker-threads.json');
     this.loadBindings();
     this.loadCandidates();
     this.loadMixagentsSides();
     this.loadBrokerThreads();
     this.tmux = {
-      ...(this.id === 'codex' ? { relayTerminalReplies: (send: TerminalReplySender, account: string) => {
+      ...(this.id === 'codex' || this.id === 'dsh' ? { relayTerminalReplies: (send: TerminalReplySender, account: string) => {
         if (this.terminalDelivery || this.terminalReplyShutdown) throw new Error('终端回复转发仍在运行或关闭中');
         const delivery = { send, account };
         this.terminalDelivery = delivery;
@@ -511,6 +518,9 @@ export class StructuredAdapter implements AgentAdapter {
         if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
         this.terminalReplyStatuses.delete(scope);
         const previous = this.bindings.get(scope);
+        if (this.id === 'dsh' && previous && this.sessions.get(scope)?.main instanceof RemoteDshPaneSession) {
+          this.sessions.delete(scope);
+        }
         const outbox = this.terminalOutboxes.get(scope);
         this.terminalOutboxes.delete(scope);
         const removed = this.bindings.delete(scope);
@@ -532,7 +542,15 @@ export class StructuredAdapter implements AgentAdapter {
         const current = this.sessions.get(scope);
         const binding = this.bindings.get(scope) ?? current?.bound;
         if (binding) {
-          const pane = this.refreshBindingTarget(binding);
+          const pane = this.id === 'dsh'
+            ? resumedDshPane(binding.target, await listDshNativePanes(this.options.profileDir, binding.target.socketPath))
+            : this.refreshBindingTarget(binding);
+          if (this.id === 'dsh') {
+            const replyDelivery = binding.replyAnchor && binding.replyAccount === this.terminalDelivery?.account
+              ? this.terminalOutboxes.get(scope)?.status ?? '已开启：仅转发绑定后终端发起的回复。' : '未开启或账号已变化。';
+            return pane ? { state: 'external', target: pane, message: `DSH 单写入会话 ${binding.threadId}`, replyDelivery }
+              : { state: 'invalid', target: binding.target, message: '原 DSH pane 已离开或切换会话；绑定保留，重新打开原会话可恢复。' };
+          }
           const relay = this.terminalReplyStatuses.get(scope);
           const outbox = this.terminalOutboxes.get(scope);
           const message = [
@@ -549,6 +567,12 @@ export class StructuredAdapter implements AgentAdapter {
       },
       diagnostics: async scope => {
         const current = this.sessions.get(scope);
+        const binding = this.bindings.get(scope);
+        if (this.id === 'dsh' && binding) {
+          const pane = resumedDshPane(binding.target, await listDshNativePanes(this.options.profileDir, binding.target.socketPath));
+          if (!pane) return { phase: 'failed', inputState: 'unknown', retryCount: 0, lastError: '原 DSH 终端不可用' };
+          return new RemoteDshPaneSession(this.options.profileDir, pane, binding.cwd).refresh();
+        }
         const relay = this.terminalReplyStatuses.get(scope);
         return {
           ...(current?.side ?? current?.main)?.diagnostics() ?? { phase: relay?.busy ? 'busy' : 'idle', inputState: relay?.busy ? 'submitted' : 'unknown', retryCount: 0 },
@@ -557,6 +581,7 @@ export class StructuredAdapter implements AgentAdapter {
       },
       tail: async (scope, lines, cwd) => {
         const status = await this.tmux.status(scope, cwd);
+        if (this.id === 'dsh' && status.state === 'invalid') throw new Error('无法确认原 DSH pane；没有读取其他终端的内容。');
         const terminal = status.terminal ?? (status.target ? {
           socketPath: status.target.socketPath,
           target: status.target.paneId,
@@ -568,6 +593,9 @@ export class StructuredAdapter implements AgentAdapter {
       },
       interrupt: async (scope, cwd, options) => {
         const current = this.sessions.get(scope);
+        if (this.id === 'dsh' && this.bindings.has(scope) && !options?.sideOnly) {
+          return this.interruptBinding(this.bindings.get(scope)!);
+        }
         if (current && this.currentControlTarget(scope, current) && (!(current.main instanceof CodexStructuredSession) || current.main.isAlive() || options?.sideOnly)) {
           const sideOnly = options?.sideOnly === true;
           if (sideOnly) {
@@ -615,6 +643,7 @@ export class StructuredAdapter implements AgentAdapter {
     };
   }
   private async listStructuredPanes(socket?: string): Promise<TmuxPaneTarget[]> {
+    if (this.id === 'dsh') return listDshNativePanes(this.options.profileDir, socket);
     if (this.id !== 'codex') return listTmuxAgentPanes(socket);
     const sockets = socket
       ? [socket]
@@ -694,7 +723,8 @@ export class StructuredAdapter implements AgentAdapter {
       if (parsed.version !== 1) return;
       for (const scope of parsed.disabled ?? []) if (typeof scope === 'string') this.autoDiscoveryDisabled.add(scope);
       for (const [scope, binding] of Object.entries(parsed.bindings ?? {})) {
-        if (binding?.cwd && binding.endpoint?.startsWith('unix://') && binding.threadId && binding.target?.paneId) this.bindings.set(scope, binding);
+        const scheme = this.id === 'dsh' ? 'dsh+unix://' : 'unix://';
+        if (binding?.cwd && binding.endpoint?.startsWith(scheme) && binding.threadId && binding.target?.paneId) this.bindings.set(scope, binding);
       }
     } catch { /* first run or stale state */ }
   }
@@ -922,6 +952,7 @@ export class StructuredAdapter implements AgentAdapter {
       auditFile: join(this.options.profileDir, 'structured', 'subagent-authorizations.jsonl'),
       sandboxStateDir: join(this.options.profileDir, 'structured'),
       codexBin: this.id === 'codex' ? this.options.binary : undefined,
+      dsh: this.id === 'dsh' ? this.options.dsh ?? { binaryPath: this.options.binary } : undefined,
       getConfig: () => this.currentSubagentsConfig(),
       runtimeResolver: async () => {
         const config = await this.currentSubagentsConfig();
@@ -988,11 +1019,23 @@ export class StructuredAdapter implements AgentAdapter {
     if (state.backend) return state.backend;
     const config = await this.currentSubagentsConfig();
     if (!config.enabled || config.mode === 'off' || config.mode === 'fork') return undefined;
+    if (this.id === 'dsh' && state.route.local) {
+      const stateDir = join(this.options.profileDir, 'structured');
+      const local = await localDshWorker({ config, cwd: state.cwd, stateDir,
+        dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
+        env: await managedSandboxEnv(stateDir, this.options.env ?? process.env, config.sandboxPath) });
+      if (local.route.targetFingerprint !== state.route.targetFingerprint) throw new Error('原 DSH 本机线路已变化，未转移 worker。');
+      return state.backend = local.backend;
+    }
     const runtime = await this.autoBrokerRuntime(
       config,
       cwd,
       state.agent.access === 'workspace-write' ? 'worker' : 'side',
     );
+    if (this.id === 'dsh' && runtime?.route && (runtime.route.id !== state.route.id ||
+        runtime.route.targetFingerprint !== state.route.targetFingerprint)) {
+      throw new Error('DSH worker 的原 provider 或 model 已变化；请先恢复原路由再查询，未重放任务。');
+    }
     const backend = new MixAgentsBrokerBackend(
       config,
       await managedSandboxEnv(join(this.options.profileDir, 'structured'), {
@@ -1016,11 +1059,18 @@ export class StructuredAdapter implements AgentAdapter {
     signal: AbortSignal,
   ): Promise<void> {
     const key = `${state.scope}\0${state.scopeCwd ?? state.cwd}`;
-    const backend = await this.mixagentsBackendFor(state.cwd, state).catch(() => undefined);
-    if (backend) {
-      await backend.interrupt(state.agent, signal).catch(() => {});
-      await backend.close(state.agent, signal).catch(() => {});
+    if (state.route.backend === 'dsh_acp') {
+      const backend = await this.mixagentsBackendFor(state.cwd, state);
+      if (!backend) throw new Error('原 DSH worker 不可用；未确认取消，保留 side 任务句柄。');
+      await backend.close(state.agent, signal);
       await backend.closeBackend?.().catch(() => {});
+    } else {
+      const backend = await this.mixagentsBackendFor(state.cwd, state).catch(() => undefined);
+      if (backend) {
+        await backend.interrupt(state.agent, signal).catch(() => {});
+        await backend.close(state.agent, signal).catch(() => {});
+        await backend.closeBackend?.().catch(() => {});
+      }
     }
     this.mixagentsSides.delete(key);
     await this.saveMixagentsSides();
@@ -1130,6 +1180,7 @@ export class StructuredAdapter implements AgentAdapter {
         'workerTimeoutMs',
         streamedProgress.text,
       );
+      if (result.status === 'unknown') return;
       this.mixagentsSides.delete(`${state.scope}\0${state.scopeCwd ?? state.cwd}`);
       await this.saveMixagentsSides();
       await backend.closeBackend?.().catch(() => {});
@@ -1441,6 +1492,10 @@ export class StructuredAdapter implements AgentAdapter {
         await this.interruptAbortedMixagentsSide(state);
       }
       if (error instanceof SubagentAgentNotFoundError) {
+        if (route.backend === 'dsh_acp') {
+          await this.applyMixagentsResult(state, { status: 'unknown', error: `原 DSH worker ${agent.agentId} 未能恢复，执行结果未知；未重新派发。` }, emit);
+          return;
+        }
         emit(textEvent(`MixAgents agent ${agent.agentId} 在启动后消失；正在自动创建新 agent。\n`));
         const replacement = await resolvedBackend.createOrReuse({
           route,
@@ -1628,8 +1683,12 @@ export class StructuredAdapter implements AgentAdapter {
     const backend = state.backend;
     if (!backend) return;
     const cleanupSignal = AbortSignal.timeout(30_000);
-    await backend.interrupt(state.agent, cleanupSignal).catch(() => {});
-    state.agent.status = 'interrupted';
+    try {
+      await backend.interrupt(state.agent, cleanupSignal);
+      state.agent.status = 'interrupted';
+    } catch {
+      state.agent.status = state.route.backend === 'dsh_acp' ? 'unknown' : 'interrupted';
+    }
     state.updatedAt = Date.now();
     await this.saveMixagentsSides().catch(() => {});
   }
@@ -1658,6 +1717,10 @@ export class StructuredAdapter implements AgentAdapter {
       } else {
         emit(textEvent(`\n${finalText}`));
       }
+      return;
+    }
+    if (result.status === 'unknown') {
+      emit({ type: 'pending', taskId: state.agent.agentId, message: result.error ?? 'DSH worker 失联，任务结果未知；请核对原任务后再显式继续。' });
       return;
     }
     if (result.status === 'failed') {
@@ -1804,7 +1867,8 @@ export class StructuredAdapter implements AgentAdapter {
         env: this.options.env ?? process.env,
         cwd: projectRoot,
         stateDir: join(this.options.profileDir, 'structured'),
-        codexBin: this.options.binary,
+        codexBin: this.id === 'dsh' ? (this.options.env ?? process.env).CODEX_BINARY?.trim() || 'codex' : this.options.binary,
+        ...(this.id === 'dsh' ? { dsh: (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary }, allowCodexFork: false } : {}),
         ...(this.options.codexHome ? { codexHome: this.options.codexHome } : {}),
         ...(this.runtimeIdentity?.ccSwitchProviderId
           ? { parentProviderId: this.runtimeIdentity.ccSwitchProviderId }
@@ -1820,6 +1884,13 @@ export class StructuredAdapter implements AgentAdapter {
     }
     if (resolved.kind !== 'mixagents' || !resolved.backend || !resolved.route) {
       return { ok: false, reason: '没有可用的 MixAgents read route' };
+    }
+    if (reviewerConfig.privateWorkspaceLocalOnly !== false) {
+      try { await assertPrivateWorkspaceBoundary(resolved.route, await realpath(projectRoot)); }
+      catch (error) {
+        await resolved.backend.closeBackend?.().catch(() => {});
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+      }
     }
     const manifest = await readFile(join(runDir, 'manifest.json'), 'utf8').catch(() => '{}');
     const startedAt = Date.now();
@@ -1879,7 +1950,7 @@ export class StructuredAdapter implements AgentAdapter {
     persistentChanges: boolean;
     highImpact: boolean;
     payload: AgentRunOptions;
-    target: CodexStructuredSession;
+    target: StructuredSession;
     submitEmit(event: AgentEvent): void;
     emit(event: AgentEvent): void;
     signal: AbortSignal;
@@ -1919,6 +1990,7 @@ export class StructuredAdapter implements AgentAdapter {
       const repairOptions: AgentRunOptions = {
         ...input.payload,
         prompt: repairPrompt,
+        ...(input.target instanceof DshStructuredSession ? { liveInputMode: undefined, brokerWriteAuthorization: undefined } : {}),
       };
       try {
         await input.target.submit(repairOptions, input.submitEmit, repairSignal);
@@ -1989,6 +2061,7 @@ export class StructuredAdapter implements AgentAdapter {
     await writeFileAtomic(this.bindingsFile, JSON.stringify({ version: 1, bindings: Object.fromEntries(this.bindings), disabled: [...this.autoDiscoveryDisabled] }, null, 2) + '\n', { mode: 0o600 });
   }
   private async bindTmuxPane(scope: string, selector: string, replyAnchor?: string): Promise<TmuxPaneTarget> {
+    if (this.id === 'dsh') return this.bindDshPane(scope, selector, replyAnchor);
     if (this.id !== 'codex') throw new Error('Claude 结构化会话暂不支持接管任意 tmux resume；请使用 terminal 后端。');
     if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
     const explicitSocket = selector.includes('::') ? selector.slice(0, selector.lastIndexOf('::')) : undefined;
@@ -2033,6 +2106,48 @@ export class StructuredAdapter implements AgentAdapter {
     if (!sameDelivery) await this.discardTerminalReplies(scope, previous, oldOutbox);
     void this.refreshTerminalRelay(scope, binding);
     return target;
+  }
+  private async bindDshPane(scope: string, selector: string, replyAnchor?: string): Promise<TmuxPaneTarget> {
+    if (this.changingReplyBindings.has(scope) || this.starting.has(scope) || this.selecting.has(scope) ||
+        this.sessions.get(scope)?.main.diagnostics().inputState === 'submitted' || this.mixagentsSideForScope(scope)) {
+      throw new Error('当前会话或 side 尚未结束；未改变 DSH 绑定。');
+    }
+    this.changingReplyBindings.add(scope);
+    try {
+      const key = selector.trim();
+      const socket = key.includes('::') ? key.slice(0, key.lastIndexOf('::')) : undefined;
+      const candidates = await listDshNativePanes(this.options.profileDir, socket);
+      const requestedId = /^(?:thread|session)\s+(\S+)$/iu.exec(key)?.[1];
+      const matches = /^[1-9][0-9]*$/u.test(key) ? candidates.slice(Number(key) - 1, Number(key))
+        : candidates.filter(target => requestedId ? target.structured?.threadId === requestedId
+          : target.paneId === key || `${target.socketPath}::${target.paneId}` === key);
+      const target = matches.length === 1 ? matches[0] : undefined;
+      const identity = target?.structured;
+      if (!target || !identity?.endpoint) throw new Error('未唯一确认 DSH pane。请在该 pane 用 arg-bridge native --bridge --profile <profile> 打开会话，再运行 /tmux list。');
+      if ([...this.bindings].some(([other, binding]) => scope !== other && binding.threadId === identity.threadId)) {
+        throw new Error('该 DSH 会话已绑定到另一处飞书会话。');
+      }
+      const cwd = await realpath(target.paneCurrentPath);
+      await new RemoteDshPaneSession(this.options.profileDir, target, cwd).refresh();
+      const previous = this.bindings.get(scope);
+      const delivery = this.terminalDelivery;
+      const source = new DshTerminalReplies(this.options.profileDir, identity.threadId, cwd);
+      const binding: StructuredBinding = { target, endpoint: identity.endpoint, threadId: identity.threadId, cwd, updatedAt: Date.now(),
+        ...(replyAnchor && delivery ? { replyAnchor, replyAccount: delivery.account, replyStartAfter: await source.latest() } : {}) };
+      if ([...this.bindings].some(([other, value]) => scope !== other && value.threadId === identity.threadId)) {
+        throw new Error('该 DSH 会话已绑定到另一处飞书会话。');
+      }
+      const outbox = this.terminalOutboxes.get(scope);
+      this.bindings.set(scope, binding);
+      try { await this.saveBindings(); } catch (error) {
+        if (previous) this.bindings.set(scope, previous);
+        else this.bindings.delete(scope);
+        throw error;
+      }
+      this.terminalOutboxes.delete(scope);
+      await this.discardTerminalReplies(scope, previous, outbox);
+      return target;
+    } finally { this.changingReplyBindings.delete(scope); }
   }
   private async adoptLegacyPane(scope: string, target: TmuxPaneTarget & { structured?: { threadId: string; legacy?: boolean; codexHome?: string } }): Promise<TmuxPaneTarget> {
     if (this.id !== 'codex' || !target.structured?.threadId) throw new Error('只有 Codex legacy resume pane 可以自动迁移');
@@ -2215,6 +2330,10 @@ export class StructuredAdapter implements AgentAdapter {
       outbox = new TerminalReplyOutbox(this.options.profileDir, route, delivery.account, delivery.send, isCurrent);
       this.terminalOutboxes.set(scope, outbox);
     }
+    if (this.id === 'dsh') {
+      const source = new DshTerminalReplies(this.options.profileDir, binding.threadId, binding.cwd);
+      return outbox.syncSource(read => read(source));
+    }
     return outbox.sync(async read => {
       const target = this.refreshBindingTarget(binding);
       const endpoint = target?.structured?.endpoint ?? (binding.replyAccount ? binding.endpoint : undefined);
@@ -2251,6 +2370,11 @@ export class StructuredAdapter implements AgentAdapter {
     return thread;
   }
   private async interruptBinding(binding: StructuredBinding): Promise<boolean> {
+    if (this.id === 'dsh') {
+      const pane = resumedDshPane(binding.target, await listDshNativePanes(this.options.profileDir, binding.target.socketPath));
+      if (!pane) throw new Error('无法确认原 DSH 终端；未发送停止操作。');
+      return new RemoteDshPaneSession(this.options.profileDir, pane, binding.cwd).interrupt();
+    }
     const target = this.refreshBindingTarget(binding);
     const endpoint = target?.structured?.endpoint;
     if (!endpoint) return false;
@@ -2320,7 +2444,7 @@ export class StructuredAdapter implements AgentAdapter {
     }
     const requestId = /^\/answer\s+(\S+)/.exec(input)?.[1];
     const target = requestId
-      ? [current.main, current.side].find(session => session?.hasRequest(requestId))
+      ? [current.main, current.side].find(session => session?.hasRequest(requestId)) ?? (current.main instanceof RemoteDshPaneSession ? current.main : undefined)
       : isMainScopedNativeCommand(input) ? current.main : current.side ?? current.main;
     if (!target) throw new Error('请求已失效或不属于此会话');
     const events = await target.command(input);
@@ -2446,11 +2570,19 @@ export class StructuredAdapter implements AgentAdapter {
             return;
           }
         }
-        if (side && options.liveInputMode === 'side-exit' && !known?.side && !known?.sideOpening) {
+        if (side && options.liveInputMode === 'side-exit' && !known?.side && !known?.sideOpening && !(this.id === 'dsh' && this.bindings.has(scope))) {
           emit(textEvent('当前没有已打开的结构化 side，会话未改变。')); return;
         }
         const current = await this.session(options);
         if (abort.signal.aborted) return;
+        if (side && current.main instanceof RemoteDshPaneSession) {
+          await current.main.submit(options, emit, abort.signal);
+          return;
+        }
+        if (side && options.cwd && /^\/btw\s+result\s*$/iu.test(options.prompt.trim())) {
+          await this.collectLateMixagentsResult({ scope, cwd: options.cwd, emit, signal: abort.signal });
+          return;
+        }
         if (current.main instanceof CodexStructuredSession) {
           await bindThreadArtifactDelivery(current.main.id, options.artifactDelivery, [current.cwd], this.options.env ?? process.env);
           if (options.artifactDelivery) await bindArtifactWorkerState(
@@ -2458,15 +2590,6 @@ export class StructuredAdapter implements AgentAdapter {
             options.artifactDelivery, this.options.env ?? process.env,
           );
           await current.main.refreshBrokerArtifactDelivery(options.artifactDelivery);
-        }
-        if (side && /^\/btw\s+result\s*$/iu.test(options.prompt.trim())) {
-          await this.collectLateMixagentsResult({
-            scope,
-            cwd: options.cwd!,
-            emit,
-            signal: abort.signal,
-          });
-          return;
         }
         if (side) {
           const pendingTimeout = this.sideStateFor(scope, options.cwd!);
@@ -2509,7 +2632,7 @@ export class StructuredAdapter implements AgentAdapter {
         if (!side && options.liveInputMode) {
           const requestId = /^\/answer\s+(\S+)/.exec(options.prompt)?.[1];
           const controlTarget = requestId
-            ? [current.main, current.side].find(session => session?.hasRequest(requestId))
+            ? [current.main, current.side].find(session => session?.hasRequest(requestId)) ?? (current.main instanceof RemoteDshPaneSession ? current.main : undefined)
             : isMainScopedNativeCommand(options.prompt)
               // A side conversation is ephemeral and cannot carry goals or the
               // main thread's model; state-changing commands always target the
@@ -2535,6 +2658,8 @@ export class StructuredAdapter implements AgentAdapter {
           const btw = parseBtwRequest(options.prompt);
           if (btw.error) throw new Error(btw.error);
           const subagents = await this.currentSubagentsConfig();
+          if (this.id === 'dsh' && btw.implicitWrite && !btw.workspace &&
+              (!subagents.allowWriteWorkers || subagents.defaultAccess === 'read-only')) btw.access = 'read-only';
           const sideWorkspace = btw.access === 'workspace-write'
             ? await authorizedSideWorkspace(options.cwd!, btw.workspace)
             : options.cwd!;
@@ -2575,6 +2700,14 @@ export class StructuredAdapter implements AgentAdapter {
             );
           }
           if (resolved.kind === 'mixagents') {
+            if (this.id === 'dsh' && subagents.privateWorkspaceLocalOnly !== false && resolved.route) {
+              try { await assertPrivateWorkspaceBoundary(resolved.route, await realpath(sideWorkspace), current.cwd); }
+              catch (error) { await resolved.backend?.closeBackend?.().catch(() => {}); throw error; }
+            }
+            if (this.id === 'dsh' && btw.access === 'workspace-write' && !subagents.allowWriteWorkers) {
+              await resolved.backend?.closeBackend?.().catch(() => {});
+              throw new Error('route_access_denied: 当前 profile 未启用子代理写入。');
+            }
             if (btw.access === 'workspace-write' && resolved.route?.maxAccess !== 'workspace-write') {
               throw new Error(
                 `MixAgents route ${resolved.route?.id ?? '(unknown)'} 不支持 workspace-write。`,
@@ -2633,7 +2766,7 @@ export class StructuredAdapter implements AgentAdapter {
         if (!options.liveInputMode || side) (side ? current.sideView : current.view)?.event(textEvent(`\n[user]\n${prompt}\n`));
         const payload = {
           ...options,
-          prompt,
+          prompt: target instanceof RemoteDshPaneSession && writeAuthorization ? `arg-bridge-write --workspace "${writeAuthorization.workspace}" --task ${prompt}` : prompt,
           ...(this.id === 'dsh' && writeAuthorization ? { brokerWriteAuthorization: writeAuthorization } : {}),
           ...(side
             ? { liveInputMode: undefined, sandbox: 'read-only' as const }
@@ -2672,7 +2805,8 @@ export class StructuredAdapter implements AgentAdapter {
           activeTarget = target;
           await target.submit(payload, submitEmit, abort.signal);
         }
-        if (!side && target === current.main && !mainFailed && current.main instanceof CodexStructuredSession) {
+        if (!side && target === current.main && !mainFailed && (current.main instanceof CodexStructuredSession ||
+          current.main instanceof DshStructuredSession && bufferedDone && (!options.liveInputMode || /^\/goal\s+(?!status\b|pause\b|clear\b|edit\b)/iu.test(prompt)))) {
           await this.enforceRsiWithRepair({
             cwd: options.cwd!,
             prompt: options.prompt,
@@ -2741,7 +2875,7 @@ export class StructuredAdapter implements AgentAdapter {
         return {
           available: false,
           kind: 'run',
-          reason: 'no active Codex turn to steer',
+          reason: this.id === 'dsh' ? 'DeepSeek Harness ACP 没有原子插入活动轮的接口；未提交消息。' : 'no active Codex turn to steer',
         };
       }
       return activeTarget.steerCapability();
@@ -2785,6 +2919,7 @@ export class StructuredAdapter implements AgentAdapter {
     try { await selection; } finally { this.selecting.delete(scope); }
   }
   private async switchDshSession(scope: string, cwd: string, id?: string): Promise<void> {
+    if (this.bindings.has(scope)) throw new Error('当前聊天绑定了 DSH 终端；请先 /tmux unbind 再切换会话。');
     if (this.starting.has(scope)) throw new Error('会话正在启动，请稍后重试。');
     if (this.mixagentsSideForScope(scope)) throw new Error('请先用 /btw out 退出 side。');
     const current = this.sessions.get(scope);
@@ -2818,6 +2953,11 @@ export class StructuredAdapter implements AgentAdapter {
     let found = this.sessions.get(scope);
     let binding = this.bindings.get(scope);
     const originalBinding = binding;
+    if (binding && this.id === 'dsh') {
+      const pane = resumedDshPane(binding.target, await listDshNativePanes(this.options.profileDir, binding.target.socketPath));
+      if (!pane?.structured?.endpoint) throw new Error(`无法确认原 DSH 会话 ${binding.threadId}；绑定保留，未发送消息。`);
+      binding = { ...binding, target: pane, endpoint: pane.structured.endpoint };
+    }
     if (binding && this.id === 'codex') {
       const pinned = !!binding.replyAnchor || binding.target.ownership === 'external';
       const pane = pinned ? this.refreshBindingTarget(binding) : listStructuredTmuxPanes(binding.target.socketPath).find(item =>
@@ -2879,8 +3019,8 @@ export class StructuredAdapter implements AgentAdapter {
       }
     }
     if (found) {
-      const currentThreadId = found.main instanceof CodexStructuredSession ? found.main.id : undefined;
-      const currentEndpoint = found.main instanceof CodexStructuredSession ? found.main.endpoint : undefined;
+      const currentThreadId = found.main.id;
+      const currentEndpoint = found.main.endpoint;
       if (sameTmuxPath(found.cwd, options.cwd) && (!binding || (currentThreadId === binding.threadId && currentEndpoint === binding.endpoint))) return found;
       if (found.main.diagnostics().inputState === 'submitted' || found.side) throw new Error('当前会话仍有任务或 side，请结束后再切换工作目录');
       await found.main.close();
@@ -2919,6 +3059,11 @@ export class StructuredAdapter implements AgentAdapter {
     }, options.artifactDelivery);
     let main: StructuredSession;
     const view = this.makeView(`${scope}\0${cwd}`);
+    if (this.id === 'dsh' && bound) {
+      const remote = new RemoteDshPaneSession(this.options.profileDir, bound.target, bound.cwd);
+      await remote.refresh();
+      return { main: remote, view, cwd, bound };
+    }
     if (this.id === 'codex') {
       if (this.options.codexHome) env.CODEX_HOME = this.options.codexHome;
       else if (process.env.CODEX_HOME) env.CODEX_HOME = process.env.CODEX_HOME;
@@ -3225,6 +3370,8 @@ export class StructuredAdapter implements AgentAdapter {
         env: { ...(this.options.env ?? process.env), ...buildLarkChannelEnv(this.options.larkChannel) },
         network: this.options.network,
         sandbox: this.options.sandbox,
+        sandboxStateDir: directory,
+        loadSandboxPath: async () => (await this.currentSubagentsConfig()).sandboxPath,
         sessionId: options.sessionId ?? (saved?.id || undefined),
         onSessionId: async id => {
           const history = saved?.history ?? (saved?.id ? [{ id: saved.id, updatedAt: 0 }] : []);
@@ -3241,16 +3388,17 @@ export class StructuredAdapter implements AgentAdapter {
           if (!config.enabled || !config.modelTools || (config.mode !== 'auto' && config.mode !== 'broker')) return undefined;
           return {
             namespace: config.toolNamespace,
+            shadowNative: config.nativeToolPolicy === 'shadow',
             controller: async id => {
               dshBroker ??= this.brokerController(id, scope, cwd, config.toolNamespace);
-              dshBroker.setWriteAuthorization(run.brokerWriteAuthorization);
+              dshBroker.setWriteAuthorization(run.brokerWriteAuthorization ? { ...run.brokerWriteAuthorization, sessionId: id } : undefined);
               return dshBroker;
             },
             release: controller => controller.setWriteAuthorization?.(undefined),
           };
         },
       });
-      await view.start(undefined, cwd);
+      if (this.options.nativeView !== false) await view.start(undefined, cwd);
     } else {
       const id = saved?.id ?? randomUUID();
       const permissionMode = options.permissionMode ?? 'default';
@@ -3319,7 +3467,8 @@ export class StructuredAdapter implements AgentAdapter {
     this.recoveryObservers.clear();
     const signal = new AbortController().signal;
     for (const side of [...this.mixagentsSides.values()]) {
-      await this.closeMixagentsSide(side, signal).catch(() => {});
+      if (this.id === 'dsh') await side.backend?.closeBackend?.().catch(() => {});
+      else await this.closeMixagentsSide(side, signal).catch(() => {});
     }
     for (const current of this.sessions.values()) {
       await current.side?.close(); await current.sideView?.dispose(); await current.main.close(); await current.view.close();

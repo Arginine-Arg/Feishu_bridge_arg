@@ -94,18 +94,21 @@ jobs:
         run: git diff --exit-code -- vendor/mixagents-broker/plugin/mixagents-broker/dist
 
   deepseek-harness:
-    name: DeepSeek Harness ACP on Linux
+    name: DeepSeek Harness ${{ matrix.dsh }} on Linux
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: [0.2.2-rc.1, 0.2.2-rc.5]
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap tmux
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - run: npm install -g @deepseek-ai/dsh@0.2.2-rc.1 --no-fund --no-audit
+      - run: npm install -g @deepseek-ai/dsh@${{ matrix.dsh }} --no-fund --no-audit
       - run: pnpm build:broker
       - run: pnpm exec vitest run tests/process/dsh-structured.test.ts
         env:

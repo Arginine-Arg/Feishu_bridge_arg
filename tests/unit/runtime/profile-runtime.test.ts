@@ -235,12 +235,10 @@ describe('profile runtime resolver', () => {
     const bin = join(root, 'bin');
     const claude = await writeExecutable(bin, 'claude');
     const codex = await writeExecutable(bin, 'codex');
-    const oldPath = process.env.PATH;
-    const oldClaude = process.env.LARK_CHANNEL_CLAUDE_BIN;
-    const oldCodex = process.env.LARK_CHANNEL_CODEX_BIN;
-    process.env.PATH = bin;
-    delete process.env.LARK_CHANNEL_CLAUDE_BIN;
-    delete process.env.LARK_CHANNEL_CODEX_BIN;
+    vi.stubEnv('PATH', bin);
+    vi.stubEnv('LARK_CHANNEL_CLAUDE_BIN', undefined);
+    vi.stubEnv('LARK_CHANNEL_CODEX_BIN', undefined);
+    vi.stubEnv('ARG_BRIDGE_DSH_BIN', undefined);
 
     try {
       let error: Error | undefined;
@@ -264,17 +262,7 @@ describe('profile runtime resolver', () => {
       expect(message).toContain(codex);
       expect(message).toContain('--agent <claude|codex>');
     } finally {
-      process.env.PATH = oldPath;
-      if (oldClaude === undefined) {
-        delete process.env.LARK_CHANNEL_CLAUDE_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CLAUDE_BIN = oldClaude;
-      }
-      if (oldCodex === undefined) {
-        delete process.env.LARK_CHANNEL_CODEX_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CODEX_BIN = oldCodex;
-      }
+      vi.unstubAllEnvs();
     }
   });
 
@@ -283,12 +271,10 @@ describe('profile runtime resolver', () => {
     const bin = join(root, 'bin');
     const codex = await writeExecutable(bin, 'codex');
     await writeExecutable(bin, 'claude');
-    const oldPath = process.env.PATH;
-    const oldClaude = process.env.LARK_CHANNEL_CLAUDE_BIN;
-    const oldCodex = process.env.LARK_CHANNEL_CODEX_BIN;
-    process.env.PATH = bin;
-    delete process.env.LARK_CHANNEL_CLAUDE_BIN;
-    delete process.env.LARK_CHANNEL_CODEX_BIN;
+    vi.stubEnv('PATH', bin);
+    vi.stubEnv('LARK_CHANNEL_CLAUDE_BIN', undefined);
+    vi.stubEnv('LARK_CHANNEL_CODEX_BIN', undefined);
+    vi.stubEnv('ARG_BRIDGE_DSH_BIN', undefined);
 
     try {
       const runtime = await withTty(true, true, () =>
@@ -306,17 +292,7 @@ describe('profile runtime resolver', () => {
       expect(runtime.profileConfig.agentKind).toBe('codex');
       expect(runtime.profileConfig.codex?.binaryPath).toBe(codex);
     } finally {
-      process.env.PATH = oldPath;
-      if (oldClaude === undefined) {
-        delete process.env.LARK_CHANNEL_CLAUDE_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CLAUDE_BIN = oldClaude;
-      }
-      if (oldCodex === undefined) {
-        delete process.env.LARK_CHANNEL_CODEX_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CODEX_BIN = oldCodex;
-      }
+      vi.unstubAllEnvs();
     }
   });
 

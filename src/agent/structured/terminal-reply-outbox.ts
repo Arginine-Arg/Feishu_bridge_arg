@@ -9,6 +9,10 @@ import type { RpcClient } from './rpc';
 import { latestTerminalReplyTurn, readTerminalReply, TerminalReplyHistoryGap, terminalTurnsAfter } from './terminal-relay';
 
 type HistoryReader = Pick<RpcClient, 'request'>;
+export interface TerminalReplySource {
+  latest(): Promise<string | null>;
+  since(after: string | null, active: () => boolean): Promise<Array<{ id: string; text?: string }>>;
+}
 
 const SYNC_BATCH = 8;
 const MAX_CHUNK_BYTES = 12_000;
@@ -74,6 +78,23 @@ export class TerminalReplyOutbox {
   }
 
   sync(withHistory?: (read: (rpc: HistoryReader) => Promise<void>) => Promise<void>): Promise<void> {
+    return this.syncSource(withHistory ? read => withHistory(rpc => read({
+      latest: () => latestTerminalReplyTurn(rpc, this.binding.threadId),
+      since: async (after, active) => {
+        const turns = await terminalTurnsAfter(rpc, this.binding.threadId, after, active);
+        const replies: Array<{ id: string; text?: string }> = [];
+        for (const turn of turns.slice(0, SYNC_BATCH)) {
+          if (!active()) break;
+          const text = await readTerminalReply(rpc, this.binding.threadId, turn, active);
+          replies.push({ id: turn.id, text });
+          if (text?.trim()) break;
+        }
+        return replies;
+      },
+    })) : undefined);
+  }
+
+  syncSource(withHistory?: (read: (source: TerminalReplySource) => Promise<void>) => Promise<void>): Promise<void> {
     if (this.running) return this.running;
     if (!this.isActive() || this.paused || Date.now() < this.retryAt) return Promise.resolve();
     this.running = this.withStateLock(async () => {
@@ -81,20 +102,20 @@ export class TerminalReplyOutbox {
       let state = await this.readState();
       this.rememberProgress(state);
       if (state?.pending && !await this.flush(state)) return;
-      await withHistory?.(async rpc => {
+      await withHistory?.(async source => {
         if (!this.isActive()) return;
         if (!state) {
           const after = this.binding.replyStartAfter;
-          state = { version: 1, account: this.account, after: after === undefined ? await latestTerminalReplyTurn(rpc, this.binding.threadId) : after };
+          state = { version: 1, account: this.account, after: after === undefined ? await source.latest() : after };
           if (!this.isActive()) return;
           await this.save(state);
         }
-        const turns = await terminalTurnsAfter(rpc, this.binding.threadId, state.after, () => this.isActive());
+        const turns = await source.since(state.after, () => this.isActive());
         if (!this.isActive()) return;
         const previous = state.after;
         for (const turn of turns.slice(0, SYNC_BATCH)) {
           if (!this.isActive()) return;
-          const text = await readTerminalReply(rpc, this.binding.threadId, turn, () => this.isActive());
+          const { text } = turn;
           if (!this.isActive()) return;
           if (text?.trim()) {
             state.pending = { turnId: turn.id, chunks: splitReply(text), next: 0 };

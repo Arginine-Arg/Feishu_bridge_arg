@@ -27,6 +27,8 @@ export function listStructuredTmuxPanes(socket?: string): StructuredTmuxPane[] {
   if (!panes.length) return [];
   const rows = liveProcesses();
   return panes.flatMap(pane => {
+    const kind = pane.agentKind;
+    if (kind !== 'codex' && kind !== 'claude') return [];
     const descendants = descendantPids(pane.panePid, rows);
     const inForeground = (row: ProcessRow) => row.foreground === row.group && row.group > 0 &&
       !!pane.paneTty && pane.paneTty.replace(/^\/dev\//u, '') === row.tty.replace(/^\/dev\//u, '');
@@ -35,7 +37,7 @@ export function listStructuredTmuxPanes(socket?: string): StructuredTmuxPane[] {
       for (const pid of pids) {
         const row = rows.get(pid);
         if (!row || !inForeground(row)) continue;
-        const identity = parseStructuredAgentArgv(processArgv(pid, row.args), pane.agentKind);
+        const identity = parseStructuredAgentArgv(processArgv(pid, row.args), kind);
         if (!identity) continue;
         const codexHome = pane.agentKind === 'codex' ? readProcessEnv(pid)?.CODEX_HOME : undefined;
         const entry = { ...identity, ...(codexHome ? { codexHome } : {}) };
@@ -47,7 +49,7 @@ export function listStructuredTmuxPanes(socket?: string): StructuredTmuxPane[] {
     if (!matches.size && process.platform === 'linux') {
       const candidates = [...rows].filter(([pid, row]) => {
         if (descendants.has(pid) || !inForeground(row)) return false;
-        if (!parseStructuredAgentArgv(processArgv(pid, row.args), pane.agentKind)) return false;
+        if (!parseStructuredAgentArgv(processArgv(pid, row.args), kind)) return false;
         const env = readProcessEnv(pid);
         return env?.TMUX_PANE === pane.paneId && sameTmuxPath(env.TMUX?.split(',')[0] ?? '', pane.socketPath);
       });

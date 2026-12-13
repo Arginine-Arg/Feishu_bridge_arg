@@ -75,7 +75,7 @@ export interface DoctorReport {
   };
   runtimeBinding: SettingsSnapshot['subagents']['diagnostics']['runtime'] & {
     configuredForNewThreads: boolean;
-    match: 'bound' | 'not-bound' | 'stale-hosts' | 'no-marker';
+    match: 'bound' | 'not-bound' | 'stale-hosts' | 'no-marker' | 'dsh-per-turn';
   };
   workerRuntime: {
     startupVerification: 'not-run-by-default';
@@ -152,9 +152,10 @@ export async function loadDoctorReport(options: DoctorOptionsWithProbe = {}): Pr
 
 async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: SettingsSnapshot): Promise<DoctorReport> {
   const diagnostics = snapshot.subagents.diagnostics;
+  const dsh = snapshot.agentKind === 'dsh';
   const explicitBroker = snapshot.subagents.config.mode === 'broker';
   const brokerToolsDisabled =
-    !snapshot.subagents.config.enabled ||
+    !snapshot.subagents.config.enabled || !snapshot.subagents.config.modelTools ||
     snapshot.subagents.config.mode === 'off' ||
     snapshot.subagents.config.mode === 'fork';
   const checks: DoctorReport['checks'] = [];
@@ -182,9 +183,10 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
   });
   checks.push({
     id: 'native-collaboration',
-    status: brokerToolsDisabled || diagnostics.modelTools.brokerWired ? 'pass' : 'warn',
+    status: brokerToolsDisabled || diagnostics.modelTools.brokerWired && diagnostics.modelTools.nativeToolPolicy === 'shadow' ? 'pass' : 'warn',
     message: brokerToolsDisabled
       ? `Bridge Broker orchestration disabled by subagents.mode=${snapshot.subagents.config.mode}`
+      : dsh ? `DSH 每轮通过本机 MCP 挂载子代理工具；原生工具策略=${diagnostics.modelTools.nativeToolPolicy}。`
       : diagnostics.modelTools.brokerWired
         ? 'Bridge-managed new threads disable native collaboration tools; old unmarked threads fail closed'
         : 'native collaboration is preserved and may bypass Broker; encrypted agent_message failures remain possible',
@@ -215,7 +217,7 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
         ` keyFingerprint=${providerDetails.credential.fingerprint ?? '(none)'}`
       : 'cc-switch provider 完整配置尚未解析',
   });
-  const markerMatch: DoctorReport['runtimeBinding']['match'] =
+  const markerMatch: DoctorReport['runtimeBinding']['match'] = dsh ? 'dsh-per-turn' :
     diagnostics.runtime.namespaceBound &&
       diagnostics.runtime.liveIdentifiedAppServerHosts > 0
       ? 'bound'
@@ -226,8 +228,8 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
           : 'no-marker';
   checks.push({
     id: 'runtime-binding',
-    status: brokerToolsDisabled || markerMatch === 'bound' ? 'pass' : 'fail',
-    message: `markers=${diagnostics.runtime.brokerThreadMarkers.length}` +
+    status: brokerToolsDisabled || dsh || markerMatch === 'bound' ? 'pass' : 'fail',
+    message: dsh ? 'DSH 使用 ACP/SDK 单写入会话，按轮启动；不依赖 Codex App Server 或 thread marker。' : `markers=${diagnostics.runtime.brokerThreadMarkers.length}` +
       ` namespaceBound=${diagnostics.runtime.namespaceBound}` +
       ` hosts=${diagnostics.runtime.appServerHosts}` +
       ` liveHosts=${diagnostics.runtime.liveAppServerHosts}` +
@@ -239,7 +241,7 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
   checks.push({
     id: 'main-provider',
     status: snapshot.mainProvider.pendingSwitch === 'pending-next-turn' ? 'warn' : 'pass',
-    message: `ccSwitch=${snapshot.mainProvider.configuredCcSwitchProviderId ?? 'unknown'} ` +
+    message: dsh ? `DSH provider=${snapshot.dsh?.provider ?? 'unknown'} model=${snapshot.dsh?.model ?? 'unknown'} api=${snapshot.dsh?.api ?? 'auto'}` : `ccSwitch=${snapshot.mainProvider.configuredCcSwitchProviderId ?? 'unknown'} ` +
       `codexProvider=${snapshot.mainProvider.configuredCodexProviderId ?? 'unknown'} ` +
       `running=${snapshot.mainProvider.running.length} switch=${snapshot.mainProvider.pendingSwitch}`,
   });
@@ -520,7 +522,7 @@ async function buildDoctorReport(options: DoctorOptionsWithProbe, snapshot: Sett
       brokerShadowConfigured:
         diagnostics.modelTools.configured &&
         diagnostics.modelTools.nativeToolPolicy === 'shadow',
-      nativeBypassPossible: !diagnostics.modelTools.brokerWired,
+      nativeBypassPossible: !diagnostics.modelTools.brokerWired || diagnostics.modelTools.nativeToolPolicy !== 'shadow',
       trustedBrokerInterceptionHook: 'not-installed-or-unverified',
       hookCanBlockOrRewrite: diagnostics.modelTools.brokerWired,
       hookCanReplaceTool: false,
@@ -649,6 +651,7 @@ async function probeSubagentRoute(
       cwd: options.cwd ?? profile.workspaces.default ?? process.cwd(),
       stateDir: join(paths.profileDir, 'structured'),
       codexBin: profile.codex?.binaryPath ?? 'codex',
+      ...(profile.agentKind === 'dsh' ? { dsh: profile.dsh ?? { binaryPath: 'dsh' }, allowCodexFork: false } : {}),
       ...(profile.codex?.codexHome
         ? { codexHome: profile.codex.codexHome }
         : profile.codex?.inheritCodexHome === false

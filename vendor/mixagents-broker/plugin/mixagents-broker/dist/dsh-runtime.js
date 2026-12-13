@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { hostname } from "node:os";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildProcessInvocation, resolveCodexProcess } from "./codex-process.js";
@@ -54,8 +55,9 @@ export class DshRuntime extends EventEmitter {
             throw new BrokerError("invalid_input", "Finish or interrupt the active DSH turn before sending a follow-up");
         if (await realpath(agent.cwd) !== agent.cwd)
             throw new BrokerError("invalid_workspace", "The worker workspace has changed on disk");
-        if (agent.operation)
+        if (agent.operation || agent.status === "running" || agent.status === "starting") {
             throw new BrokerError("invalid_input", "The DSH worker already has an active request");
+        }
         // Reserve the slot before the first async process operation. Concurrent
         // Broker processes are additionally serialized by DSH's writer lease.
         const opening = this.#open(agent.cwd, agent.homeId, async (connection) => {
@@ -86,6 +88,9 @@ export class DshRuntime extends EventEmitter {
         const agent = await this.#restore(id);
         const previousStatus = agent.status;
         const opening = agent.operation;
+        if (!opening && (previousStatus === "running" || previousStatus === "starting")) {
+            throw new BrokerError("worker_owner_unreachable", "The active DSH turn belongs to another Broker process; cancel it through its original owner");
+        }
         if (opening && !agent.cancel)
             await opening;
         agent.cancel?.();
@@ -188,7 +193,7 @@ export class DshRuntime extends EventEmitter {
         const config = `({providers:{[${JSON.stringify(ROUTE)}]:{...${JSON.stringify(profile)},headers:Object.fromEntries(${JSON.stringify(headers)}.map(([name, ref])=>[name,process.env[ref]]))}}})`;
         const disabled = [
             "tool-subagent", "tool-subagent-fork", "tool-subagent-control",
-            "tool-plugin-manager", "tool-goal", "goal-round-driver", "tool-workflow",
+            "tool-plugin-manager", "tool-goal", "goal-round-driver", "tool-workflow", "session-title-llm",
         ];
         if (!route.tags.includes("web-search:enabled"))
             disabled.push("tool-web");
@@ -277,10 +282,12 @@ export class DshRuntime extends EventEmitter {
                 const result = record(await connection.peer.request("session/prompt", {
                     sessionId: agent.id, prompt: [{ type: "text", text: task }],
                 }, 0));
-                status = interrupted || result.stopReason === "cancelled" ? "interrupted" : "completed";
+                status = interrupted || result.stopReason === "cancelled" ? "interrupted" : result.stopReason === "end_turn" ? "completed" : "failed";
+                if (status === "failed")
+                    agent.error = `DSH ended with stop reason ${String(result.stopReason ?? "unknown")}; completion was not confirmed`;
             }
             catch (error) {
-                status = interrupted ? "interrupted" : "failed";
+                status = interrupted ? "interrupted" : error instanceof JsonRpcRemoteError ? "failed" : "unknown";
                 if (!interrupted)
                     agent.error = connection.safeError(error);
             }
@@ -292,7 +299,7 @@ export class DshRuntime extends EventEmitter {
                 await this.#persist(agent, status, agent.cursor + 1);
             }
             catch (error) {
-                status = "failed";
+                status = "unknown";
                 agent.error = `Could not save the latest DSH worker result: ${connection.safeError(error)}`;
             }
             finally {
@@ -321,14 +328,14 @@ export class DshRuntime extends EventEmitter {
             agentId: `broker:${runtimeId}:${agent.id}`, route: route.id, provider: route.provider, model: route.model,
             backend: "dsh_acp", status: agent.status, eventCursor: agent.cursor, eventStream: "events-v1",
             ...(agent.status === "completed" ? { output: agent.output } : {}),
-            ...(agent.status === "failed" && agent.error ? { error: agent.error } : {}),
+            ...((agent.status === "failed" || agent.status === "unknown") && agent.error ? { error: agent.error } : {}),
         };
     }
     async #restore(id) {
         if (!SESSION_ID.test(id))
             throw new BrokerError("invalid_agent", "Invalid DSH worker id");
         const cached = this.#agents.get(id);
-        if (cached)
+        if (cached?.operation)
             return cached;
         let value;
         try {
@@ -344,13 +351,18 @@ export class DshRuntime extends EventEmitter {
             throw new BrokerError("invalid_agent", "Invalid persisted DSH worker");
         }
         const hit = this.#agents.get(id);
-        if (hit)
+        if (hit?.operation)
             return hit;
         const cursor = Number.isSafeInteger(value.cursor) ? Number(value.cursor) : 0;
-        const status = value.status === "completed" || value.status === "interrupted" ? value.status : "failed";
+        const status = value.status === "completed" || value.status === "interrupted" || value.status === "failed" || value.status === "unknown"
+            ? value.status : ownerMayBeActive(value) ? "running" : "unknown";
+        if (hit && hit.cursor === cursor && hit.status === status)
+            return hit;
         const agent = { id, homeId: value.homeId, cwd: value.cwd, status, cursor, droppedThrough: cursor, events: [], outputChars: 0,
             output: typeof value.output === "string" ? value.output.slice(-MAX_OUTPUT) : "",
-            ...(status === "failed" ? { error: typeof value.error === "string" ? value.error : "DSH worker disconnected during a turn. Resume with an explicit follow-up." } : {}),
+            ...(status === "failed" || status === "unknown" ? {
+                error: typeof value.error === "string" ? value.error : "DSH worker disconnected during a turn; outcome unknown. Reconcile effects before sending an explicit follow-up.",
+            } : {}),
         };
         this.#agents.set(id, agent);
         return agent;
@@ -358,13 +370,29 @@ export class DshRuntime extends EventEmitter {
     #agentFile(id) { return path.join(this.directory, "agents", `${id}.json`); }
     #persist(agent, status = agent.status, cursor = agent.cursor) {
         const { id, homeId, cwd, output, error } = agent;
-        return this.#write(this.#agentFile(id), JSON.stringify({ id, homeId, cwd, status, cursor, output, error }));
+        return this.#write(this.#agentFile(id), JSON.stringify({ id, homeId, cwd, status, cursor, output, error, owner: { host: hostname(), pid: process.pid } }));
     }
     async #write(file, contents) {
         await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
         const temporary = `${file}.${randomUUID()}.tmp`;
         await writeFile(temporary, contents, { mode: 0o600 });
         await rename(temporary, file);
+    }
+}
+function ownerMayBeActive(value) {
+    const owner = record(value.owner);
+    if (!Number.isSafeInteger(owner.pid) || Number(owner.pid) <= 0 || typeof owner.host !== "string")
+        return false;
+    if (owner.host !== hostname())
+        return true;
+    if (owner.pid === process.pid)
+        return false;
+    try {
+        process.kill(Number(owner.pid), 0);
+        return true;
+    }
+    catch (error) {
+        return error.code !== "ESRCH";
     }
 }
 class WorkerConnection {

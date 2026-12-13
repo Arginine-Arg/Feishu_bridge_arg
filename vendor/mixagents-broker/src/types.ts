@@ -14,6 +14,7 @@ export type AgentStatus =
   | "interrupted"
   | "completed"
   | "failed"
+  | "unknown"
   | "not_found";
 
 export type AgentEventType =

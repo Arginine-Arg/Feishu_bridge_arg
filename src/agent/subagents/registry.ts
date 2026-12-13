@@ -12,6 +12,8 @@ import {
 } from '../../integrations/cc-switch-provider';
 import { log } from '../../core/logger';
 import { managedSandboxEnv } from './sandbox';
+import { localDshWorker } from '../dsh/local-worker';
+import { LOCAL_ROUTE_ID } from './local';
 import {
   mergeRuntimeRoutes,
   MixAgentsBrokerBackend,
@@ -73,6 +75,12 @@ export async function resolveSubagents(input: ResolveSubagentInput): Promise<Res
   };
   if (!config.enabled || config.mode === 'off') {
     return { ...base, kind: 'off', routes: [] };
+  }
+  if (input.requestedRoute === LOCAL_ROUTE_ID && input.dsh) {
+    const stateDir = input.stateDir ?? defaultGeneratedRuntimeDir(env);
+    const local = await localDshWorker({ config, dsh: input.dsh, cwd: input.cwd, stateDir,
+      env: await managedSandboxEnv(stateDir, env, config.sandboxPath) });
+    return { ...base, kind: 'mixagents', ...local, routes: [local.route] };
   }
   if (config.mode === 'fork') {
     if (input.allowCodexFork === false) {

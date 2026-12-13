@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectInstalledAgents, resolveExecutablePath } from '../../../src/cli/agent-detection';
 import { createBootstrapProfileConfig } from '../../../src/cli/profile-bootstrap';
 import { writeVersionExecutable } from '../../helpers/fake-executable';
@@ -132,28 +132,16 @@ describe('first-run profile bootstrap', () => {
   it('detects available agents from PATH without inventing missing tools', async () => {
     const root = await makeRoot();
     const codex = await writeVersionExecutable(root, 'codex', 'codex 1.2.3');
-    const oldPath = process.env.PATH;
-    const oldClaude = process.env.LARK_CHANNEL_CLAUDE_BIN;
-    const oldCodex = process.env.LARK_CHANNEL_CODEX_BIN;
-    process.env.PATH = root;
-    process.env.LARK_CHANNEL_CLAUDE_BIN = 'missing-claude';
-    process.env.LARK_CHANNEL_CODEX_BIN = process.platform === 'win32' ? codex : 'codex';
+    vi.stubEnv('PATH', root);
+    vi.stubEnv('LARK_CHANNEL_CLAUDE_BIN', 'missing-claude');
+    vi.stubEnv('LARK_CHANNEL_CODEX_BIN', process.platform === 'win32' ? codex : 'codex');
+    vi.stubEnv('ARG_BRIDGE_DSH_BIN', undefined);
     try {
       await expect(detectInstalledAgents()).resolves.toEqual([
         { kind: 'codex', binaryPath: codex },
       ]);
     } finally {
-      process.env.PATH = oldPath;
-      if (oldClaude === undefined) {
-        delete process.env.LARK_CHANNEL_CLAUDE_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CLAUDE_BIN = oldClaude;
-      }
-      if (oldCodex === undefined) {
-        delete process.env.LARK_CHANNEL_CODEX_BIN;
-      } else {
-        process.env.LARK_CHANNEL_CODEX_BIN = oldCodex;
-      }
+      vi.unstubAllEnvs();
     }
   });
 

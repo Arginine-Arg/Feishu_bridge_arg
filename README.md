@@ -10,7 +10,7 @@ A lightweight bot that bridges Feishu / Lark messenger with local Claude Code, C
 
 **Restarting with a bound Codex terminal:** leave tmux open and run `arg-bridge restart --profile codex`. Bridge keeps connected terminals alive, even at an empty prompt. If you changed Magpie's catalog, open `/model` again after the command confirms the refresh. Reopening the same native thread in its original pane also keeps the original Feishu chat or topic; no second `/tmux bind` is needed.
 
-Version 1.23.3 keeps the Feishu reply open when a structured Codex turn stalls. The live card shows the waiting notice and then receives the full reply when Codex resumes. In a structured Codex chat, `/recover continue` checks the current turn and its pending approvals before interrupting it and sending `continue` on the same thread. In a DeepSeek Harness chat, use `/stop`, wait for the run to end, then send a follow-up in that chat.
+Version 1.23.3 keeps the Feishu reply open when a structured Codex turn stalls. The live card shows the waiting notice and then receives the full reply when Codex resumes. In a structured Codex chat, `/recover continue` checks the current turn and its pending approvals before interrupting it and sending `continue` on the same thread. As of 1.28.0, `/recover continue` can also explicitly continue an idle DSH session without interrupting or replaying an active turn.
 
 Version 1.22.1 makes the subagent settings use one provider/model priority list for read-only side sessions, writable workers, Broker tools, and RSI reviewers. The advanced section no longer asks for a separate model or write route; old manual model pins are cleared when settings is saved.
 

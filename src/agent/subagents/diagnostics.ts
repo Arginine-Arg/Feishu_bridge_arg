@@ -460,9 +460,8 @@ export async function collectSubagentDiagnostics(input: {
       modelTools: {
         ...base.modelTools,
         brokerWired: configuredForNewThreads &&
-          Boolean(marker) &&
-          structuredRuntime.liveIdentifiedAppServerHosts > 0 &&
-          Boolean(selection.route),
+          (Boolean(input.dsh) || Boolean(marker) && structuredRuntime.liveIdentifiedAppServerHosts > 0) &&
+          Boolean(selection.route?.available),
       },
       selectedRoute: {
         id: selection.route?.id ?? null,

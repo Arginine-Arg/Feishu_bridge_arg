@@ -341,6 +341,7 @@ export class MixAgentsBrokerBackend implements SubagentBackend {
           if (
             status === 'completed' ||
             status === 'failed' ||
+            status === 'unknown' ||
             status === 'interrupted' ||
             now - lastMailboxReconcileAt >= mailboxReconcileMs
           ) {
@@ -953,7 +954,7 @@ function resultFromAgentSnapshot(
   if (status === 'completed') {
     return { status, text: stringValue(snapshot.output) };
   }
-  if (status === 'failed') {
+  if (status === 'failed' || status === 'unknown') {
     return {
       status,
       error: redactSecrets(stringValue(snapshot.error) ?? '子代理执行失败'),
@@ -971,6 +972,7 @@ function sideStatus(value: unknown): SideAgent['status'] {
     value === 'running' ||
     value === 'completed' ||
     value === 'failed' ||
+    value === 'unknown' ||
     value === 'interrupted' ||
     value === 'not_found' ||
     value === 'timeout' ||

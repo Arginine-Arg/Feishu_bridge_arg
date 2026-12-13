@@ -1,6 +1,5 @@
-import { appendFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { SubagentAccess } from '../../config/profile-schema';
 import { log } from '../../core/logger';
 import { redactSecrets } from './mcp-client';
@@ -10,6 +9,32 @@ import {
   type SubagentRoute,
   type WriteAuthorization,
 } from './types';
+
+const PRIVATE_WORKSPACE_MARKERS = ['.arg-bridge-private', '.arg-bridge-local-only'] as const;
+
+export async function assertPrivateWorkspaceBoundary(route: SubagentRoute, workspace: string, parentWorkspace = workspace): Promise<void> {
+  if (route.local === true) return;
+  const parent = await realpath(parentWorkspace);
+  if (!(await isPrivateWorkspace(workspace)) && (workspace === parent || !(await isPrivateWorkspace(parent)))) return;
+  throw new SubagentUnavailableError('private_workspace_requires_local_route',
+    `This workspace is marked private and may only run on a workspace-local route. Route ${route.id} sends workspace content to a third-party model provider.`,
+    { route: route.id, workspace });
+}
+
+async function isPrivateWorkspace(workspace: string): Promise<boolean> {
+  let directory = workspace;
+  for (;;) {
+    for (const marker of PRIVATE_WORKSPACE_MARKERS) {
+      if (await lstat(join(directory, marker)).then(info => info.isFile() || info.isSymbolicLink(), error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      })) return true;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) return false;
+    directory = parent;
+  }
+}
 
 /**
  * How long a per-turn write authorization stays usable. An authorization is

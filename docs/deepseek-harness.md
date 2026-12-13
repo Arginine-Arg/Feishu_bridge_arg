@@ -1,15 +1,15 @@
 # DeepSeek Harness
 
 DeepSeek Harness runs as a structured Bridge profile. Bridge uses the official
-`dsh` process over ACP and the same Feishu reply, permission card, and side
-session handling as its other structured profiles.
+`dsh` process over ACP for ordinary turns and its SDK for native goals and
+manual compaction. These paths do not require a Codex executable.
 
 ## Migrate a Codex profile
 
 Install the tested official Harness build with Node.js 24.9 or newer.
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.1
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 arg-bridge profile create-dsh dsh --from codex
 arg-bridge settings --profile dsh
 ```
@@ -44,10 +44,13 @@ its members by its own rules. The same list is available to subagents.
   available models. `/model <id>` selects a model for that chat and provider.
 - `/status` reports the current session. `/stop` cancels the active turn.
   Approval cards and `/answer` resolve individual tool requests.
-- For Codex structured sessions, `/recover status` shows the provider state.
-  `/recover continue` is the manual Esc then continue operation. It refuses
-  to act while an approval or tool is active and verifies the interrupted turn
-  before sending the new input.
+- `/goal <objective>` starts a native Harness goal. `/goal status`, `/goal edit`,
+  `/goal pause`, `/goal resume`, and `/goal clear` use the native goal store.
+  `/compact` invokes the native compactor. A goal keeps the SDK owner open
+  while its rounds run; `/btw` uses an independent worker.
+- `/recover status` reports DSH state. `/recover continue` explicitly prompts
+  the original idle session to verify prior effects and continue. There is
+  no automatic replay of undocumented or interrupted provider operations.
 - `/new` starts a new session. In a private chat, `/resume` lists the sessions
   previously used by that chat in the current workspace.
 - `/btw`, `/btw result`, and `/btw out` use the existing MixAgents routes and
@@ -62,19 +65,38 @@ its members by its own rules. The same list is available to subagents.
 Linux DSH workers require a working `bwrap` (Bubblewrap). macOS workers use
 `sandbox-exec`. On Windows, use read-only DSH worker routes. Linux and macOS
 workers can write within the authorized project and their own private state
-and temporary directories. A completed or interrupted worker keeps its DSH
-session and can accept a follow-up when idle. If the Broker process exits
-mid-turn, send an explicit follow-up to resume the same worker.
+and temporary directories. A bounded wait does not interrupt the worker.
+Query the original worker with `wait_agent` or `/btw result`. Broker process
+loss can stop an active ACP process; the recorded result then reads `unknown`,
+not completed. Verify prior effects before giving the same worker an explicit
+follow-up. Do not resubmit the original task blindly.
 
-Open a Bridge terminal client from the same workspace by running
-`arg-bridge native <session-id> --profile dsh`. It reads the selected provider
-again on each turn and resumes the same DSH session. The profile has its own
-DSH data directory by default. An optional absolute `dsh.home` can point a
-profile at a Harness installation that already owns the desired session.
+For private side work, set a trusted local model URL and ID in advanced
+settings, and use `/btw --route workspace-local --read-only <task>` or select
+`workspace-local` in `spawn_agent`. On DSH this route uses Harness rather than
+Codex. A `.arg-bridge-private` marker blocks third-party side dispatch by
+default. A loopback model must be trusted not to relay data; the marker is
+not a blanket sandbox against all other host network traffic.
+The local route does not filter its result mailbox. If the main model is
+external, anything it receives from `wait_agent` leaves the host. For tasks
+that must keep raw data and results local, use a local main model too; do not
+put raw results into a mailbox read by an external model.
 
-DSH allows a single session writer. Bridge closes the ACP session after each
-turn to release its lock before another client resumes. A live owner must
-close the session before another client can write. ACP in the tested build
-delivers committed assistant messages, tool events, and approvals. It has
-no shared live terminal, active-turn steering, or slash-command protocol for
-Harness-native `/goal` and `/compact`. Provider retries run inside Harness.
+## 终端和飞书共享会话
+
+1. 在同一工作目录的 tmux pane 里运行 `arg-bridge native --bridge --profile dsh`。
+   恢复时用 `arg-bridge native --bridge <session-id> --profile dsh`。
+2. 在飞书聊天或话题发送 `/tmux list`，再发送 `/tmux bind thread <session-id>`。
+   `/tmux status`、`/tmux attach`、`/tmux tail` 和 `/tmux unbind` 可检查或解除绑定。
+3. 飞书任务发给原 pane 的会话所有者，不创建第二个 Harness writer；绑定后从终端发起的回复也可转发至飞书。
+   退出后在同一 pane 打开同一个 ID 即可恢复。ID、工作目录或 pane 不匹配时拒绝操作，不会另开会话代跑。
+
+普通 `arg-bridge native` 同样使用 DSH profile，支持 `/model`、`/goal`、`/compact`、`/btw`、`/answer` 和 `/stop`。主模型可以调用 Broker 的 MCP 子代理工具；在高级设置选择隐藏原生子代理工具时，Bridge 使用所选路由，保留 Harness 的原生目标和压缩功能。
+
+Profile 默认使用独立 DSH 数据目录。`dsh.home` 可以指向已有 Harness 数据目录，确认其他客户端释放写锁后，用 `--adopt <session-id>` 打开；不会导入 Codex 历史或把不同目录的会话拼在一起。
+
+## 协议边界
+
+- 端到端验证使用 Linux、官方 Harness `0.2.2-rc.1` / `0.2.2-rc.5` 和本地合成模型。普通 `dsh web`、Desktop 和未被 Bridge 管理的 TUI 不能作为活动 pane 接管。
+- ACP 没有原地 `/steer` 接口；Bridge 会明确拒绝，不会私自排队、停止任务或开启新轮。模型重试由 Harness 负责；Codex 的 App Server 接管和恢复机制不会套用到 DSH。
+- DSH 的 tmux 绑定依赖本机 Unix socket；Windows 不支持此绑定。任务可以显式续跑，但进程被强制终止后不保证旧命令继续执行。

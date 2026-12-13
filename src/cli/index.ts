@@ -42,14 +42,14 @@ program
 // === process-level commands (work directly on bridge processes) ===
 
 program.command('native [thread]')
-  .description('Open or resume an agent in this shell; Codex shares an App Server with Bridge')
+  .description('Open or resume an agent in this shell; Codex and DSH can share a Bridge-managed session')
   .option('--profile <name>', 'profile whose agent and permissions to use')
   .option('--yolo', 'alias for --dangerously-bypass-approvals-and-sandbox on a new Codex thread')
   .option('--dangerously-bypass-approvals-and-sandbox', 'skip approvals and sandboxing on a new Codex thread')
   .option('-s, --sandbox <mode>', 'read-only, workspace-write, or danger-full-access')
   .option('-a, --ask-for-approval <policy>', 'never or on-request (resume inherits frozen permissions)')
-  .option('--bridge', 'Open a Bridge-managed native TUI with Broker dynamic tools')
-  .option('--adopt <thread-id>', 'Migrate an existing Codex thread into a new Bridge-managed thread')
+  .option('--bridge', 'Open a Bridge-managed terminal with Broker tools for Codex or DSH')
+  .option('--adopt <session-id>', 'Migrate an existing Codex thread or resume a DSH session from the configured home')
   .option('--follow-current-provider', 'With --adopt create a new provider generation; with --bridge <thread-id> rebind that idle thread in place')
   .action(async (thread: string | undefined, opts: {
     profile?: string;

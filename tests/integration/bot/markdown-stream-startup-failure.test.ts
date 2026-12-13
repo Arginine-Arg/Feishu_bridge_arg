@@ -839,14 +839,14 @@ describe('markdown stream startup failures', () => {
     expect(h.sessions.getRaw('oc_dm')?.sessionId).toBe('dsh-session-1');
   });
 
-  it('handles DSH recovery guidance as a Feishu command without starting an agent run', async () => {
+  it('routes explicit DSH continuation to the structured session instead of a Codex recovery command', async () => {
     const h = await createHarness({ agentKind: 'dsh' });
     const control = vi.fn(async () => []);
     h.agent.structuredControl = control;
     await startTestBridge(h);
     await h.channel.handlers.message?.(message('om_dsh_recover', '/recover continue'));
-    expect(lastMarkdown(h.channel)).toContain('DeepSeek Harness 请用 /stop');
-    expect(h.agent.runOptions).toHaveLength(0);
+    await waitFor(() => h.agent.runOptions.length === 1);
+    expect(h.agent.runOptions[0]).toMatchObject({ prompt: '/recover continue', liveInputMode: 'command' });
     expect(control).not.toHaveBeenCalled();
   });
 

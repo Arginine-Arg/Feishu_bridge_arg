@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse } from 'node:path';
 import { hostname } from 'node:os';
-import type { SubagentAccess, SubagentConfig } from '../../config/profile-schema';
+import type { DshConfig, SubagentAccess, SubagentConfig } from '../../config/profile-schema';
+import { localDshWorker } from '../dsh/local-worker';
 import { loadBrokerRouteMap } from '../../integrations/broker-routes';
 import { readCcSwitchState } from '../../integrations/cc-switch';
 import { writeFileAtomic } from '../../platform/atomic-write';
@@ -17,7 +18,7 @@ import {
 } from './mixagents';
 import { redactSecrets } from './mcp-client';
 import { selectSubagentRoute } from './registry';
-import { dataBoundary, decideAccess, recordAuthorization } from './authorization';
+import { assertPrivateWorkspaceBoundary, dataBoundary, decideAccess, recordAuthorization } from './authorization';
 import { LOCAL_ROUTE_ID, LocalWorkspaceBackend } from './local';
 import { askWorkerOwner, WorkerOwnerChannel, type WorkerOwner, type WorkerRequest } from './worker-owner';
 import { probeSandboxCandidate, requireSandbox, sandboxEnvironment, selectSandbox, type SandboxSelection } from './sandbox';
@@ -63,12 +64,6 @@ const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_QUEUED_MESSAGES = 16;
 const MAX_QUEUED_BYTES = 256 * 1024;
 const MAX_WAIT_MS = 60 * 60_000;
-
-/**
- * Files that mark a workspace as private. A workspace carrying one of these
- * may only run on a workspace-local route.
- */
-const PRIVATE_WORKSPACE_MARKERS = ['.arg-bridge-private', '.arg-bridge-local-only'] as const;
 
 export interface DynamicToolFunctionSpec {
   type: 'function';
@@ -236,6 +231,7 @@ export interface BrokerToolControllerOptions {
   /** Explicit bubblewrap path from settings; wins over discovery. */
   sandboxPath?: string;
   codexBin?: string;
+  dsh?: DshConfig;
   /**
    * Returns the App Server call id for the request being handled. It
    * deduplicates the same event delivered to several clients when the model
@@ -419,7 +415,7 @@ export class BrokerToolController implements BrokerToolHost {
     this.backend = undefined;
     this.backendConfigKey = undefined;
     this.currentRuntime = undefined;
-    await backend.closeBackend?.().catch(() => {});
+    if (![...this.ownedBackends.values()].includes(backend)) await backend.closeBackend?.().catch(() => {});
   }
 
   async close(): Promise<void> {
@@ -428,7 +424,7 @@ export class BrokerToolController implements BrokerToolHost {
     for (const timer of this.workerTimers.values()) clearTimeout(timer);
     this.workerTimers.clear();
     await this.channel.close();
-    await Promise.all([...new Set([this.backend, ...this.ownedBackends.values()])].map(backend => backend?.closeBackend?.().catch(() => {})));
+    await Promise.all([...new Set([this.backend, this.localBackend, ...this.ownedBackends.values()])].map(backend => backend?.closeBackend?.().catch(() => {})));
     if (this.ownedBackends.size && !this.inFlightCalls.size) {
       await this.changeState(() => {
         for (const worker of this.workers.values()) {
@@ -482,7 +478,9 @@ export class BrokerToolController implements BrokerToolHost {
         'workspace-write worker 未在 profile 中启用（subagents.allowWriteWorkers=false）。',
       );
     }
-    const requestedName = optionalString(args.name, 'name', 64);
+    const logicalName = optionalString(args.logical_name, 'logical_name', 64);
+    const requestedName = optionalString(args.name, 'name', 64) ?? logicalName;
+    if (logicalName && logicalName !== requestedName) return failure('name and logical_name must match when both are provided');
     if (requestedName && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(requestedName)) {
       return failure('name must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}');
     }
@@ -559,6 +557,10 @@ export class BrokerToolController implements BrokerToolHost {
   ): Promise<DynamicToolCallResult> {
     const task = requiredString(args.task, 'task', MAX_TASK_BYTES);
     const target = await this.resolveWorker(args);
+    if (target.route.backend === 'dsh_acp' && (target.agent.status === 'starting' || target.agent.status === 'running')) {
+      return failure(JSON.stringify({ error: { code: 'worker_busy', message: 'Query the current DSH worker with wait_agent before submitting a follow-up.' },
+        agent_id: target.agent.agentId, thread_id: target.agent.threadId ?? null }));
+    }
     const config = await this.requireConfig();
     if (target.access === 'workspace-write' && !config.allowWriteWorkers) {
       throw new SubagentUnavailableError('route_access_denied', 'workspace-write workers are disabled by the current profile');
@@ -648,7 +650,7 @@ export class BrokerToolController implements BrokerToolHost {
         if (current.agent.status === 'running' && result.status !== 'timeout') this.applyResult(current, result);
         return current;
       });
-      if (result.status !== 'timeout') this.options.onEvent?.(
+      if (result.status === 'completed' || result.status === 'failed') this.options.onEvent?.(
         result.status === 'completed' ? 'worker_completed' : 'worker_failed', projectWorker(updated),
       );
       if (turnDecision?.effectiveAccess === 'workspace-write') {
@@ -748,7 +750,7 @@ export class BrokerToolController implements BrokerToolHost {
     const combined = AbortSignal.any([signal, timeoutSignal]);
     const results = await Promise.all(targets.map(async target => {
       const identity = { logical_path: target.logicalPath, agent_id: target.agent.agentId, thread_id: target.agent.threadId ?? null };
-      if (['closed', 'interrupted', 'completed', 'failed'].includes(target.agent.status)) {
+      if (['closed', 'interrupted', 'completed', 'failed', 'unknown'].includes(target.agent.status)) {
         return { ...identity, status: target.agent.status, text: target.result, error: target.error };
       }
       if (target.sending) {
@@ -813,7 +815,13 @@ export class BrokerToolController implements BrokerToolHost {
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
     // The local route is always reported so a private workspace has a visible
     // destination, even when it is not currently configured.
-    const localRoutes = await this.ensureLocalBackend(config.localRoute, this.sandbox ? sandboxEnvironment(this.sandbox, this.env) : this.env).listRoutes(signal);
+    const localEnv = this.sandbox ? sandboxEnvironment(this.sandbox, this.env) : this.env;
+    const localRoutes = this.options.dsh
+      ? await new LocalWorkspaceBackend({ binary: this.options.dsh.binaryPath, env: localEnv,
+          baseUrl: config.localRoute?.baseUrl ?? localEnv.ARG_BRIDGE_LOCAL_BASE_URL,
+          model: config.localRoute?.model ?? localEnv.ARG_BRIDGE_LOCAL_MODEL }).listRoutes(signal)
+      : await this.ensureLocalBackend(config.localRoute, localEnv).listRoutes(signal);
+    if (this.options.dsh && localRoutes[0]) localRoutes[0].backend = 'dsh_acp';
     const allRoutes = [
       ...visibleRoutes,
       ...localRoutes.filter(route => !visibleRoutes.some(item => item.id === route.id)),
@@ -831,6 +839,7 @@ export class BrokerToolController implements BrokerToolHost {
           id: route.id,
           provider: boundary.provider,
           model: route.model,
+          backend: route.backend ?? null,
           max_access: route.maxAccess,
           available: route.available,
           missing_environment: route.missingEnvironment,
@@ -1078,7 +1087,14 @@ export class BrokerToolController implements BrokerToolHost {
   ): Promise<SubagentBackend> {
     const existing = this.ownedBackends.get(record.agent.agentId) ?? record.backend;
     if (existing) return existing;
-    if (record.route.local === true) return this.ensureLocalBackend(config.localRoute, await this.sandboxEnv(config));
+    if (record.route.local === true) {
+      if (record.route.backend === 'dsh_acp') {
+        const local = await this.resolveRoute(record.access, LOCAL_ROUTE_ID, signal);
+        if (local.route.targetFingerprint !== record.route.targetFingerprint) throw new Error('原 DSH 本机线路已变化，未转移 worker。');
+        return local.backend;
+      }
+      return this.ensureLocalBackend(config.localRoute, await this.sandboxEnv(config));
+    }
     if (this.options.routeResolver) return (await this.resolveRoute(record.access, record.route.id, signal)).backend;
     return this.ensureBackend(config);
   }
@@ -1109,6 +1125,16 @@ export class BrokerToolController implements BrokerToolHost {
     // An explicitly requested local route runs on its own backend; it must not
     // be resolved through the third-party Broker runtime.
     if (requestedRoute === LOCAL_ROUTE_ID) {
+      if (this.options.dsh) {
+        const local = await localDshWorker({ config, dsh: this.options.dsh, cwd: this.options.cwd,
+          stateDir: dirname(this.options.stateFile), env: await this.sandboxEnv(config) });
+        if (this.localBackend && this.localConfigKey === local.route.targetFingerprint) {
+          return { backend: this.localBackend, route: local.route, routes: [local.route] };
+        }
+        this.localBackend = local.backend;
+        this.localConfigKey = local.route.targetFingerprint;
+        return { ...local, routes: [local.route] };
+      }
       // A local worker runs on this host, so it does need the selected
       // implementation ahead of any broken bundled binary.
       const localBackend = this.ensureLocalBackend(config.localRoute, await this.sandboxEnv(config));
@@ -1302,7 +1328,7 @@ export class BrokerToolController implements BrokerToolHost {
     const childEnv = await this.sandboxEnv(config);
     const combinedKey = `${key}:${runtimeKey}:${this.sandbox?.fingerprint}:${this.sandbox?.selected?.path ?? ''}`;
     if (this.backend && this.backendConfigKey === combinedKey) return this.backend;
-    if (this.backend) await this.backend.closeBackend?.().catch(() => {});
+    if (this.backend && ![...this.ownedBackends.values()].includes(this.backend)) await this.backend.closeBackend?.().catch(() => {});
     // The Broker starts its worker as a local `codex app-server` child, so the
     // worker's sandbox is applied on this host and the selected bubblewrap
     // must win on PATH here too.
@@ -1555,6 +1581,7 @@ export function brokerToolSpecs(
           type: 'object',
           properties: {
             name: { type: 'string', description: 'Stable worker name; unique within this parent thread.' },
+            logical_name: { type: 'string', description: 'Alias for name.' },
             task: { type: 'string', description: 'Task body delivered as ordinary user input to the worker.' },
             route: { type: 'string', description: 'Optional explicit Broker route ID. Use "workspace-local" to keep workspace files on this host.' },
             access: {
@@ -1843,26 +1870,6 @@ async function canonicalWorkspace(requested: string | undefined, fallback: strin
   return canonical;
 }
 
-/**
- * Keeps a workspace marked private on local routes only. A third-party route
- * would export its files even when it is granted workspace-write.
- */
-async function assertPrivateWorkspaceBoundary(
-  route: SubagentRoute,
-  workspace: string,
-  parentWorkspace: string,
-): Promise<void> {
-  if (route.local === true) return;
-  const parent = await realpath(parentWorkspace);
-  if (!(await isPrivateWorkspace(workspace)) && (workspace === parent || !(await isPrivateWorkspace(parent)))) return;
-  throw new SubagentUnavailableError(
-    'private_workspace_requires_local_route',
-    'This workspace is marked private and may only run on a workspace-local route. ' +
-      `Route ${route.id} sends workspace content to a third-party model provider.`,
-    { route: route.id, workspace },
-  );
-}
-
 function requiredString(value: unknown, label: string, maxBytes: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} must be a non-empty string`);
   if (Buffer.byteLength(value, 'utf8') > maxBytes) throw new Error(`${label} exceeds ${maxBytes} bytes`);
@@ -1941,24 +1948,6 @@ function failureWithCode(error: unknown): DynamicToolCallResult {
     }, null, 2));
   }
   return failure(safeError(error));
-}
-
-/**
- * A workspace inherits a private marker from its project ancestors.
- */
-async function isPrivateWorkspace(workspace: string): Promise<boolean> {
-  let directory = workspace;
-  for (;;) {
-    for (const marker of PRIVATE_WORKSPACE_MARKERS) {
-      if (await lstat(join(directory, marker)).then(info => info.isFile(), error => {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-        throw error;
-      })) return true;
-    }
-    const parent = dirname(directory);
-    if (parent === directory) return false;
-    directory = parent;
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

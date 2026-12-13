@@ -37,11 +37,13 @@ const MAX_CAPTURE_BYTES = 1024 * 1024;
 function assertLoopback(baseUrl: string): void {
   let host: string;
   try {
-    host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+    const url = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('invalid endpoint');
+    host = url.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
   } catch {
     throw new SubagentUnavailableError(
       'local_route_unavailable',
-      `workspace-local route 需要本机运行时地址，无法解析：${baseUrl}`,
+      'workspace-local route 需要不含内嵌凭据、查询参数和片段的本机 HTTP(S) 地址。',
     );
   }
   if (!LOOPBACK_HOSTS.has(host)) {

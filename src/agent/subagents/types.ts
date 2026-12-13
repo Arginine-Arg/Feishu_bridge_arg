@@ -6,6 +6,7 @@ export type SideAgentStatus =
   | 'running'
   | 'completed'
   | 'failed'
+  | 'unknown'
   | 'interrupted'
   | 'not_found'
   | 'timeout'

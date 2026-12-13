@@ -1002,10 +1002,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   const readsBridgeState = bridgeCommand && /^\/(?:help|status|tmux)(?:\s|$)/u.test(route.msg.content.trim());
   let agent = readsBridgeState ? rootAgent : rootAgent.forScope?.(scope) ?? rootAgent;
   if (/^\/recover(?:\s|$)/iu.test(route.msg.content.trim()) &&
-      (agent.id === 'dsh' || agent.id === 'claude' || !agent.structuredControl)) {
-    const markdown = agent.id === 'dsh'
-      ? 'DeepSeek Harness 请用 /stop 停止任务，确认结束后再发一条消息继续当前会话。'
-      : '/recover 适用于 Codex 结构化会话。';
+      (agent.id === 'claude' || !agent.structuredControl)) {
+    const markdown = '/recover 适用于 Codex 和 DeepSeek Harness 结构化会话。';
     await channel.send(msg.chatId, { markdown }, {
       replyTo: msg.messageId, ...(threadId ? { replyInThread: true } : {}),
     });
