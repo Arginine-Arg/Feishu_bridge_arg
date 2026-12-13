@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.0",
+  version: "1.28.1",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -8151,7 +8151,12 @@ async function maybeResolveProfileRuntime(profile2) {
   }
 }
 function agentDisplay(agentKind) {
-  return agentKind === "codex" ? { id: "codex", displayName: "Codex CLI" } : { id: "claude", displayName: "Claude Code" };
+  const displayName = {
+    claude: "Claude Code",
+    codex: "Codex CLI",
+    dsh: "DeepSeekRuntime"
+  };
+  return { id: agentKind, displayName: displayName[agentKind] };
 }
 
 // src/cli/commands/start.ts

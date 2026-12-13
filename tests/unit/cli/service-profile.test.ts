@@ -181,6 +181,59 @@ describe('profile-aware service commands', () => {
     );
   });
 
+  it.each([
+    ['claude', 'Claude Code'],
+    ['dsh', 'DeepSeekRuntime'],
+  ] as const)('reports the %s service agent from the live process entry', async (agentKind, displayName) => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    mocks.resolveProfileRuntime.mockResolvedValue({
+      profile: agentKind,
+      configPath: '/tmp/lark-channel-home/config.json',
+      appPaths: {
+        profile: agentKind,
+        rootDir: '/tmp/lark-channel-home',
+        larkCliConfigDir: `/tmp/lark-channel-home/profiles/${agentKind}/lark-cli`,
+        larkCliSourceConfigFile: `/tmp/lark-channel-home/profiles/${agentKind}/lark-cli-source/config.json`,
+        profileLockFile: `/tmp/lark-channel-home/registry/locks/profile/${agentKind}.lock`,
+        appLockFile: (appId: string) => `/tmp/lark-channel-home/registry/locks/app/${appId}.lock`,
+      },
+      cfg: {
+        accounts: {
+          app: {
+            id: `cli_${agentKind}`,
+            secret: '${APP_SECRET}',
+            tenant: 'feishu',
+          },
+        },
+        agentKind,
+      },
+    });
+    mocks.readActiveProfile.mockResolvedValue(agentKind);
+    mocks.loadRootConfig.mockResolvedValue({ profiles: { [agentKind]: {} } });
+    mocks.readAndPrune
+      .mockReturnValueOnce([])
+      .mockReturnValue([
+        processEntry({
+          id: `p-${agentKind}`,
+          pid: 12347,
+          appId: `cli_${agentKind}`,
+          profileName: agentKind,
+          agentKind,
+          botName: `${displayName} Bot`,
+        }),
+      ]);
+
+    await runServiceStart({ profile: agentKind, skipCheckLarkCli: true });
+
+    expect(mocks.getServiceAdapter).toHaveBeenCalledWith(agentKind);
+    expect(lines).toContain(
+      `✓ 已启动  bot: ${displayName} Bot (cli_${agentKind})  agent: ${displayName} (${agentKind})  进程: p-${agentKind}`,
+    );
+  });
+
   it('uses materialized config for service preflight after env secret materialization', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const materializedCfg = {

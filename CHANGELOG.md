@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.28.1
+
+- Report the real agent in the `start`/`restart` connection line for DeepSeekRuntime profiles. The label only recognized `codex` and printed every other agent as `Claude Code`, although the running process was DSH. The running agent and the registry entry were always correct; only the message was wrong.
+
 ## 1.28.0
 
 - Use the official DeepSeek Harness SDK for native `/goal` and `/compact`, retaining ACP for ordinary turns and using the same model selection, permissions and Broker routing in both.

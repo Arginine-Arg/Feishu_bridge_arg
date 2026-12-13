@@ -8,6 +8,8 @@
 
 `1.28.0` 将 DSH 原生 `/goal`、`/compact`、`/btw` 与飞书和终端打通。Linux 上可在 tmux 内运行 `arg-bridge native --bridge --profile dsh`，再从飞书用 `/tmux bind thread <session-id>` 连接同一个 Harness 会话，无需安装 Codex。DSH 的原生目标控制与 Codex 的 App Server 不是同一个协议；兼容范围见上面的 DSH 指南。
 
+`1.28.1` 修正 `start`/`restart` 启动行把 DSH 显示成 `Claude Code` 的问题。实际运行的 agent 和进程注册信息一直是对的，只是文案错误。
+
 [断线后何时会自动续跑](./docs/structured-backend.md#provider-recovery) · [Bridge 稳定性检查与改进清单](./docs/stability-review.zh.md)
 
 **改了设置或 Magpie 模型列表？** tmux 不用退出，直接运行 `arg-bridge restart --profile codex`。只要 Codex 终端还连着，即使停在输入框，Bridge 也不会关掉它。看到「已核对」后，在原终端重新打开 `/model` 就能看到新列表。在原 pane 退出再打开同一条原生会话，也不用回飞书重新 `/tmux bind`；消息仍回到原来的聊天或话题。
