@@ -35,7 +35,18 @@ function deepFreeze(value) {
   return value;
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  const resume = config?.resume;
+  if (resume) ctx.on('agent/created', async ({ agent, signal }) => {
+    if (agent.id !== resume.sessionId) return;
+    const previous = agent.model.current();
+    if (!previous || !resume.bridgeRoutes.includes(previous.provider)) return;
+    const llm = ctx.get('llm');
+    if (llm.listProviders().some(route => route.id === previous.provider)) return;
+    await llm.resolveCallConfig(resume.selection, signal);
+    signal?.throwIfAborted();
+    agent.model.select(resume.selection);
+  });
   const input = createReadStream('', { fd: ${DSH_STEER_FD_IN} });
   const output = createWriteStream('', { fd: ${DSH_STEER_FD_OUT} });
   let buffer = '';
@@ -128,8 +139,15 @@ export function dshSteerPlugin(): Promise<string> {
   return cached;
 }
 
-export function dshSteerPatchEntry(plugin: string): string {
-  return `- insert:\n    - id: ${PLUGIN_ID}\n      name: ${JSON.stringify(plugin)}\n`;
+export function dshSteerPatchEntry(plugin: string, resume?: DshResumeTarget): string {
+  return `- insert:\n    - id: ${PLUGIN_ID}\n      name: ${JSON.stringify(plugin)}\n` +
+    (resume ? `      config: ${JSON.stringify({ resume })}\n` : '');
+}
+
+export interface DshResumeTarget {
+  sessionId: string;
+  bridgeRoutes: readonly string[];
+  selection: { provider: string; model: string; reasoningEffort?: string };
 }
 
 /** Remove the materialized plugin; the next turn materializes a fresh one. */

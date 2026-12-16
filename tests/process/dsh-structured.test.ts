@@ -353,6 +353,27 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     expect(agent.threadId).toBeTruthy();
   }, 85_000);
 
+  it('resumes a legacy cc-switch session on Magpie before the first prompt', async () => {
+    const fixtureState = await fixture();
+    const original = fixtureState.session();
+    await original.submit({ runId: 'old', prompt: 'remember legacy context' }, () => {}, AbortSignal.timeout(30_000));
+    await original.close();
+    const resumed = new DshStructuredSession({
+      config: { binaryPath: binary, providerSource: 'magpie', magpieProviderId: 'group' },
+      cwd: fixtureState.root, home: fixtureState.home, env: { ...fixtureState.env, CODEX_HOME: fixtureState.root },
+      sessionId: original.id, sandbox: 'read-only', onSessionId: async () => { throw new Error('unexpected new session'); },
+      loadModel: async () => undefined, saveModel: async () => {},
+    });
+    cleanups.push(() => resumed.close());
+    expect(await resumed.prepare(AbortSignal.timeout(30_000))).toBe(original.id);
+    expect(fixtureState.gatewayRequests).toHaveLength(0);
+    await resumed.submit({ runId: 'resume', prompt: 'continue here' }, () => {}, AbortSignal.timeout(30_000));
+    expect(fixtureState.requests).toHaveLength(1);
+    expect(fixtureState.gatewayRequests).toHaveLength(1);
+    expect(fixtureState.gatewayRequests[0]?.model).toBe('group/best-gpt');
+    expect(fixtureState.gatewayRequests[0]?.body).toContain('remember legacy context');
+  }, 100_000);
+
   it('injects a steered message into the running turn without starting a new one', async () => {
     const f = await fixture();
     const session = f.session();
@@ -545,6 +566,8 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     cleanups.push(stopRelay);
     expect(await first.tmux.bind('chat:dsh', `thread ${sessionId}`, 'first-reply')).toMatchObject({ agentKind: 'dsh', paneId: pane!.paneId });
     await expect(first.tmux.bind('other-chat', `thread ${sessionId}`)).rejects.toThrow(/另一处/u);
+    expect((await first.modelChoices('chat:dsh', f.root)).selected.model).toBe('model-a');
+    expect(f.requests).toHaveLength(0);
     const turn = async (adapter: StructuredAdapter, text: string) => {
       const events: AgentEvent[] = [];
       for await (const event of adapter.run({ runId: text, prompt: text, cwd: f.root, scopeId: 'chat:dsh' }).events) events.push(event);
@@ -601,6 +624,10 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     const afterNative = f.requests.length;
     nativeLine('/exit');
     await expect.poll(async () => (await first.tmux.status('chat:dsh')).state, { timeout: 15_000 }).toBe('invalid');
+    const offline = await first.modelChoices('chat:dsh', f.root);
+    expect(offline.readOnlyReason).toContain('绑定保留');
+    expect(offline.routes[0]?.models.map(model => model.id)).toContain('model-b');
+    await expect(first.selectModel('chat:dsh', f.root, offline.selected)).rejects.toThrow(/终端/u);
     expect(await turn(first, 'must not fall back')).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'error', message: expect.stringContaining('绑定保留') }),
     ]));
@@ -609,11 +636,15 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     const restarted = client();
     cleanups.push(() => restarted.shutdown());
     await expect.poll(async () => (await restarted.tmux.status('chat:dsh')).state, { timeout: 30_000 }).toBe('external');
+    const menu = await restarted.modelChoices('chat:dsh', f.root);
+    await restarted.selectModel('chat:dsh', f.root, { routeId: menu.selected.routeId, model: 'model-b' });
+    expect(f.requests).toHaveLength(afterNative);
     expect(await turn(restarted, 'Feishu resume original')).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'system', sessionId }),
     ]));
     expect(f.requests.slice(afterNative)).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining('native terminal reply') })]));
-    expect(f.requests.length).toBeGreaterThanOrEqual(afterNative + 1);
+    expect(f.requests).toHaveLength(afterNative + 1);
+    expect(f.requests.at(-1)?.model).toBe('model-b');
   }, 180_000);
 
   it('forwards complete text, releases the writer, and follows cc-switch on the same session', async () => {

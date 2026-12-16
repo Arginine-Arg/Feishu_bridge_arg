@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.2",
+  version: "1.28.3",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -23502,6 +23502,7 @@ init_logger();
 init_profile_schema();
 var CC_SWITCH_ROUTE = "arg-bridge-cc-switch";
 var MAGPIE_ROUTE = "arg-bridge-magpie";
+var DSH_BRIDGE_ROUTES = [CC_SWITCH_ROUTE, MAGPIE_ROUTE];
 var KEY_ENV = "ARG_BRIDGE_DSH_PROVIDER_KEY";
 var HEADER_ENV_PREFIX = "ARG_BRIDGE_DSH_SECRET_HEADER_";
 var ENRICHMENT_TTL_MS = 10 * 6e4;
@@ -24060,7 +24061,18 @@ function deepFreeze(value) {
   return value;
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  const resume = config?.resume;
+  if (resume) ctx.on('agent/created', async ({ agent, signal }) => {
+    if (agent.id !== resume.sessionId) return;
+    const previous = agent.model.current();
+    if (!previous || !resume.bridgeRoutes.includes(previous.provider)) return;
+    const llm = ctx.get('llm');
+    if (llm.listProviders().some(route => route.id === previous.provider)) return;
+    await llm.resolveCallConfig(resume.selection, signal);
+    signal?.throwIfAborted();
+    agent.model.select(resume.selection);
+  });
   const input = createReadStream('', { fd: ${DSH_STEER_FD_IN} });
   const output = createWriteStream('', { fd: ${DSH_STEER_FD_OUT} });
   let buffer = '';
@@ -24145,11 +24157,12 @@ function dshSteerPlugin() {
   })();
   return cached;
 }
-function dshSteerPatchEntry(plugin) {
+function dshSteerPatchEntry(plugin, resume) {
   return `- insert:
     - id: ${PLUGIN_ID}
       name: ${JSON.stringify(plugin)}
-`;
+` + (resume ? `      config: ${JSON.stringify({ resume })}
+` : "");
 }
 
 // src/agent/dsh/steer-channel.ts
@@ -24779,7 +24792,7 @@ var DshStructuredSession = class {
       broker = turnBroker;
       await writeFile12(
         patch,
-        dshRoutesPatch(catalog.routes, selection, previous ? { routeId: previous.routeId ?? selection.routeId, model: previous.model } : void 0) + dshNativeToolPatch(turnBroker?.shadowNative) + await steerPatchEntry(),
+        dshRoutesPatch(catalog.routes, selection, previous ? { routeId: previous.routeId ?? selection.routeId, model: previous.model } : void 0) + dshNativeToolPatch(turnBroker?.shadowNative) + await steerPatchEntry(this.sessionId, selection),
         { mode: 384 }
       );
       if (turnBroker) {
@@ -25019,9 +25032,17 @@ var DshStructuredSession = class {
     }
   }
 };
-async function steerPatchEntry() {
+async function steerPatchEntry(sessionId, selection) {
   try {
-    return dshSteerPatchEntry(await dshSteerPlugin());
+    return dshSteerPatchEntry(await dshSteerPlugin(), sessionId && selection ? {
+      sessionId,
+      bridgeRoutes: DSH_BRIDGE_ROUTES,
+      selection: {
+        provider: selection.routeId,
+        model: selection.model,
+        ...selection.effort ? { reasoningEffort: selection.effort } : {}
+      }
+    } : void 0);
   } catch (error) {
     log.warn("agent", "dsh-steer-plugin-unavailable", { err: String(error) });
     return "";
@@ -29900,33 +29921,35 @@ ${prompt}
     void cwd;
     return false;
   }
+  async dshModelTarget(scope, cwd) {
+    const binding = this.bindings.get(scope);
+    if (binding) {
+      if (!sameTmuxPath(binding.cwd, cwd)) throw new Error("\u5DE5\u4F5C\u533A\u4E0E\u7ED1\u5B9A\u7684 DSH \u7EC8\u7AEF\u4E0D\u4E00\u81F4\uFF1B\u672A\u5207\u6362\u6A21\u578B\u3002");
+      const panes = await listDshNativePanes(this.options.profileDir, binding.target.socketPath);
+      const pane = resumedDshPane(binding.target, panes);
+      if (this.bindings.get(scope) !== binding) throw new Error("\u7ED1\u5B9A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00 /model\u3002");
+      if (!pane) return void 0;
+      return new RemoteDshPaneSession(this.options.profileDir, pane, binding.cwd);
+    }
+    const current = this.sessions.get(scope);
+    if (current?.main instanceof DshStructuredSession && sameTmuxPath(current.cwd, cwd)) return current.main;
+    return void 0;
+  }
   /** Every account, model and reasoning level this chat may switch to. */
   async modelChoices(scope, cwd) {
     if (this.id !== "dsh") throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
-    const session = this.sessions.get(scope)?.main;
-    if (session instanceof DshStructuredSession) return session.modelChoices();
-    if (session instanceof RemoteDshPaneSession) return session.modelChoices();
-    if (this.bindings.has(scope)) throw new Error("\u5DF2\u7ED1\u5B9A\u7684 DSH \u7EC8\u7AEF\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u6A21\u578B\u76EE\u5F55\uFF1B\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-    const probe2 = new DshStructuredSession({
-      config: this.options.dsh ?? { binaryPath: this.options.binary },
-      cwd,
-      loadConfig: async () => (await this.reloadProfileConfig())?.dsh,
-      home: dshHome(this.options.profileDir, (this.options.dsh ?? { binaryPath: this.options.binary }).home),
-      env: { ...this.options.env ?? process.env, ...buildLarkChannelEnv(this.options.larkChannel) },
-      onSessionId: async () => {
-      },
-      loadModel: async () => void 0,
-      saveModel: async () => {
-      },
-      loadSelection: () => this.loadDshSelection(scope, cwd),
-      saveSelection: (selection) => this.saveDshSelection(scope, cwd, selection)
-    });
-    try {
-      return await probe2.modelChoices();
-    } finally {
-      await probe2.close().catch(() => {
-      });
-    }
+    const session = await this.dshModelTarget(scope, cwd);
+    if (session) return session.modelChoices();
+    const catalog = await resolveDshRouteCatalog(
+      (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
+      this.options.env ?? process.env
+    );
+    const binding = this.bindings.get(scope);
+    if (binding) return {
+      ...describeDshCatalog(catalog, void 0, false),
+      readOnlyReason: `\u65E0\u6CD5\u786E\u8BA4\u539F DSH \u7EC8\u7AEF\uFF0C\u7ED1\u5B9A\u4FDD\u7559\u3002\u8BF7\u5728\u539F pane \u6062\u590D\u4F1A\u8BDD ${binding.threadId} \u540E\u91CD\u65B0\u6253\u5F00 /model\uFF0C\u6216\u786E\u8BA4\u540E\u7528 /tmux unbind \u89E3\u7ED1\u3002`
+    };
+    return describeDshCatalog(catalog, await this.loadDshSelection(scope, cwd), false);
   }
   /**
    * Apply one picker choice. A running turn changes from its next model step;
@@ -29934,14 +29957,14 @@ ${prompt}
    */
   async selectModel(scope, cwd, choice) {
     if (this.id !== "dsh") throw new Error("\u6B64 profile \u4E0D\u652F\u6301\u8DE8\u8D26\u53F7\u6A21\u578B\u9009\u62E9\u3002");
-    const session = this.sessions.get(scope)?.main;
-    if (session instanceof DshStructuredSession) return session.selectModel(choice);
-    if (session instanceof RemoteDshPaneSession) return session.selectModel(choice);
-    if (this.bindings.has(scope)) throw new Error("\u5DF2\u7ED1\u5B9A\u7684 DSH \u7EC8\u7AEF\u6682\u65F6\u65E0\u6CD5\u5207\u6362\u6A21\u578B\uFF1B\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    const session = await this.dshModelTarget(scope, cwd);
+    if (session) return session.selectModel(choice);
+    if (this.bindings.has(scope)) throw new Error("\u539F DSH \u7EC8\u7AEF\u4E0D\u53EF\u7528\uFF0C\u7ED1\u5B9A\u4FDD\u7559\uFF1B\u672A\u4FDD\u5B58\u6A21\u578B\u9009\u62E9\u3002");
     const catalog = await resolveDshRouteCatalog(
       (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
       { ...this.options.env ?? process.env, ...buildLarkChannelEnv(this.options.larkChannel) }
     );
+    if (this.bindings.has(scope)) throw new Error("\u7ED1\u5B9A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00 /model\u3002");
     const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
     await this.saveDshSelection(scope, cwd, selection);
     return { applied: "next-turn", selection, ...adjustedEffort ? { adjustedEffort } : {} };
@@ -35280,6 +35303,14 @@ async function showDshModelForm(ctx) {
     choices = await read;
   } catch (err) {
     await reply(ctx, `\u26A0\uFE0F \u65E0\u6CD5\u8BFB\u53D6\u6A21\u578B\u76EE\u5F55\uFF1A${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  if (choices.readOnlyReason) {
+    await reply(ctx, [
+      `\u26A0\uFE0F ${choices.readOnlyReason}`,
+      "\u5F53\u524D profile \u6A21\u578B\u76EE\u5F55\uFF08\u4EC5\u67E5\u770B\uFF0C\u975E\u7EC8\u7AEF\u5F53\u524D\u9009\u62E9\uFF09\uFF1A",
+      ...choices.routes.flatMap((route) => route.models.map((model) => `- ${route.name} \xB7 \`${model.id}\``))
+    ].join("\n"));
     return;
   }
   const card = dshModelFormCard({

@@ -93,6 +93,10 @@ put raw results into a mailbox read by an external model.
 
 ## 终端和飞书共享会话
 
+从 1.28.3 起，旧会话记录的 Bridge 路由已不存在时，恢复会先校验并使用当前选择，不需要修改存档。切换到其他服务商后，继续对话会将会话上下文交给新服务商。仅打开终端恢复会话不会重发旧任务。
+
+刚绑定或重启后可直接发 `/model`，无需先发普通消息。原终端离线时只显示 profile 目录，不保存选择。回到原 pane 和工作目录恢复相同 ID 后，再发 `/model`；不要删除 `dsh-home`。
+
 1. 在同一工作目录的 tmux pane 里运行 `arg-bridge native --bridge --profile dsh`。
    恢复时用 `arg-bridge native --bridge <session-id> --profile dsh`。
 2. 在飞书聊天或话题发送 `/tmux list`，再发送 `/tmux bind thread <session-id>`。

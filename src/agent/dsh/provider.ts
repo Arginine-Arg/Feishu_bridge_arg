@@ -13,6 +13,7 @@ import { discoverProviderModels } from '../../integrations/provider-models';
 
 const CC_SWITCH_ROUTE = 'arg-bridge-cc-switch';
 const MAGPIE_ROUTE = 'arg-bridge-magpie';
+export const DSH_BRIDGE_ROUTES = [CC_SWITCH_ROUTE, MAGPIE_ROUTE] as const;
 const KEY_ENV = 'ARG_BRIDGE_DSH_PROVIDER_KEY';
 const HEADER_ENV_PREFIX = 'ARG_BRIDGE_DSH_SECRET_HEADER_';
 /** A model catalog rarely changes; the picker refreshes it explicitly. */
@@ -437,6 +438,7 @@ export interface DshModelView {
 }
 
 export interface DshModelChoiceView {
+  readOnlyReason?: string;
   routes: Array<{ id: string; name: string; source: 'cc-switch' | 'magpie'; models: DshModelView[] }>;
   selected: { routeId: string; model: string; effort?: string };
   running: boolean;

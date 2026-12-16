@@ -17,6 +17,7 @@ import type { AgentEvent, AgentRunOptions, LiveSessionDiagnostics } from '../typ
 import { interactionEvent, textEvent, type StructuredSession } from '../structured/contracts';
 import {
   dshRoutesPatch,
+  DSH_BRIDGE_ROUTES,
   describeDshCatalog,
   modelEffortSlots,
   resolveDshSelection,
@@ -578,7 +579,7 @@ export class DshStructuredSession implements StructuredSession {
       broker = turnBroker;
       await writeFile(patch,
         dshRoutesPatch(catalog.routes, selection, previous ? { routeId: previous.routeId ?? selection.routeId, model: previous.model } : undefined)
-          + dshNativeToolPatch(turnBroker?.shadowNative) + (await steerPatchEntry()),
+          + dshNativeToolPatch(turnBroker?.shadowNative) + (await steerPatchEntry(this.sessionId, selection)),
         { mode: 0o600 });
       if (turnBroker) {
         mcp = await openDshBrokerMcp({ namespace: turnBroker.namespace, turnId: options.runId, signal,
@@ -808,9 +809,13 @@ export class DshStructuredSession implements StructuredSession {
  * cannot be materialized leaves the turn without a channel instead of failing
  * it; the capability check then reports steering as unavailable.
  */
-async function steerPatchEntry(): Promise<string> {
+async function steerPatchEntry(sessionId?: string, selection?: DshSelection): Promise<string> {
   try {
-    return dshSteerPatchEntry(await dshSteerPlugin());
+    return dshSteerPatchEntry(await dshSteerPlugin(), sessionId && selection ? {
+      sessionId, bridgeRoutes: DSH_BRIDGE_ROUTES,
+      selection: { provider: selection.routeId, model: selection.model,
+        ...(selection.effort ? { reasoningEffort: selection.effort } : {}) },
+    } : undefined);
   } catch (error) {
     log.warn('agent', 'dsh-steer-plugin-unavailable', { err: String(error) });
     return '';

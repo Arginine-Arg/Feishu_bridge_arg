@@ -82,7 +82,7 @@ import { latestTerminalReplyTurn, readTerminalReplyThread } from './terminal-rel
 import { TerminalReplyDeliveryPaused, TerminalReplyOutbox, terminalReplyKey } from './terminal-reply-outbox';
 import { ClaudeStructuredSession } from './claude';
 import { DshStructuredSession, type DshModelChoice } from '../dsh/session';
-import { resolveDshRouteCatalog, resolveDshSelection, type DshModelChoiceView, type DshSelection } from '../dsh/provider';
+import { describeDshCatalog, resolveDshRouteCatalog, resolveDshSelection, type DshModelChoiceView, type DshSelection } from '../dsh/provider';
 import { dshHome } from '../dsh/model-state';
 import { listDshNativePanes, RemoteDshPaneSession, resumedDshPane } from '../dsh/native-pane';
 import { DshTerminalReplies } from '../dsh/terminal-replies';
@@ -2943,26 +2943,36 @@ export class StructuredAdapter implements AgentAdapter {
     return false;
   }
 
+  private async dshModelTarget(scope: string, cwd: string) {
+    const binding = this.bindings.get(scope);
+    if (binding) {
+      if (!sameTmuxPath(binding.cwd, cwd)) throw new Error('工作区与绑定的 DSH 终端不一致；未切换模型。');
+      const panes = await listDshNativePanes(this.options.profileDir, binding.target.socketPath);
+      const pane = resumedDshPane(binding.target, panes);
+      if (this.bindings.get(scope) !== binding) throw new Error('绑定已变化，请重新打开 /model。');
+      if (!pane) return undefined;
+      return new RemoteDshPaneSession(this.options.profileDir, pane, binding.cwd);
+    }
+    const current = this.sessions.get(scope);
+    if (current?.main instanceof DshStructuredSession && sameTmuxPath(current.cwd, cwd)) return current.main;
+    return undefined;
+  }
+
   /** Every account, model and reasoning level this chat may switch to. */
   async modelChoices(scope: string, cwd: string): Promise<DshModelChoiceView> {
     if (this.id !== 'dsh') throw new Error('此 profile 不支持跨账号模型选择。');
-    const session = this.sessions.get(scope)?.main;
-    if (session instanceof DshStructuredSession) return session.modelChoices();
-    if (session instanceof RemoteDshPaneSession) return session.modelChoices();
-    if (this.bindings.has(scope)) throw new Error('已绑定的 DSH 终端暂时无法读取模型目录；请稍后重试。');
-    const probe = new DshStructuredSession({
-      config: this.options.dsh ?? { binaryPath: this.options.binary },
-      cwd,
-      loadConfig: async () => (await this.reloadProfileConfig())?.dsh,
-      home: dshHome(this.options.profileDir, (this.options.dsh ?? { binaryPath: this.options.binary }).home),
-      env: { ...(this.options.env ?? process.env), ...buildLarkChannelEnv(this.options.larkChannel) },
-      onSessionId: async () => {},
-      loadModel: async () => undefined,
-      saveModel: async () => {},
-      loadSelection: () => this.loadDshSelection(scope, cwd),
-      saveSelection: selection => this.saveDshSelection(scope, cwd, selection),
-    });
-    try { return await probe.modelChoices(); } finally { await probe.close().catch(() => {}); }
+    const session = await this.dshModelTarget(scope, cwd);
+    if (session) return session.modelChoices();
+    const catalog = await resolveDshRouteCatalog(
+      (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
+      this.options.env ?? process.env,
+    );
+    const binding = this.bindings.get(scope);
+    if (binding) return {
+      ...describeDshCatalog(catalog, undefined, false),
+      readOnlyReason: `无法确认原 DSH 终端，绑定保留。请在原 pane 恢复会话 ${binding.threadId} 后重新打开 /model，或确认后用 /tmux unbind 解绑。`,
+    };
+    return describeDshCatalog(catalog, await this.loadDshSelection(scope, cwd), false);
   }
 
   /**
@@ -2975,14 +2985,14 @@ export class StructuredAdapter implements AgentAdapter {
     adjustedEffort?: { requested: string; applied: string };
   }> {
     if (this.id !== 'dsh') throw new Error('此 profile 不支持跨账号模型选择。');
-    const session = this.sessions.get(scope)?.main;
-    if (session instanceof DshStructuredSession) return session.selectModel(choice);
-    if (session instanceof RemoteDshPaneSession) return session.selectModel(choice);
-    if (this.bindings.has(scope)) throw new Error('已绑定的 DSH 终端暂时无法切换模型；请稍后重试。');
+    const session = await this.dshModelTarget(scope, cwd);
+    if (session) return session.selectModel(choice);
+    if (this.bindings.has(scope)) throw new Error('原 DSH 终端不可用，绑定保留；未保存模型选择。');
     const catalog = await resolveDshRouteCatalog(
       (await this.reloadProfileConfig())?.dsh ?? this.options.dsh ?? { binaryPath: this.options.binary },
       { ...(this.options.env ?? process.env), ...buildLarkChannelEnv(this.options.larkChannel) },
     );
+    if (this.bindings.has(scope)) throw new Error('绑定已变化，请重新打开 /model。');
     const { selection, adjustedEffort } = resolveDshSelection(catalog, choice);
     await this.saveDshSelection(scope, cwd, selection);
     return { applied: 'next-turn', selection, ...(adjustedEffort ? { adjustedEffort } : {}) };

@@ -1598,6 +1598,12 @@ async function showDshModelForm(ctx: CommandContext): Promise<void> {
     await reply(ctx, `⚠️ 无法读取模型目录：${err instanceof Error ? err.message : String(err)}`);
     return;
   }
+  if (choices.readOnlyReason) {
+    await reply(ctx, [`⚠️ ${choices.readOnlyReason}`, '当前 profile 模型目录（仅查看，非终端当前选择）：',
+      ...choices.routes.flatMap(route => route.models.map(model => `- ${route.name} · \`${model.id}\``)),
+    ].join('\n'));
+    return;
+  }
   const card = dshModelFormCard({
     routes: choices.routes,
     selected: choices.selected,

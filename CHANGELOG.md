@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.28.3
+
+- Restore existing DSH sessions when a previous Bridge route is no longer registered. Validate the configured selection before ACP reads the old model options, without replaying prompts or creating another session.
+- Resolve `/model` against the verified native pane after binding or restarting Bridge, even before the first message. An offline binding permits catalog inspection only.
+
 ## 1.28.2
 
 - Give DeepSeekRuntime a cross-account `/model` card. A bare `/model` lists the settings-selected cc-switch account and the local Magpie gateway with every model each exposes, and `/model <id>` still switches model inside the current account.
