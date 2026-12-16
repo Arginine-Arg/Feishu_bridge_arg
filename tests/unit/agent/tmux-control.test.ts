@@ -150,6 +150,7 @@ describe.skipIf(!live)('tmux control', () => {
     expect(spawnSync('tmux', ['-S', socket, 'new-session', '-d', '-s', 'external', '-c', root, codex, '30']).status).toBe(0);
 
     const controller = new TmuxBindingController(profile, 'codex-profile', 'codex');
+    await expect.poll(async () => (await controller.list(socket)).length, { timeout: 2500 }).toBe(1);
     const pane = (await controller.list(socket))[0]!;
     const bound = await controller.bind('scope-a', tmuxTargetKey(pane));
     expect(bound.paneId).toBe(pane.paneId);

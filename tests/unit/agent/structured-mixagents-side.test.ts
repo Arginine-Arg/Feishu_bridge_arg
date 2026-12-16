@@ -1250,10 +1250,21 @@ describe('structured MixAgents /btw', () => {
       prompt: '/btw --read-only Report status while the worker is slow',
       liveInputMode: 'side',
     });
-    await vi.waitFor(() => expect(backend.spawns).toHaveLength(1));
-    await new Promise(resolve => setTimeout(resolve, 45));
-    await run.stop();
-    const events = await drain(run);
+    const events: AgentEvent[] = [];
+    const finished = (async () => {
+      for await (const event of run.events) events.push(event);
+    })();
+    try {
+      await vi.waitFor(() => {
+        expect(backend.spawns).toHaveLength(1);
+        const text = events.flatMap(event => event.type === 'text' ? [event.delta] : []).join('');
+        expect(text).toContain('MixAgents side 已等待');
+        expect(text).toContain('快速等待提示');
+      }, { timeout: 2500 });
+    } finally {
+      await run.stop();
+      await finished;
+    }
     expect(events).toContainEqual(expect.objectContaining({
       type: 'text',
       delta: expect.stringContaining('MixAgents side 已等待'),

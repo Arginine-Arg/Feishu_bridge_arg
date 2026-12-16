@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.28.3
+## 1.28.4
+
+- Includes the unreleased 1.28.3 fixes. Wait for actual worker heartbeat and tmux pane readiness in Linux regression tests.
 
 - Restore existing DSH sessions when a previous Bridge route is no longer registered. Validate the configured selection before ACP reads the old model options, without replaying prompts or creating another session.
 - Resolve `/model` against the verified native pane after binding or restarting Bridge, even before the first message. An offline binding permits catalog inspection only.
