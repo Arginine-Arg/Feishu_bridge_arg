@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.28.5
+
+- Start a fresh structured Codex or DSH session with `/new` or `/reset` without deleting history or reattaching the previous managed terminal. Keep the change scoped to the current conversation and workspace.
+- Protect active work, side sessions and explicit terminal bindings. A rejected reset leaves queued messages and interaction state intact.
+
 ## 1.28.4
 
 - Includes the unreleased 1.28.3 fixes. Wait for actual worker heartbeat and tmux pane readiness in Linux regression tests.

@@ -388,7 +388,7 @@ Project RSI 与 MixAgents、历史 Task RSI 是三个不同层次。Bridge 只�
 
 | 命令 | 作用 |
 |---|---|
-| `/new`, `/reset` | 清空当前会话 |
+| `/new`, `/reset` | 在当前聊天或话题、当前目录新开会话。结构化 Codex 和 DSH 从下一条消息开始使用空白上下文，保留原会话历史。运行中请先 `/stop`，side 中先 `/btw out`，手动绑定终端时先 `/tmux unbind`。`/new chat` 仍用于另建群聊。 |
 | `/cd <path>` | 切换工作目录并重置会话 |
 | `/ws list` | 列出命名工作空间 |
 | `/ws save <name>` | 把当前工作目录保存为命名工作空间 |

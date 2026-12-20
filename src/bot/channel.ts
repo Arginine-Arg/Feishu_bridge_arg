@@ -1233,9 +1233,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   const nativeModelCommand = controls.profileConfig.agentKind === 'dsh'
     ? /^\/model\s+\S/iu.test(routedMsg.content.trim())
     : routedMsg.content.trim() === '/model';
-  if (agent.structuredControl && agent.id !== 'dsh' &&
-      /^\/(?:reset|resume)(?:\s|$)|^\/new(?:\s*$|\s+(?!chat\b))/i.test(routedMsg.content.trim())) {
-    await channel.send(msg.chatId, { markdown: '结构化预览尚未开放旧会话导入与重置。请使用独立 profile 测试；现有终端会话未改变。' }, {
+  if (agent.structuredControl && agent.id !== 'dsh' && /^\/resume(?:\s|$)/i.test(routedMsg.content.trim())) {
+    await channel.send(msg.chatId, { markdown: '此结构化后端尚不支持 /resume 导入旧会话；现有终端会话未改变。' }, {
       replyTo: msg.messageId, ...(threadId ? { replyInThread: true } : {}),
     });
     return;
@@ -1280,7 +1279,12 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
         return state?.phase === 'opening' || state?.phase === 'closing';
       })
     ) ? 'side' as const : undefined;
+    let sessionReset = false;
     const handled = await tryHandleCommand({
+      onSessionReset: () => {
+        sessionReset = true;
+        clearLiveInteractionState(sessions, liveInteractionByScope, scope);
+      },
       channel,
       msg: routedMsg,
       scope,
@@ -1327,6 +1331,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       },
     });
     if (handled) {
+      if (!sessionReset && /^\/(?:new|reset)(?:\s|$)/u.test(routedMsg.content.trim())) return;
       if (clearsSideConversationOnCommand(routedMsg.content)) {
         clearSideConversationState(sideConversationByScope, scope);
         log.info('agent-live', 'side-state-cleared-command', {

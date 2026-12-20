@@ -763,6 +763,7 @@ describe.runIf(enabled)('official DeepSeek Harness ACP', () => {
     await adapter.selectStructuredSession('feishu:chat', f.root);
     const second = await turn('different Feishu session');
     expect(second).not.toBe(first);
+    expect(f.requests[1]?.body).not.toContain('first Feishu task');
     expect(await adapter.structuredHistory('feishu:other', f.root)).toEqual([]);
     await adapter.selectStructuredSession('feishu:chat', f.root, first);
     expect(await turn('third Feishu task')).toBe(first);

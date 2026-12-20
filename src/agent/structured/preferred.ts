@@ -33,8 +33,8 @@ export class PreferredStructuredAdapter implements AgentAdapter {
       try {
         const old = JSON.parse(readFileSync(join(directory, 'structured', 'tmux-bindings.json'), 'utf8'));
         if (old.version === 1) for (const [scope, binding] of Object.entries(old.bindings ?? {})) {
-          const target = (binding as { target?: TmuxPaneTarget }).target;
-          if (target?.paneId) this.targets.set(scope, target);
+          const { target, discovered } = binding as { target?: TmuxPaneTarget; discovered?: boolean };
+          if (!discovered && target?.paneId) this.targets.set(scope, target);
         }
       } catch { /* first run */ }
     }
@@ -145,6 +145,12 @@ export class PreferredStructuredAdapter implements AgentAdapter {
       isAvailable: () => selected.isAvailable(),
       prepareRun: options => selected.prepareRun?.(options) ?? Promise.resolve(),
       run: options => this.run(options), runSide: options => this.runSide(options),
+      ...(selected.selectStructuredSession ? {
+        selectStructuredSession: async (scopeId: string, cwd: string, id?: string) => {
+          if (scopeId !== scope || this.targets.has(scopeId)) throw new Error('当前聊天绑定了终端；请先 /tmux unbind 再切换会话。');
+          await selected.selectStructuredSession!(scopeId, cwd, id);
+        },
+      } : {}),
       ...(selected.structuredControl ? {
         structuredControl: async (scopeId: string, input: string) => {
           if (!isCurrentControlTarget(scopeId)) {

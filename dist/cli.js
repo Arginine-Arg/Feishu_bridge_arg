@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.4",
+  version: "1.28.5",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -29047,7 +29047,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
   async bindTmuxPane(scope, selector, replyAnchor) {
     if (this.id === "dsh") return this.bindDshPane(scope, selector, replyAnchor);
     if (this.id !== "codex") throw new Error("Claude \u7ED3\u6784\u5316\u4F1A\u8BDD\u6682\u4E0D\u652F\u6301\u63A5\u7BA1\u4EFB\u610F tmux resume\uFF1B\u8BF7\u4F7F\u7528 terminal \u540E\u7AEF\u3002");
-    if (this.changingReplyBindings.has(scope)) throw new Error("\u6B63\u5728\u4FDD\u5B58\u6B64\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    if (this.changingReplyBindings.has(scope) || this.selecting.has(scope)) throw new Error("\u6B63\u5728\u5207\u6362\u4F1A\u8BDD\u6216\u4FDD\u5B58\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
     const explicitSocket = selector.includes("::") ? selector.slice(0, selector.lastIndexOf("::")) : void 0;
     const candidates = await this.listStructuredPanes(explicitSocket);
     const key = selector.trim();
@@ -29076,7 +29076,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
     for (const [otherScope, other] of this.bindings) {
       if (otherScope !== scope && other.threadId === binding.threadId) throw new Error("\u8BE5\u7EBF\u7A0B\u5DF2\u7ED1\u5B9A\u5230\u53E6\u4E00\u5904\u98DE\u4E66\u4F1A\u8BDD");
     }
-    if (this.changingReplyBindings.has(scope)) throw new Error("\u6B63\u5728\u4FDD\u5B58\u6B64\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    if (this.changingReplyBindings.has(scope) || this.selecting.has(scope)) throw new Error("\u6B63\u5728\u5207\u6362\u4F1A\u8BDD\u6216\u4FDD\u5B58\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
     this.terminalReplyStatuses.delete(scope);
     const oldOutbox = this.terminalOutboxes.get(scope);
     const wasDisabled = this.autoDiscoveryDisabled.delete(scope);
@@ -30009,9 +30009,9 @@ ${prompt}
     }));
   }
   async selectStructuredSession(scope, cwd, id) {
-    if (this.id !== "dsh") throw new Error("\u6B64\u540E\u7AEF\u4E0D\u652F\u6301\u5728\u98DE\u4E66\u5207\u6362\u7ED3\u6784\u5316\u4F1A\u8BDD\u3002");
+    if (this.id !== "dsh" && (this.id !== "codex" || id !== void 0)) throw new Error("\u6B64\u540E\u7AEF\u4E0D\u652F\u6301\u5728\u98DE\u4E66\u5BFC\u5165\u7ED3\u6784\u5316\u4F1A\u8BDD\u3002");
     if (this.selecting.has(scope)) throw new Error("\u6B63\u5728\u5207\u6362\u4F1A\u8BDD\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-    const selection = this.switchDshSession(scope, cwd, id);
+    const selection = this.switchStructuredSession(scope, cwd, id);
     this.selecting.set(scope, selection);
     try {
       await selection;
@@ -30019,24 +30019,54 @@ ${prompt}
       this.selecting.delete(scope);
     }
   }
-  async switchDshSession(scope, cwd, id) {
-    if (this.bindings.has(scope)) throw new Error("\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u4E86 DSH \u7EC8\u7AEF\uFF1B\u8BF7\u5148 /tmux unbind \u518D\u5207\u6362\u4F1A\u8BDD\u3002");
-    if (this.starting.has(scope)) throw new Error("\u4F1A\u8BDD\u6B63\u5728\u542F\u52A8\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
-    if (this.mixagentsSideForScope(scope)) throw new Error("\u8BF7\u5148\u7528 /btw out \u9000\u51FA side\u3002");
+  async switchStructuredSession(scope, cwd, id) {
+    const binding = this.bindings.get(scope);
+    if (binding && (!binding.discovered || binding.replyAnchor)) throw new Error("\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u4E86\u7EC8\u7AEF\uFF1B\u8BF7\u5148 /tmux unbind \u518D\u5207\u6362\u4F1A\u8BDD\u3002");
+    if (this.starting.has(scope) || this.changingReplyBindings.has(scope)) throw new Error("\u4F1A\u8BDD\u6B63\u5728\u542F\u52A8\u6216\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
     const current = this.sessions.get(scope);
-    if (current?.main.diagnostics().inputState === "submitted") throw new Error("\u8BF7\u5148\u7528 /stop \u505C\u6B62\u5F53\u524D\u4EFB\u52A1\u3002");
+    const observer = this.recoveryObservers.get(scope);
+    if (current?.side || current?.sideOpening || current?.sideClosing || this.mixagentsSideForScope(scope)) throw new Error("\u8BF7\u5148\u7528 /btw out \u9000\u51FA side\u3002");
+    if (current?.main.diagnostics().inputState === "submitted" || observer?.diagnostics().inputState === "submitted") throw new Error("\u8BF7\u5148\u7528 /stop \u505C\u6B62\u5F53\u524D\u4EFB\u52A1\u3002");
     const state = await this.saved(scope, cwd);
-    if (!state) {
-      if (id) throw new Error("\u5F53\u524D\u804A\u5929\u6CA1\u6709\u8FD9\u4E2A DSH \u4F1A\u8BDD\u3002");
-      return;
-    }
-    const history = state.history ?? (state.id ? [{ id: state.id, updatedAt: 0 }] : []);
+    const history = state?.history ?? (state?.id ? [{ id: state.id, updatedAt: 0 }] : []);
     if (id && !history.some((item) => item.id === id)) throw new Error("\u5F53\u524D\u804A\u5929\u6CA1\u6709\u8FD9\u4E2A DSH \u4F1A\u8BDD\u3002");
-    await writeFileAtomic(this.stateFile(scope, cwd), JSON.stringify({ ...state, id: id ?? "", history }), { mode: 384 });
+    if (this.bindings.get(scope) !== binding) throw new Error("\u98DE\u4E66\u7ED1\u5B9A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+    if (binding) {
+      this.bindings.delete(scope);
+      try {
+        await this.saveBindings();
+      } catch (error) {
+        this.bindings.set(scope, binding);
+        throw error;
+      }
+    }
+    const file = this.stateFile(scope, cwd);
+    await mkdir34(dirname33(file), { recursive: true, mode: 448 });
+    await writeFileAtomic(file, JSON.stringify({
+      scope,
+      cwd,
+      kind: this.id,
+      id: id ?? "",
+      viewGeneration: randomUUID11(),
+      ...this.id === "dsh" ? { history } : {}
+    }), { mode: 384 });
+    if (observer) {
+      this.recoveryObservers.delete(scope);
+      try {
+        await observer.close();
+      } finally {
+        observer.disconnect();
+      }
+    }
     if (current) {
       this.sessions.delete(scope);
-      await current.main.close();
-      await current.view.dispose();
+      try {
+        await current.main.close();
+      } finally {
+        if (current.main instanceof CodexStructuredSession) current.main.disconnect();
+      }
+      if (this.id === "codex" && this.options.nativeView !== false) await current.view.close();
+      else await current.view.dispose();
     }
   }
   async saved(scope, cwd) {
@@ -30083,7 +30113,7 @@ ${prompt}
       const terminal = found.bound?.target ? { socketPath: found.bound.target.socketPath, target: found.bound.target.sessionName } : found.view.status().terminal;
       const pane = terminal ? activeStructuredTmuxPane(terminal.socketPath, terminal.target) : void 0;
       if (pane?.structured?.endpoint) {
-        const discovered = { target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
+        const discovered = { target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now(), discovered: true };
         binding = discovered;
         this.bindings.set(scope, binding);
         await this.saveBindings();
@@ -30145,7 +30175,9 @@ ${prompt}
     const cwd = options.cwd;
     const directory = join55(this.options.profileDir, "structured");
     const stateFile = this.stateFile(scope, cwd);
-    const saved = await this.saved(scope, cwd);
+    const state = await this.saved(scope, cwd);
+    const saved = state?.id ? state : void 0;
+    const viewGeneration = state?.viewGeneration;
     if (!saved && !bound2 && options.liveInputMode === "control") throw new Error("\u6CA1\u6709\u53EF\u6062\u590D\u7684\u7ED3\u6784\u5316\u4F1A\u8BDD\uFF1B\u9009\u62E9\u64CD\u4F5C\u672A\u542F\u52A8\u65B0\u4EFB\u52A1");
     let pendingNative;
     const env = withArtifactDeliveryEnv({
@@ -30155,7 +30187,7 @@ ${prompt}
       ...buildLarkChannelEnv(this.options.larkChannel)
     }, options.artifactDelivery);
     let main;
-    const view = this.makeView(`${scope}\0${cwd}`);
+    const view = this.makeView(`${scope}\0${cwd}${viewGeneration ? `\0${viewGeneration}` : ""}`);
     if (this.id === "dsh" && bound2) {
       const remote = new RemoteDshPaneSession(this.options.profileDir, bound2.target, bound2.cwd);
       await remote.refresh();
@@ -30169,7 +30201,7 @@ ${prompt}
       if (!bound2 && !this.autoDiscoveryDisabled.has(scope) && saved?.view?.terminal) {
         const pane = activeStructuredTmuxPane(saved.view.terminal.socketPath, saved.view.terminal.target);
         if (pane?.structured?.endpoint) {
-          bound2 = { target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
+          bound2 = { target: pane, endpoint: pane.structured.endpoint, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now(), discovered: true };
           this.bindings.set(scope, bound2);
           await this.saveBindings();
           previous = bound2;
@@ -30223,6 +30255,7 @@ ${prompt}
             kind: this.id,
             endpoint: endpoint2,
             bound: true,
+            viewGeneration,
             ...brokerState.enabled ? {
               brokerToolsVersion: BROKER_TOOL_VERSION,
               brokerToolNamespace: brokerState.config.toolNamespace
@@ -30391,6 +30424,7 @@ ${prompt}
           kind: this.id,
           endpoint,
           view: view.status(),
+          viewGeneration,
           ...brokerState.enabled ? {
             brokerToolsVersion: BROKER_TOOL_VERSION,
             brokerToolNamespace: brokerState.config.toolNamespace
@@ -30441,15 +30475,16 @@ ${prompt}
         sandbox: this.options.sandbox,
         sandboxStateDir: directory,
         loadSandboxPath: async () => (await this.currentSubagentsConfig()).sandboxPath,
-        sessionId: options.sessionId ?? (saved?.id || void 0),
+        sessionId: state?.id === "" ? void 0 : options.sessionId ?? saved?.id,
         onSessionId: async (id) => {
-          const history = saved?.history ?? (saved?.id ? [{ id: saved.id, updatedAt: 0 }] : []);
+          const history = state?.history ?? (saved ? [{ id: saved.id, updatedAt: 0 }] : []);
           await writeFileAtomic(stateFile, JSON.stringify({
             id,
             cwd,
             scope,
             kind: this.id,
             view: view.status(),
+            viewGeneration,
             history: [{ id, updatedAt: Date.now() }, ...history.filter((item) => item.id !== id)].slice(0, 20)
           }), { mode: 384 });
         },
@@ -30618,8 +30653,8 @@ var PreferredStructuredAdapter = class {
       try {
         const old = JSON.parse(readFileSync11(join56(directory, "structured", "tmux-bindings.json"), "utf8"));
         if (old.version === 1) for (const [scope, binding] of Object.entries(old.bindings ?? {})) {
-          const target = binding.target;
-          if (target?.paneId) this.targets.set(scope, target);
+          const { target, discovered } = binding;
+          if (!discovered && target?.paneId) this.targets.set(scope, target);
         }
       } catch {
       }
@@ -30739,6 +30774,12 @@ var PreferredStructuredAdapter = class {
       prepareRun: (options) => selected.prepareRun?.(options) ?? Promise.resolve(),
       run: (options) => this.run(options),
       runSide: (options) => this.runSide(options),
+      ...selected.selectStructuredSession ? {
+        selectStructuredSession: async (scopeId, cwd, id) => {
+          if (scopeId !== scope || this.targets.has(scopeId)) throw new Error("\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u4E86\u7EC8\u7AEF\uFF1B\u8BF7\u5148 /tmux unbind \u518D\u5207\u6362\u4F1A\u8BDD\u3002");
+          await selected.selectStructuredSession(scopeId, cwd, id);
+        }
+      } : {},
       ...selected.structuredControl ? {
         structuredControl: async (scopeId, input) => {
           if (!isCurrentControlTarget(scopeId)) {
@@ -34356,10 +34397,20 @@ async function handleNew(args, ctx) {
     const rawName = trimmed === "chat" ? "" : trimmed.slice(5).trim();
     return handleNewChat(rawName, ctx);
   }
-  if (ctx.agent.id === "dsh" && ctx.agent.selectStructuredSession) {
+  const structured = !!ctx.agent.structuredControl || !!ctx.agent.selectStructuredSession;
+  if (structured) {
+    if (!ctx.agent.selectStructuredSession || !["codex", "dsh"].includes(ctx.agent.id)) {
+      await reply(ctx, "\u6B64\u7ED3\u6784\u5316\u540E\u7AEF\u6682\u4E0D\u652F\u6301\u91CD\u7F6E\uFF1B\u73B0\u6709\u7EC8\u7AEF\u4F1A\u8BDD\u672A\u6539\u53D8\u3002");
+      return;
+    }
     const cwd = ctx.sessionCatalogIdentity?.cwdRealpath;
     if (!cwd) {
       await reply(ctx, "\u8BF7\u5148\u9009\u62E9\u6709\u6548\u7684\u5DE5\u4F5C\u76EE\u5F55\u3002");
+      return;
+    }
+    const release2 = ctx.activeRuns.reserve(ctx.scope);
+    if (!release2) {
+      await reply(ctx, "\u5F53\u524D\u4EFB\u52A1\u6216\u4F1A\u8BDD\u5207\u6362\u5C1A\u672A\u7ED3\u675F\uFF0C\u8BF7\u7B49\u5F85\u5B8C\u6210\u6216\u5148\u7528 /stop \u505C\u6B62\u4EFB\u52A1\uFF0C\u518D\u53D1\u9001 /new\u3002");
       return;
     }
     try {
@@ -34367,10 +34418,12 @@ async function handleNew(args, ctx) {
     } catch (error) {
       await reply(ctx, error instanceof Error ? error.message : String(error));
       return;
+    } finally {
+      release2();
     }
   }
   ctx.activeRuns.advanceStopGeneration(ctx.scope);
-  const wasRunning = ctx.activeRuns.interrupt(ctx.scope);
+  const wasRunning = !structured && ctx.activeRuns.interrupt(ctx.scope);
   if (ctx.sessionCatalog && ctx.sessionCatalogIdentity) {
     ctx.sessionCatalog.archiveActive({
       ...ctx.sessionCatalogIdentity,
@@ -34378,6 +34431,11 @@ async function handleNew(args, ctx) {
     });
   }
   ctx.sessions.clear(ctx.scope);
+  ctx.onSessionReset?.();
+  if (structured) {
+    await reply(ctx, "\u5DF2\u5207\u6362\u5230\u65B0\u4F1A\u8BDD\u3002\u4E0B\u4E00\u6761\u6D88\u606F\u5C06\u4F7F\u7528\u7A7A\u767D\u4E0A\u4E0B\u6587\uFF0C\u539F\u4F1A\u8BDD\u5386\u53F2\u5DF2\u4FDD\u7559\u3002");
+    return;
+  }
   await reply(ctx, wasRunning ? "\u5DF2\u4E2D\u65AD\u5F53\u524D\u4EFB\u52A1\u5E76\u5F00\u59CB\u65B0\u4F1A\u8BDD\u3002" : "\u5DF2\u5F00\u59CB\u65B0\u4F1A\u8BDD\u3002");
 }
 async function handleNewChat(rawName, ctx) {
@@ -42430,8 +42488,8 @@ async function intakeMessage(deps) {
   const lifecycleScopes = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim()) ? sideConversationScopesForChat(sideConversationByScope, msg.chatId, ["opening", "closing"]) : [];
   const dshModelCard = controls.profileConfig.agentKind === "dsh" && /^\/model\s*$/iu.test(routedMsg.content.trim());
   const nativeModelCommand = controls.profileConfig.agentKind === "dsh" ? /^\/model\s+\S/iu.test(routedMsg.content.trim()) : routedMsg.content.trim() === "/model";
-  if (agent.structuredControl && agent.id !== "dsh" && /^\/(?:reset|resume)(?:\s|$)|^\/new(?:\s*$|\s+(?!chat\b))/i.test(routedMsg.content.trim())) {
-    await channel.send(msg.chatId, { markdown: "\u7ED3\u6784\u5316\u9884\u89C8\u5C1A\u672A\u5F00\u653E\u65E7\u4F1A\u8BDD\u5BFC\u5165\u4E0E\u91CD\u7F6E\u3002\u8BF7\u4F7F\u7528\u72EC\u7ACB profile \u6D4B\u8BD5\uFF1B\u73B0\u6709\u7EC8\u7AEF\u4F1A\u8BDD\u672A\u6539\u53D8\u3002" }, {
+  if (agent.structuredControl && agent.id !== "dsh" && /^\/resume(?:\s|$)/i.test(routedMsg.content.trim())) {
+    await channel.send(msg.chatId, { markdown: "\u6B64\u7ED3\u6784\u5316\u540E\u7AEF\u5C1A\u4E0D\u652F\u6301 /resume \u5BFC\u5165\u65E7\u4F1A\u8BDD\uFF1B\u73B0\u6709\u7EC8\u7AEF\u4F1A\u8BDD\u672A\u6539\u53D8\u3002" }, {
       replyTo: msg.messageId,
       ...threadId ? { replyInThread: true } : {}
     });
@@ -42459,7 +42517,12 @@ async function intakeMessage(deps) {
       const state = sideConversationState(sideConversationByScope, candidate);
       return state?.phase === "opening" || state?.phase === "closing";
     })) ? "side" : void 0;
+    let sessionReset = false;
     const handled = await tryHandleCommand({
+      onSessionReset: () => {
+        sessionReset = true;
+        clearLiveInteractionState(sessions, liveInteractionByScope, scope);
+      },
       channel,
       msg: routedMsg,
       scope,
@@ -42505,6 +42568,7 @@ async function intakeMessage(deps) {
       }
     });
     if (handled) {
+      if (!sessionReset && /^\/(?:new|reset)(?:\s|$)/u.test(routedMsg.content.trim())) return;
       if (clearsSideConversationOnCommand(routedMsg.content)) {
         clearSideConversationState(sideConversationByScope, scope);
         log.info("agent-live", "side-state-cleared-command", {

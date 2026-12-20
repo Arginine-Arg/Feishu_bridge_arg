@@ -790,6 +790,27 @@ describe('markdown stream startup failures', () => {
     expect(JSON.stringify(content?.card)).toContain('Would you like to run the following command?');
   });
 
+  it.each(['codex', 'dsh'] as const)('starts a fresh structured %s conversation only after a successful reset', async agentKind => {
+    const h = await createHarness({ agentKind });
+    const select = vi.fn(async () => {}).mockRejectedValueOnce(new Error('请先 /tmux unbind'));
+    Object.assign(h.agent, { structuredControl: vi.fn(async () => []), selectStructuredSession: select });
+    await startTestBridge(h);
+    const cwd = h.profileConfig.workspaces.default!;
+    h.sessions.set('oc_dm', 'previous', cwd);
+    await h.channel.handlers.message?.(message('om_reset_blocked', '/new'));
+    await waitFor(() => h.channel.sent.length === 1);
+    expect(JSON.stringify(h.channel.sent)).toContain('/tmux unbind');
+    expect(h.sessions.resumeFor('oc_dm', cwd)).toBe('previous');
+    for (const command of ['/new', '/reset']) {
+      h.sessions.set('oc_dm', 'previous', cwd);
+      await h.channel.handlers.message?.(message(`om_reset_${command.slice(1)}`, command));
+      await waitFor(() => !h.sessions.getRaw('oc_dm'));
+      expect(select).toHaveBeenLastCalledWith('oc_dm', cwd);
+    }
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(h.agent.runOptions).toHaveLength(0);
+  });
+
   it('renders a structured picker from request data and forwards its signed callback without a new run', async () => {
     const h = await createHarness();
     const control = vi.fn(async () => []);

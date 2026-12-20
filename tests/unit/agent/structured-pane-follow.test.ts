@@ -44,6 +44,29 @@ async function harness() {
 }
 
 describe('structured binding follows the selected pane', () => {
+  it('protects explicit bindings and busy sessions, then forgets a discovered pane across restart', async () => {
+    const { adapter, binding, rpc, dir } = await harness();
+    await expect(adapter.selectStructuredSession('scope', dir)).rejects.toThrow('/tmux unbind');
+    Object.assign(binding, { discovered: true });
+    const current = Reflect.get(adapter, 'sessions').get('scope');
+    const diagnostics = vi.spyOn(current.main, 'diagnostics').mockReturnValueOnce({ inputState: 'submitted' });
+    await expect(adapter.selectStructuredSession('scope', dir)).rejects.toThrow('/stop');
+    diagnostics.mockRestore();
+    expect(rpc.close).not.toHaveBeenCalled();
+    await Reflect.get(adapter, 'saveBindings').call(adapter);
+    await adapter.selectStructuredSession('scope', dir);
+    expect(rpc.close).toHaveBeenCalledOnce();
+    expect(rpc.request).not.toHaveBeenCalled();
+    expect(Reflect.get(adapter, 'sessions').has('scope')).toBe(false);
+    await adapter.shutdown();
+    const restarted = new StructuredAdapter({ kind: 'codex', binary: '/not-started', profileDir: dir });
+    expect(await restarted.tmux!.status('scope', dir)).toEqual({ state: 'none' });
+    const saved = await Reflect.get(restarted, 'saved').call(restarted, 'scope', dir);
+    expect(saved).toMatchObject({ id: '', viewGeneration: expect.any(String) });
+    expect(saved.endpoint).toBeUndefined();
+    await restarted.shutdown();
+  });
+
   it('keeps an external binding whose pane has not completed native resume', async () => {
     const h = await harness();
     state.panes = [];

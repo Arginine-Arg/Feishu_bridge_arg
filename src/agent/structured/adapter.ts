@@ -389,7 +389,7 @@ function isSafeSocketParent(info: {
 
 const candidateKey = (socketPath: string, sessionName: string, threadId: string): string => `${socketPath}\0${sessionName}\0${threadId}`;
 
-interface StructuredBinding { target: TmuxPaneTarget; endpoint: string; threadId: string; cwd: string; updatedAt: number; replyAnchor?: string; replyStartAfter?: string | null; replyAccount?: string; replyCodexHome?: string }
+interface StructuredBinding { target: TmuxPaneTarget; endpoint: string; threadId: string; cwd: string; updatedAt: number; discovered?: boolean; replyAnchor?: string; replyStartAfter?: string | null; replyAccount?: string; replyCodexHome?: string }
 interface TerminalReplyThreadStatus {
   busy?: boolean;
   model?: string;
@@ -406,6 +406,7 @@ interface PendingNativeView {
 interface ScopeSession { main: StructuredSession; view: StructuredView; bound?: StructuredBinding; side?: CodexStructuredSession; sideOpening?: Promise<CodexStructuredSession>; sideExit?: Promise<void>; sideClosing?: boolean; sideView?: StructuredView; cwd: string; pendingNative?: PendingNativeView }
 interface SavedStructuredState {
   id: string;
+  viewGeneration?: string;
   cwd?: string;
   scope?: string;
   kind?: string;
@@ -2064,7 +2065,7 @@ export class StructuredAdapter implements AgentAdapter {
   private async bindTmuxPane(scope: string, selector: string, replyAnchor?: string): Promise<TmuxPaneTarget> {
     if (this.id === 'dsh') return this.bindDshPane(scope, selector, replyAnchor);
     if (this.id !== 'codex') throw new Error('Claude 结构化会话暂不支持接管任意 tmux resume；请使用 terminal 后端。');
-    if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
+    if (this.changingReplyBindings.has(scope) || this.selecting.has(scope)) throw new Error('正在切换会话或保存绑定，请稍后重试。');
     const explicitSocket = selector.includes('::') ? selector.slice(0, selector.lastIndexOf('::')) : undefined;
     const candidates = await this.listStructuredPanes(explicitSocket);
     const key = selector.trim();
@@ -2090,7 +2091,7 @@ export class StructuredAdapter implements AgentAdapter {
     for (const [otherScope, other] of this.bindings) {
       if (otherScope !== scope && other.threadId === binding.threadId) throw new Error('该线程已绑定到另一处飞书会话');
     }
-    if (this.changingReplyBindings.has(scope)) throw new Error('正在保存此绑定，请稍后重试。');
+    if (this.changingReplyBindings.has(scope) || this.selecting.has(scope)) throw new Error('正在切换会话或保存绑定，请稍后重试。');
     this.terminalReplyStatuses.delete(scope);
     const oldOutbox = this.terminalOutboxes.get(scope);
     const wasDisabled = this.autoDiscoveryDisabled.delete(scope);
@@ -3040,30 +3041,45 @@ export class StructuredAdapter implements AgentAdapter {
     }));
   }
   async selectStructuredSession(scope: string, cwd: string, id?: string): Promise<void> {
-    if (this.id !== 'dsh') throw new Error('此后端不支持在飞书切换结构化会话。');
+    if (this.id !== 'dsh' && (this.id !== 'codex' || id !== undefined)) throw new Error('此后端不支持在飞书导入结构化会话。');
     if (this.selecting.has(scope)) throw new Error('正在切换会话，请稍后重试。');
-    const selection = this.switchDshSession(scope, cwd, id);
+    const selection = this.switchStructuredSession(scope, cwd, id);
     this.selecting.set(scope, selection);
     try { await selection; } finally { this.selecting.delete(scope); }
   }
-  private async switchDshSession(scope: string, cwd: string, id?: string): Promise<void> {
-    if (this.bindings.has(scope)) throw new Error('当前聊天绑定了 DSH 终端；请先 /tmux unbind 再切换会话。');
-    if (this.starting.has(scope)) throw new Error('会话正在启动，请稍后重试。');
-    if (this.mixagentsSideForScope(scope)) throw new Error('请先用 /btw out 退出 side。');
+  private async switchStructuredSession(scope: string, cwd: string, id?: string): Promise<void> {
+    const binding = this.bindings.get(scope);
+    if (binding && (!binding.discovered || binding.replyAnchor)) throw new Error('当前聊天绑定了终端；请先 /tmux unbind 再切换会话。');
+    if (this.starting.has(scope) || this.changingReplyBindings.has(scope)) throw new Error('会话正在启动或绑定，请稍后重试。');
     const current = this.sessions.get(scope);
-    if (current?.main.diagnostics().inputState === 'submitted') throw new Error('请先用 /stop 停止当前任务。');
+    const observer = this.recoveryObservers.get(scope);
+    if (current?.side || current?.sideOpening || current?.sideClosing || this.mixagentsSideForScope(scope)) throw new Error('请先用 /btw out 退出 side。');
+    if (current?.main.diagnostics().inputState === 'submitted' || observer?.diagnostics().inputState === 'submitted') throw new Error('请先用 /stop 停止当前任务。');
     const state = await this.saved(scope, cwd);
-    if (!state) {
-      if (id) throw new Error('当前聊天没有这个 DSH 会话。');
-      return;
-    }
-    const history = state.history ?? (state.id ? [{ id: state.id, updatedAt: 0 }] : []);
+    const history = state?.history ?? (state?.id ? [{ id: state.id, updatedAt: 0 }] : []);
     if (id && !history.some(item => item.id === id)) throw new Error('当前聊天没有这个 DSH 会话。');
-    await writeFileAtomic(this.stateFile(scope, cwd), JSON.stringify({ ...state, id: id ?? '', history }), { mode: 0o600 });
+    if (this.bindings.get(scope) !== binding) throw new Error('飞书绑定已变化，请重试。');
+    if (binding) {
+      this.bindings.delete(scope);
+      try { await this.saveBindings(); }
+      catch (error) { this.bindings.set(scope, binding); throw error; }
+    }
+    const file = this.stateFile(scope, cwd);
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(file, JSON.stringify({
+      scope, cwd, kind: this.id, id: id ?? '', viewGeneration: randomUUID(),
+      ...(this.id === 'dsh' ? { history } : {}),
+    }), { mode: 0o600 });
+    if (observer) {
+      this.recoveryObservers.delete(scope);
+      try { await observer.close(); } finally { observer.disconnect(); }
+    }
     if (current) {
       this.sessions.delete(scope);
-      await current.main.close();
-      await current.view.dispose();
+      try { await current.main.close(); }
+      finally { if (current.main instanceof CodexStructuredSession) current.main.disconnect(); }
+      if (this.id === 'codex' && this.options.nativeView !== false) await current.view.close();
+      else await current.view.dispose();
     }
   }
   private async saved(scope: string, cwd: string): Promise<SavedStructuredState | undefined> {
@@ -3116,7 +3132,7 @@ export class StructuredAdapter implements AgentAdapter {
       // the session that owns the current structured view.
       const pane = terminal ? activeStructuredTmuxPane(terminal.socketPath, terminal.target) : undefined;
       if (pane?.structured?.endpoint) {
-        const discovered = { target: pane, endpoint: pane.structured.endpoint!, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
+        const discovered = { target: pane, endpoint: pane.structured.endpoint!, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now(), discovered: true };
         binding = discovered;
         this.bindings.set(scope, binding);
         await this.saveBindings();
@@ -3176,7 +3192,9 @@ export class StructuredAdapter implements AgentAdapter {
     const cwd = options.cwd!;
     const directory = join(this.options.profileDir, 'structured');
     const stateFile = this.stateFile(scope, cwd);
-    const saved = await this.saved(scope, cwd);
+    const state = await this.saved(scope, cwd);
+    const saved = state?.id ? state : undefined;
+    const viewGeneration = state?.viewGeneration;
     if (!saved && !bound && options.liveInputMode === 'control') throw new Error('没有可恢复的结构化会话；选择操作未启动新任务');
     let pendingNative: PendingNativeView | undefined;
     const env = withArtifactDeliveryEnv({
@@ -3186,7 +3204,7 @@ export class StructuredAdapter implements AgentAdapter {
       ...buildLarkChannelEnv(this.options.larkChannel),
     }, options.artifactDelivery);
     let main: StructuredSession;
-    const view = this.makeView(`${scope}\0${cwd}`);
+    const view = this.makeView(`${scope}\0${cwd}${viewGeneration ? `\0${viewGeneration}` : ''}`);
     if (this.id === 'dsh' && bound) {
       const remote = new RemoteDshPaneSession(this.options.profileDir, bound.target, bound.cwd);
       await remote.refresh();
@@ -3200,7 +3218,7 @@ export class StructuredAdapter implements AgentAdapter {
       if (!bound && !this.autoDiscoveryDisabled.has(scope) && saved?.view?.terminal) {
         const pane = activeStructuredTmuxPane(saved.view.terminal.socketPath, saved.view.terminal.target);
         if (pane?.structured?.endpoint) {
-          bound = { target: pane, endpoint: pane.structured.endpoint!, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now() };
+          bound = { target: pane, endpoint: pane.structured.endpoint!, threadId: pane.structured.threadId, cwd: pane.paneCurrentPath, updatedAt: Date.now(), discovered: true };
           this.bindings.set(scope, bound);
           await this.saveBindings();
           previous = bound;
@@ -3262,6 +3280,7 @@ export class StructuredAdapter implements AgentAdapter {
             kind: this.id,
             endpoint,
             bound: true,
+            viewGeneration,
             ...(brokerState.enabled
               ? {
                   brokerToolsVersion: BROKER_TOOL_VERSION,
@@ -3454,6 +3473,7 @@ export class StructuredAdapter implements AgentAdapter {
           kind: this.id,
           endpoint,
           view: view.status(),
+          viewGeneration,
           ...(brokerState.enabled
             ? {
                 brokerToolsVersion: BROKER_TOOL_VERSION,
@@ -3500,11 +3520,11 @@ export class StructuredAdapter implements AgentAdapter {
         sandbox: this.options.sandbox,
         sandboxStateDir: directory,
         loadSandboxPath: async () => (await this.currentSubagentsConfig()).sandboxPath,
-        sessionId: options.sessionId ?? (saved?.id || undefined),
+        sessionId: state?.id === '' ? undefined : options.sessionId ?? saved?.id,
         onSessionId: async id => {
-          const history = saved?.history ?? (saved?.id ? [{ id: saved.id, updatedAt: 0 }] : []);
+          const history = state?.history ?? (saved ? [{ id: saved.id, updatedAt: 0 }] : []);
           await writeFileAtomic(stateFile, JSON.stringify({
-            id, cwd, scope, kind: this.id, view: view.status(),
+            id, cwd, scope, kind: this.id, view: view.status(), viewGeneration,
             history: [{ id, updatedAt: Date.now() }, ...history.filter(item => item.id !== id)].slice(0, 20),
           }), { mode: 0o600 });
         },

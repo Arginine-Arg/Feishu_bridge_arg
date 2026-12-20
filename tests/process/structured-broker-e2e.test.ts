@@ -207,6 +207,19 @@ native('StructuredAdapter completes parent -> dynamic Broker -> MCP worker -> pa
         tool.name === 'collaboration' || tool.name === 'multi_agent_v1'
       )).toBe(false);
       expect(JSON.stringify(requests[4])).toContain('adapter-reviewer');
+      const previous = Reflect.get(resumed, 'sessions').get('adapter-scope').main.id;
+      await resumed.selectStructuredSession('adapter-scope', workspace);
+      expect(requests).toHaveLength(5);
+      const freshEvents: AgentEvent[] = [];
+      for await (const event of resumed.run({
+        runId: 'adapter-fresh', scopeId: 'adapter-scope', cwd: workspace, prompt: 'First question in a fresh conversation.',
+      }).events) freshEvents.push(event);
+      expect(freshEvents.filter(event => event.type === 'error')).toEqual([]);
+      expect(Reflect.get(resumed, 'sessions').get('adapter-scope').main.id).not.toBe(previous);
+      expect(requests).toHaveLength(6);
+      expect(JSON.stringify(requests[5])).toContain('First question in a fresh conversation.');
+      expect(JSON.stringify(requests[5])).not.toContain('adapter-reviewer');
+      expect(JSON.stringify(requests[5])).not.toContain('Delegate the review');
     } finally {
       await disposeStructuredViews(resumed);
       await resumed.shutdown();

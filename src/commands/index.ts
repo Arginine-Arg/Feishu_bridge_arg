@@ -147,6 +147,7 @@ export interface CommandContext {
   sessions: SessionStore;
   sessionCatalog?: SessionCatalog;
   sessionCatalogIdentity?: SessionCatalogIdentity;
+  onSessionReset?: () => void;
   workspaces: WorkspaceStore;
   agent: AgentAdapter;
   activeRuns: ActiveRuns;
@@ -478,15 +479,24 @@ async function handleNew(args: string, ctx: CommandContext): Promise<void> {
     return handleNewChat(rawName, ctx);
   }
 
-  if (ctx.agent.id === 'dsh' && ctx.agent.selectStructuredSession) {
+  const structured = !!ctx.agent.structuredControl || !!ctx.agent.selectStructuredSession;
+  if (structured) {
+    if (!ctx.agent.selectStructuredSession || !['codex', 'dsh'].includes(ctx.agent.id)) {
+      await reply(ctx, '此结构化后端暂不支持重置；现有终端会话未改变。'); return;
+    }
     const cwd = ctx.sessionCatalogIdentity?.cwdRealpath;
     if (!cwd) { await reply(ctx, '请先选择有效的工作目录。'); return; }
+    const release = ctx.activeRuns.reserve(ctx.scope);
+    if (!release) {
+      await reply(ctx, '当前任务或会话切换尚未结束，请等待完成或先用 /stop 停止任务，再发送 /new。'); return;
+    }
     try { await ctx.agent.selectStructuredSession(ctx.scope, cwd); }
     catch (error) { await reply(ctx, error instanceof Error ? error.message : String(error)); return; }
+    finally { release(); }
   }
 
   ctx.activeRuns.advanceStopGeneration(ctx.scope);
-  const wasRunning = ctx.activeRuns.interrupt(ctx.scope);
+  const wasRunning = !structured && ctx.activeRuns.interrupt(ctx.scope);
   if (ctx.sessionCatalog && ctx.sessionCatalogIdentity) {
     ctx.sessionCatalog.archiveActive({
       ...ctx.sessionCatalogIdentity,
@@ -494,6 +504,8 @@ async function handleNew(args: string, ctx: CommandContext): Promise<void> {
     });
   }
   ctx.sessions.clear(ctx.scope);
+  ctx.onSessionReset?.();
+  if (structured) { await reply(ctx, '已切换到新会话。下一条消息将使用空白上下文，原会话历史已保留。'); return; }
   await reply(ctx, wasRunning ? '已中断当前任务并开始新会话。' : '已开始新会话。');
 }
 
