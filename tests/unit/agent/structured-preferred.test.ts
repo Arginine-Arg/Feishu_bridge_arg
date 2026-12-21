@@ -26,7 +26,7 @@ async function setup() {
   return { adapter, structured, live, run, dir };
 }
 describe('structured first with safe native fallback', () => {
-  it('forwards new sessions but rejects a reset after an explicit bind', async () => {
+  it('automatically detaches an explicit bind before starting a new session', async () => {
     const h = await setup();
     const select = h.structured.selectStructuredSession = vi.fn(async () => {});
     const scoped = h.adapter.forScope('s');
@@ -34,8 +34,10 @@ describe('structured first with safe native fallback', () => {
     expect(select).toHaveBeenCalledWith('s', h.dir, undefined);
     state.panes[0]!.structured = { endpoint: 'unix:///shared.sock', threadId: 'original' };
     await h.adapter.tmux.bind('s', '1');
-    await expect(scoped.selectStructuredSession!('s', h.dir)).rejects.toThrow('/tmux unbind');
-    expect(select).toHaveBeenCalledTimes(1);
+    await scoped.selectStructuredSession!('s', h.dir);
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(h.structured.tmux!.unbind).toHaveBeenCalledWith('s');
+    expect(h.live.tmux!.unbind).toHaveBeenCalledWith('s');
   });
   it('rejects missing-pane diagnostics asynchronously and keeps the binding and mutation guard', async () => {
     const h = await setup();

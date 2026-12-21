@@ -3049,7 +3049,6 @@ export class StructuredAdapter implements AgentAdapter {
   }
   private async switchStructuredSession(scope: string, cwd: string, id?: string): Promise<void> {
     const binding = this.bindings.get(scope);
-    if (binding && (!binding.discovered || binding.replyAnchor)) throw new Error('当前聊天绑定了终端；请先 /tmux unbind 再切换会话。');
     if (this.starting.has(scope) || this.changingReplyBindings.has(scope)) throw new Error('会话正在启动或绑定，请稍后重试。');
     const current = this.sessions.get(scope);
     const observer = this.recoveryObservers.get(scope);
@@ -3060,9 +3059,9 @@ export class StructuredAdapter implements AgentAdapter {
     if (id && !history.some(item => item.id === id)) throw new Error('当前聊天没有这个 DSH 会话。');
     if (this.bindings.get(scope) !== binding) throw new Error('飞书绑定已变化，请重试。');
     if (binding) {
-      this.bindings.delete(scope);
-      try { await this.saveBindings(); }
-      catch (error) { this.bindings.set(scope, binding); throw error; }
+      // Reset detaches the chat from the native writer but deliberately does
+      // not kill the tmux pane or interrupt its owner process.
+      await this.tmux.unbind(scope);
     }
     const file = this.stateFile(scope, cwd);
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });

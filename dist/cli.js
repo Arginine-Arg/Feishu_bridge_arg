@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.5",
+  version: "1.28.6",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -30021,7 +30021,6 @@ ${prompt}
   }
   async switchStructuredSession(scope, cwd, id) {
     const binding = this.bindings.get(scope);
-    if (binding && (!binding.discovered || binding.replyAnchor)) throw new Error("\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u4E86\u7EC8\u7AEF\uFF1B\u8BF7\u5148 /tmux unbind \u518D\u5207\u6362\u4F1A\u8BDD\u3002");
     if (this.starting.has(scope) || this.changingReplyBindings.has(scope)) throw new Error("\u4F1A\u8BDD\u6B63\u5728\u542F\u52A8\u6216\u7ED1\u5B9A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
     const current = this.sessions.get(scope);
     const observer = this.recoveryObservers.get(scope);
@@ -30032,13 +30031,7 @@ ${prompt}
     if (id && !history.some((item) => item.id === id)) throw new Error("\u5F53\u524D\u804A\u5929\u6CA1\u6709\u8FD9\u4E2A DSH \u4F1A\u8BDD\u3002");
     if (this.bindings.get(scope) !== binding) throw new Error("\u98DE\u4E66\u7ED1\u5B9A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
     if (binding) {
-      this.bindings.delete(scope);
-      try {
-        await this.saveBindings();
-      } catch (error) {
-        this.bindings.set(scope, binding);
-        throw error;
-      }
+      await this.tmux.unbind(scope);
     }
     const file = this.stateFile(scope, cwd);
     await mkdir34(dirname33(file), { recursive: true, mode: 448 });
@@ -30776,7 +30769,10 @@ var PreferredStructuredAdapter = class {
       runSide: (options) => this.runSide(options),
       ...selected.selectStructuredSession ? {
         selectStructuredSession: async (scopeId, cwd, id) => {
-          if (scopeId !== scope || this.targets.has(scopeId)) throw new Error("\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u4E86\u7EC8\u7AEF\uFF1B\u8BF7\u5148 /tmux unbind \u518D\u5207\u6362\u4F1A\u8BDD\u3002");
+          if (scopeId !== scope) throw new Error("\u4F1A\u8BDD scope \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+          if (this.targets.has(scopeId)) {
+            await this.tmux.unbind(scopeId);
+          }
           await selected.selectStructuredSession(scopeId, cwd, id);
         }
       } : {},

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.28.6
+
+- `/new` and `/reset` now automatically detach the current Feishu tmux binding before creating a fresh structured Codex or DSH session. The original native pane remains alive and usable; no manual `/tmux unbind` is required.
+
 ## 1.28.5
 
 - Start a fresh structured Codex or DSH session with `/new` or `/reset` without deleting history or reattaching the previous managed terminal. Keep the change scoped to the current conversation and workspace.

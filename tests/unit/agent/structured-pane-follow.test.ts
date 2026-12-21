@@ -46,7 +46,6 @@ async function harness() {
 describe('structured binding follows the selected pane', () => {
   it('protects explicit bindings and busy sessions, then forgets a discovered pane across restart', async () => {
     const { adapter, binding, rpc, dir } = await harness();
-    await expect(adapter.selectStructuredSession('scope', dir)).rejects.toThrow('/tmux unbind');
     Object.assign(binding, { discovered: true });
     const current = Reflect.get(adapter, 'sessions').get('scope');
     const diagnostics = vi.spyOn(current.main, 'diagnostics').mockReturnValueOnce({ inputState: 'submitted' });

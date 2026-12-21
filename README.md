@@ -387,7 +387,7 @@ See [MixAgents subagents](./docs/mixagents-subagents.md), [Bridge-managed native
 
 | Command | Effect |
 |---|---|
-| `/new`, `/reset` | Start fresh in this chat/topic and workspace. Structured Codex and DSH keep history and start a new session on the next message. Stop active work with `/stop`, exit side with `/btw out`, or detach an explicitly bound terminal with `/tmux unbind` first. `/new chat` creates a separate group. |
+| `/new`, `/reset` | Start fresh in this chat/topic and workspace. Structured Codex and DSH keep history and start a new session on the next message. An existing tmux binding is detached automatically without closing the native pane. Stop active work with `/stop` and exit side with `/btw out` first. `/new chat` creates a separate group. |
 | `/cd <path>` | Switch working directory and reset the session |
 | `/ws list` | List named workspaces |
 | `/ws save <name>` | Save the current working directory as a named workspace |

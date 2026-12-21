@@ -147,7 +147,13 @@ export class PreferredStructuredAdapter implements AgentAdapter {
       run: options => this.run(options), runSide: options => this.runSide(options),
       ...(selected.selectStructuredSession ? {
         selectStructuredSession: async (scopeId: string, cwd: string, id?: string) => {
-          if (scopeId !== scope || this.targets.has(scopeId)) throw new Error('当前聊天绑定了终端；请先 /tmux unbind 再切换会话。');
+          if (scopeId !== scope) throw new Error('会话 scope 已变化，请重试。');
+          if (this.targets.has(scopeId)) {
+            // /new intentionally detaches the Feishu scope without killing the
+            // user's native pane. The old terminal remains usable, while the
+            // next message creates a fresh managed structured session.
+            await this.tmux.unbind(scopeId);
+          }
           await selected.selectStructuredSession!(scopeId, cwd, id);
         },
       } : {}),
