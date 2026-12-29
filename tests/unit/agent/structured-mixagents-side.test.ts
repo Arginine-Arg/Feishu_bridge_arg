@@ -21,6 +21,7 @@ import {
 import type { ResolvedSubagents } from '../../../src/agent/subagents/registry';
 import type { SubagentConfig } from '../../../src/config/profile-schema';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
+import * as projectRsi from '../../../src/integrations/project-rsi';
 import {
   createRootConfig,
   saveRootConfig,
@@ -793,7 +794,7 @@ describe('structured MixAgents /btw', () => {
     await rm(profileDir, { recursive: true, force: true });
   });
 
-  it('blocks a persistent main turn without fresh Project RSI evidence', async () => {
+  it.each(['runner', 'validator'])('blocks completion once when the Project RSI %s is unavailable', async missing => {
     const root = await mkdtemp(join(tmpdir(), 'arg-bridge-rsi-gate-'));
     const projectRoot = join(root, 'project');
     const profileDir = join(root, 'state');
@@ -812,6 +813,15 @@ describe('structured MixAgents /btw', () => {
     const submittedPrompts: string[] = [];
     vi.spyOn(main, 'submit').mockImplementation(async (options, emit) => {
       submittedPrompts.push(options.prompt);
+      if (missing === 'validator') {
+        const runId = 'fresh-no-validator';
+        const runDir = join(projectRoot, '.agent', 'rsi', 'runs', runId);
+        const manifest = join(runDir, 'manifest.json');
+        await mkdir(runDir, { recursive: true });
+        await writeFile(manifest, JSON.stringify({ runId, projectRoot, threadId: 'main-thread' }));
+        const completedAt = new Date(Date.now() + 100);
+        await utimes(manifest, completedAt, completedAt);
+      }
       emit({
         type: 'tool_use',
         id: `tool-${submittedPrompts.length}`,
@@ -845,19 +855,67 @@ describe('structured MixAgents /btw', () => {
       cwd: projectRoot,
       prompt: 'Modify the project and report completion',
     }));
-    expect(events.filter(event => event.type === 'tool_use')).toHaveLength(3);
-    expect(submittedPrompts).toHaveLength(3);
-    expect(submittedPrompts.slice(1)).toEqual([
-      expect.stringContaining('<validator-findings>'),
-      expect.stringContaining('<validator-findings>'),
-    ]);
+    expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+    expect(submittedPrompts).toHaveLength(1);
     expect(events.filter(event => event.type === 'done')).toEqual([]);
     expect(events).toContainEqual(expect.objectContaining({
       type: 'error',
-      message: expect.stringContaining('fresh validator receipt'),
+      message: expect.stringContaining(`Project RSI ${missing}`),
     }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('settings --rsi') }));
     await main.close();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it.each([true, false])('dispatches the validator only for this attempt’s runner manifest (matching=%s)', async matching => {
+    const root = await mkdtemp(join(tmpdir(), 'arg-bridge-rsi-attempt-'));
+    const projectRoot = join(root, 'project');
+    const profileDir = join(root, 'profile');
+    const main = session();
+    try {
+      await mkdir(join(projectRoot, '.project-rsi'), { recursive: true });
+      await writeFile(join(projectRoot, '.project-rsi', 'config.json'), '{}');
+      const submit = vi.spyOn(main, 'submit').mockImplementation(async (_options, emit) => {
+        emit({ type: 'tool_use', id: 'change', name: 'fileChange', input: {} });
+        emit({ type: 'done', terminationReason: 'normal' });
+      });
+      const runner = vi.spyOn(projectRsi, 'runUpstreamRsi').mockImplementation(async (project, _task, _config, turn) => {
+        const runId = 'attempt-run';
+        const folder = join(project.evidenceDir, runId);
+        const manifest = join(folder, 'manifest.json');
+        await mkdir(folder, { recursive: true });
+        await writeFile(manifest, JSON.stringify({ runId, projectRoot: project.root, threadId: turn.threadId,
+          taskHash: matching ? turn.taskHash : 'different-task', turnStartedAt: turn.turnStartedAt }));
+        const completedAt = new Date(Date.now() + 100);
+        await utimes(manifest, completedAt, completedAt);
+        return { attempted: true, ok: true, reason: 'fixture runner' };
+      });
+      const validator = vi.spyOn(projectRsi, 'runUpstreamValidator').mockImplementation(async (_project, run) => {
+        const manifestSha256 = createHash('sha256').update(await readFile(run.manifestPath)).digest('hex');
+        await writeFile(run.validatorPath, JSON.stringify({ runId: run.runId, manifestSha256, passed: true }));
+        const completedAt = new Date(Date.now() + 200);
+        await utimes(run.validatorPath, completedAt, completedAt);
+        return { ok: true, path: run.validatorPath, reason: 'fixture validator' };
+      });
+      const backend = new FakeBackend(() => routeA);
+      const adapter = new StructuredAdapter({ kind: 'codex', binary: 'not-spawned', profileDir, nativeView: false,
+        subagents, subagentResolver: async () => resolved(routeA, backend),
+        rsi: { mode: 'auto', projectRoot, reviewerRouteMode: 'follow-cc-switch', reviewerRoute: null,
+          runnerCommand: '/fixture/runner.py', maxRepairRounds: 0, repairTimeoutMs: 30_000 },
+      });
+      Reflect.get(adapter, 'sessions').set('scope', { main, cwd: projectRoot, view: new StructuredView(profileDir, 'main') });
+      const prompt = 'Update the project';
+      const events = await drain(adapter.run({ runId: 'work', scopeId: 'scope', cwd: projectRoot, prompt }));
+      const taskHash = createHash('sha256').update(prompt).digest('hex');
+      expect(submit.mock.calls[0]?.[0].rsiDraftGuide).toContain(taskHash);
+      expect(runner.mock.calls[0]?.[3]).toMatchObject({ taskHash, turnStartedAt: expect.any(Number) });
+      expect(validator).toHaveBeenCalledTimes(matching ? 1 : 0);
+      expect(events.some(event => event.type === 'done')).toBe(matching);
+      expect(backend.spawns).toHaveLength(matching ? 1 : 0);
+    } finally {
+      await main.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('feeds validator findings back, repairs in the same thread, and reruns the gate', async () => {
@@ -873,6 +931,9 @@ describe('structured MixAgents /btw', () => {
     await writeFile(join(projectRoot, '.project-rsi', 'project_rsi.py'), '#!/usr/bin/env python3\n', {
       mode: 0o700,
     });
+    const validator = vi.spyOn(projectRsi, 'runUpstreamValidator').mockImplementation(async (_project, run) => ({
+      ok: false, reason: 'fixture rejected the first candidate', path: run.validatorPath,
+    }));
     const rpc = new EventEmitter() as EventEmitter & { request: ReturnType<typeof vi.fn> };
     rpc.request = vi.fn(async () => ({}));
     const main = new CodexStructuredSession(
@@ -889,7 +950,7 @@ describe('structured MixAgents /btw', () => {
         name: 'fileChange',
         input: { path: 'src/app.ts' },
       });
-      if (submittedPrompts.length > 1) {
+      {
         const runId = 'repair-run-001';
         const runDir = join(projectRoot, '.agent', 'rsi', 'runs', runId);
         await mkdir(runDir, { recursive: true });
@@ -903,17 +964,14 @@ describe('structured MixAgents /btw', () => {
           outcome: 'success',
         }, null, 2)}\n`;
         await writeFile(join(runDir, 'manifest.json'), manifest, { mode: 0o600 });
-        await writeFile(join(runDir, 'validator.json'), JSON.stringify({
-          runId,
-          manifestSha256: createHash('sha256').update(manifest).digest('hex'),
-          passed: true,
-          exitCode: 0,
-        }), { mode: 0o600 });
         const freshTime = new Date(Date.now() + 100);
-        await Promise.all([
-          utimes(join(runDir, 'manifest.json'), freshTime, freshTime),
-          utimes(join(runDir, 'validator.json'), freshTime, freshTime),
-        ]);
+        await utimes(join(runDir, 'manifest.json'), freshTime, freshTime);
+        if (submittedPrompts.length > 1) {
+          await writeFile(join(runDir, 'validator.json'), JSON.stringify({ runId,
+            manifestSha256: createHash('sha256').update(manifest).digest('hex'), passed: true, exitCode: 0,
+          }), { mode: 0o600 });
+          await utimes(join(runDir, 'validator.json'), freshTime, freshTime);
+        }
       }
       emit({ type: 'done', terminationReason: 'normal' });
     });
@@ -947,6 +1005,7 @@ describe('structured MixAgents /btw', () => {
       prompt: 'Modify the project and report completion',
     }));
     expect(submittedPrompts).toHaveLength(2);
+    expect(validator).toHaveBeenCalledTimes(1);
     expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
       runtimeRole: 'reviewer',
       subagents: expect.objectContaining({ routeMode: 'follow-cc-switch', readRoute: null, providerPriority: reviewerPriority }),
@@ -990,7 +1049,7 @@ describe('structured MixAgents /btw', () => {
       'unix:///tmp/rsi-reviewer.sock',
       rpc as unknown as RpcClient,
     );
-    vi.spyOn(main, 'submit').mockImplementation(async (_options, emit) => {
+    const submit = vi.spyOn(main, 'submit').mockImplementation(async (_options, emit) => {
       emit({
         type: 'tool_use',
         id: 'tool-reviewer',
@@ -1016,6 +1075,11 @@ describe('structured MixAgents /btw', () => {
         passed: true,
         exitCode: 0,
       }), { mode: 0o600 });
+      const completedAt = new Date(Date.now() + 100);
+      await Promise.all([
+        utimes(join(runDir, 'manifest.json'), completedAt, completedAt),
+        utimes(join(runDir, 'validator.json'), completedAt, completedAt),
+      ]);
       emit({ type: 'done', terminationReason: 'normal' });
     });
     const backend = new FakeBackend(() => routeA);
@@ -1031,7 +1095,7 @@ describe('structured MixAgents /btw', () => {
         projectRoot,
         reviewerRouteMode: 'manual',
         reviewerRoute: routeA.id,
-        maxRepairRounds: 0,
+        maxRepairRounds: 2,
         repairTimeoutMs: 10 * 60_000,
       },
     });
@@ -1047,6 +1111,7 @@ describe('structured MixAgents /btw', () => {
       prompt: 'Modify and require review',
     }));
     expect(events.filter(event => event.type === 'done')).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
     expect(events).toContainEqual(expect.objectContaining({
       type: 'error',
       message: expect.stringContaining('reviewer'),

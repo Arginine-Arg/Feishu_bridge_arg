@@ -25,6 +25,7 @@ import {
   withConfigFileLock,
 } from '../../config/profile-store';
 import { discoverProjectRsi, projectRsiStatus } from '../../integrations/project-rsi';
+import { runRsiSettings } from './rsi-settings';
 import {
   loadBrokerRouteMap,
   saveBrokerRouteMap,
@@ -49,6 +50,7 @@ import {
 export interface SettingsOptions {
   profile?: string;
   json?: boolean;
+  rsi?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
 }
@@ -91,6 +93,7 @@ export interface SettingsSnapshot {
  * it only edits the profile file and the next `/btw` re-reads it.
  */
 export async function runSettings(options: SettingsOptions = {}): Promise<void> {
+  if (options.rsi) return runRsiSettings(options);
   const snapshot = await loadSettingsSnapshot(options);
   if (options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);

@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   discoverProjectRsi,
+  latestRsiRun,
   projectRsiStatus,
+  runUpstreamRsi,
+  runUpstreamValidator,
   verifyFreshRsiRun,
   writeRsiReviewEvidence,
 } from '../../../src/integrations/project-rsi';
@@ -59,6 +62,34 @@ async function projectWithRun(options: {
 }
 
 describe('Project RSI adapter', () => {
+  it('reports missing or unstartable entrypoints without certifying evidence', async () => {
+    const setup = await projectWithRun({ manifestTime: 10, receiptTime: 11 });
+    const project = (await discoverProjectRsi(setup.projectRoot))!;
+    const run = (await latestRsiRun(project))!;
+    const nonexistent = join(setup.projectRoot, 'missing-validator.py');
+    const config = { ...DEFAULT_RSI_CONFIG, projectRoot: setup.projectRoot, validatorCommand: nonexistent };
+    await expect(runUpstreamValidator(project, run, config)).resolves.toMatchObject({ ok: false, unavailable: true });
+    await expect(projectRsiStatus(config, setup.projectRoot)).resolves.toMatchObject({ runner: 'missing', validator: 'missing' });
+    await expect(runUpstreamRsi(project, 'fixture', { ...config, runnerCommand: 'arg-bridge-offline-nonexistent-rsi-command' },
+      { turnStartedAt: Date.now() })).resolves.toMatchObject({ ok: false, unavailable: true });
+    await expect(verifyFreshRsiRun(project, Date.now())).resolves.toMatchObject({ ok: false });
+  });
+
+  it('uses profile command and profile args together; a validator rejection remains repairable', async () => {
+    const setup = await projectWithRun({ manifestTime: 10, receiptTime: 11 });
+    const argsFile = join(setup.projectRoot, 'called.json');
+    const script = join(setup.projectRoot, 'validate.mjs');
+    await writeFile(join(setup.configDir, 'config.json'), JSON.stringify({
+      validator: { command: 'project-validator', args: ['unexpected-override'] },
+    }));
+    await writeFile(script, `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); process.exit(1);\n`);
+    const project = (await discoverProjectRsi(setup.projectRoot))!;
+    const run = (await latestRsiRun(project))!;
+    const checked = await runUpstreamValidator(project, run, { ...DEFAULT_RSI_CONFIG, validatorCommand: script, validatorArgs: ['profile-argument'] });
+    expect(checked.ok).toBe(false);
+    expect(checked.unavailable).toBeUndefined();
+    expect(JSON.parse(await readFile(argsFile, 'utf8'))).toEqual(['profile-argument', '--run-dir', run.dir, '--json']);
+  });
   it('discovers only initialized canonical projects and never initializes one', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'arg-bridge-rsi-empty-'));
     temporary.push(parent);

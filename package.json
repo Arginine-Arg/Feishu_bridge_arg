@@ -1,6 +1,6 @@
 {
   "name": "arg-bridge",
-  "version": "1.28.6",
+  "version": "1.28.7",
   "description": "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -29,6 +29,7 @@
   "files": [
     "dist",
     "bin",
+    "scripts/project-rsi-bridge.py",
     "vendor/mixagents-broker/plugin/mixagents-broker/dist",
     "vendor/mixagents-broker/patches/events-v1-source.patch",
     "vendor/mixagents-broker/LICENSE",

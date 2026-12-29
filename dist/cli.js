@@ -50,19 +50,19 @@ function providerRecoveryDelayMs(policy, attempt, error, now = Date.now(), rando
 function isTransientProviderError(error) {
   if (!error) return false;
   if (error.misalignment != null) return false;
-  const text2 = [error.message, error.additionalDetails].filter((value) => typeof value === "string").join("\n");
-  if (PERMANENT_PROVIDER_ERROR.test(text2)) return false;
+  const text3 = [error.message, error.additionalDetails].filter((value) => typeof value === "string").join("\n");
+  if (PERMANENT_PROVIDER_ERROR.test(text3)) return false;
   const info = error.codexErrorInfo;
   const kind = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : void 0;
   const detail = info && typeof info === "object" && kind ? info[kind] : void 0;
   const status = detail && typeof detail === "object" ? detail.httpStatusCode : void 0;
   if (typeof status === "number" && isPermanentHttpStatus(status)) return false;
-  for (const match of text2.matchAll(/(?:^|\b(?:https?(?:\/[\d.]+)?(?:\s+status)?|status(?:\s+code)?|returned|error\s+code)\s*[:=]?\s*|:\s*)(4\d{2})\b/gimu)) {
+  for (const match of text3.matchAll(/(?:^|\b(?:https?(?:\/[\d.]+)?(?:\s+status)?|status(?:\s+code)?|returned|error\s+code)\s*[:=]?\s*|:\s*)(4\d{2})\b/gimu)) {
     if (isPermanentHttpStatus(Number(match[1]))) return false;
   }
   if (kind && TRANSIENT_CODEX_ERRORS.has(kind)) return true;
   if (kind && kind !== "other") return false;
-  return /\b(?:408|429|500|502|503|504)\b|stream disconnected|connection reset|ECONNRESET|ETIMEDOUT|reconnect(?:ion|ing).*\d|waiting for network|network error|(?:transport error:\s*)?(?:connection|request|read|stream) (?:time(?:d)?[ -]?out)|transport error:\s*timeout|error decoding response body|temporarily unavailable|server overloaded/iu.test(text2);
+  return /\b(?:408|429|500|502|503|504)\b|stream disconnected|connection reset|ECONNRESET|ETIMEDOUT|reconnect(?:ion|ing).*\d|waiting for network|network error|(?:transport error:\s*)?(?:connection|request|read|stream) (?:time(?:d)?[ -]?out)|transport error:\s*timeout|error decoding response body|temporarily unavailable|server overloaded/iu.test(text3);
 }
 function isPermanentHttpStatus(code) {
   return code >= 400 && code < 500 && code !== 408 && code !== 429;
@@ -132,8 +132,8 @@ function codexSandboxToAccess(mode) {
       throw new Error("invalid sandbox mode");
   }
 }
-function accessToCodexSandbox(access4) {
-  switch (access4) {
+function accessToCodexSandbox(access5) {
+  switch (access5) {
     case "read-only":
       return "read-only";
     case "workspace":
@@ -142,15 +142,15 @@ function accessToCodexSandbox(access4) {
       return "danger-full-access";
   }
 }
-function accessToClaudePermissionMode(access4, permissions) {
+function accessToClaudePermissionMode(access5, permissions) {
   const override = permissions?.claude?.permissionMode;
-  if (override && ACCESS_ORDER[CLAUDE_PERMISSION_ACCESS[override]] <= ACCESS_ORDER[access4]) {
+  if (override && ACCESS_ORDER[CLAUDE_PERMISSION_ACCESS[override]] <= ACCESS_ORDER[access5]) {
     return override;
   }
-  return accessToDefaultClaudePermissionMode(access4);
+  return accessToDefaultClaudePermissionMode(access5);
 }
-function accessToDefaultClaudePermissionMode(access4) {
-  switch (access4) {
+function accessToDefaultClaudePermissionMode(access5) {
+  switch (access5) {
     case "read-only":
       return "plan";
     case "workspace":
@@ -313,7 +313,7 @@ function normalizeProfileConfig(input) {
     throw new Error("codex profile requires codex configuration");
   }
   const preferences = normalizePreferences(raw.preferences);
-  const access4 = normalizeAccess(
+  const access5 = normalizeAccess(
     raw.access ?? raw.preferences?.access,
     raw.preferences?.requireMentionInGroup
   );
@@ -331,7 +331,7 @@ function normalizeProfileConfig(input) {
     accounts,
     ...raw.secrets ? { secrets: raw.secrets } : {},
     preferences: raw.agentKind === "dsh" ? { ...preferences, agentTransport: "structured", agentSessionMode: "live" } : preferences,
-    access: access4,
+    access: access5,
     workspaces,
     sandbox,
     permissions,
@@ -409,12 +409,12 @@ function normalizePreferences(preferences) {
 function isMessageReply(value) {
   return value === "card" || value === "markdown" || value === "text";
 }
-function normalizeAccess(access4, legacyRequireMentionInGroup) {
+function normalizeAccess(access5, legacyRequireMentionInGroup) {
   return {
-    allowedUsers: stringArray(access4?.allowedUsers),
-    allowedChats: stringArray(access4?.allowedChats),
-    admins: stringArray(access4?.admins),
-    requireMentionInGroup: access4?.requireMentionInGroup ?? legacyRequireMentionInGroup ?? true
+    allowedUsers: stringArray(access5?.allowedUsers),
+    allowedChats: stringArray(access5?.allowedChats),
+    admins: stringArray(access5?.admins),
+    requireMentionInGroup: access5?.requireMentionInGroup ?? legacyRequireMentionInGroup ?? true
   };
 }
 function normalizeWorkspaces(input) {
@@ -542,12 +542,12 @@ function normalizeProviderOverrides(value) {
   }));
 }
 function ccSwitchProviderId(value) {
-  const text2 = nonEmptyString(value);
-  if (!text2) return null;
-  if (!/^[A-Za-z0-9._-]{1,128}$/u.test(text2)) {
+  const text3 = nonEmptyString(value);
+  if (!text3) return null;
+  if (!/^[A-Za-z0-9._-]{1,128}$/u.test(text3)) {
     throw new Error("subagents.ccSwitchProviderId must be a safe cc-switch provider id");
   }
-  return text2;
+  return text3;
 }
 function normalizeRsi(input) {
   const raw = isRecord(input) ? input : {};
@@ -572,8 +572,8 @@ function normalizeRsi(input) {
   };
 }
 function validToolNamespace(value) {
-  const text2 = nonEmptyString(value);
-  return text2 && /^[A-Za-z0-9_-]{1,64}$/u.test(text2) ? text2 : void 0;
+  const text3 = nonEmptyString(value);
+  return text3 && /^[A-Za-z0-9_-]{1,64}$/u.test(text3) ? text3 : void 0;
 }
 function boundedInteger(value, minimum, maximum, fallback) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= maximum ? value : fallback;
@@ -624,8 +624,8 @@ function looksLikeInlineSecret(value) {
   return /sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|\b(?:api[_-]?key|token|secret|authorization)\s*=\s*\S+/iu.test(value);
 }
 function credentialReference(value) {
-  const text2 = nonEmptyString(value);
-  return text2 && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(text2) ? text2 : void 0;
+  const text3 = nonEmptyString(value);
+  return text3 && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(text3) ? text3 : void 0;
 }
 var DEFAULT_SUBAGENT_CONFIG, DEFAULT_RSI_CONFIG;
 var init_profile_schema = __esm({
@@ -791,7 +791,7 @@ async function fsyncDir(path) {
   }
 }
 function sleep(ms) {
-  return new Promise((resolve14) => setTimeout(resolve14, ms));
+  return new Promise((resolve15) => setTimeout(resolve15, ms));
 }
 var gracefulRename, DEFAULT_RENAME_ATTEMPTS, DEFAULT_RETRY_DELAY_MS;
 var init_atomic_write = __esm({
@@ -902,8 +902,8 @@ async function readActiveProfile(rootDir) {
     "active-profile"
   );
   try {
-    const text2 = await readFile2(activeProfileFile, "utf8");
-    const profile2 = text2.trim();
+    const text3 = await readFile2(activeProfileFile, "utf8");
+    const profile2 = text3.trim();
     return profile2 || void 0;
   } catch (err) {
     if (err.code === "ENOENT") return void 0;
@@ -1428,8 +1428,8 @@ function withTrace(ctx, fn) {
 function newTraceId() {
   return Math.random().toString(36).slice(2, 10);
 }
-function redactDiagnosticText(text2) {
-  let out = redactJsonCredentialText(text2);
+function redactDiagnosticText(text3) {
+  let out = redactJsonCredentialText(text3);
   out = redactResourceText(out);
   out = out.replace(
     /\b(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._\-+/=]+/gi,
@@ -1448,11 +1448,11 @@ function redactDiagnosticText(text2) {
   out = out.replace(/[A-Za-z]:\\[^\s"',)]+/g, "[REDACTED_PATH]");
   return out;
 }
-function redactJsonCredentialText(text2) {
-  return text2.replace(CREDENTIAL_JSON_FIELD_RE, "$1[REDACTED]$2").replace(ESCAPED_CREDENTIAL_JSON_FIELD_RE, "$1[REDACTED]$2");
+function redactJsonCredentialText(text3) {
+  return text3.replace(CREDENTIAL_JSON_FIELD_RE, "$1[REDACTED]$2").replace(ESCAPED_CREDENTIAL_JSON_FIELD_RE, "$1[REDACTED]$2");
 }
-function redactResourceText(text2) {
-  return text2.replace(RESOURCE_JSON_FIELD_RE, "$1[REDACTED_RESOURCE]$2").replace(ESCAPED_RESOURCE_JSON_FIELD_RE, "$1[REDACTED_RESOURCE]$2").replace(
+function redactResourceText(text3) {
+  return text3.replace(RESOURCE_JSON_FIELD_RE, "$1[REDACTED_RESOURCE]$2").replace(ESCAPED_RESOURCE_JSON_FIELD_RE, "$1[REDACTED_RESOURCE]$2").replace(
     /<\s*(?:file|image|img|audio|video|media|folder)\b[^>]*\bkey\s*=\s*["'][^"']+["'][^>]*>/gi,
     "[REDACTED_RESOURCE]"
   ).replace(/!?\[[^\]]*]\((?:file|img|image|media)_[^)]+\)/gi, "[REDACTED_RESOURCE]").replace(
@@ -1462,7 +1462,7 @@ function redactResourceText(text2) {
 }
 async function readLogWindow(opts) {
   const days = /* @__PURE__ */ new Set([formatLocalDateKey(opts.end), formatLocalDateKey(opts.start)]);
-  let text2 = "";
+  let text3 = "";
   let limited = false;
   let remaining = opts.maxBytes;
   for (const day of days) {
@@ -1473,9 +1473,9 @@ async function readLogWindow(opts) {
     const tail = await readTail(join12(opts.logsDir, logFileName(day)), remaining);
     remaining -= tail.bytes;
     limited ||= tail.limited;
-    text2 = tail.text + text2;
+    text3 = tail.text + text3;
   }
-  return { text: text2, limited };
+  return { text: text3, limited };
 }
 async function gcOldLogs() {
   const dir = logsDir();
@@ -1517,8 +1517,8 @@ async function readTail(path, maxBytes2) {
       const first = start ? slice.indexOf(10) : -1;
       const last = slice.lastIndexOf(10);
       const partial = start > 0 && first < 0;
-      const text2 = partial || last <= first ? "" : slice.toString("utf8", first + 1, last + 1);
-      return { text: text2, bytes: bytesRead, limited: start > 0 };
+      const text3 = partial || last <= first ? "" : slice.toString("utf8", first + 1, last + 1);
+      return { text: text3, bytes: bytesRead, limited: start > 0 };
     } finally {
       await handle.close();
     }
@@ -1695,8 +1695,8 @@ import { join as join16 } from "path";
 async function processStart(pid) {
   if (process.platform !== "linux") return void 0;
   try {
-    const stat12 = await readFile11(`/proc/${pid}/stat`, "utf8");
-    return stat12.slice(stat12.lastIndexOf(")") + 2).split(/\s+/u)[19];
+    const stat13 = await readFile11(`/proc/${pid}/stat`, "utf8");
+    return stat13.slice(stat13.lastIndexOf(")") + 2).split(/\s+/u)[19];
   } catch {
     return void 0;
   }
@@ -1801,11 +1801,11 @@ async function registerThreadHandoffClient(input) {
     });
   });
   try {
-    await new Promise((resolve14, reject4) => {
+    await new Promise((resolve15, reject4) => {
       server.once("error", reject4);
       server.listen(socket, () => {
         server.off("error", reject4);
-        resolve14();
+        resolve15();
       });
     });
     server.unref();
@@ -1823,7 +1823,7 @@ async function registerThreadHandoffClient(input) {
   };
 }
 function askClient(client, action) {
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     const socket = connect(client.socket);
     let data = "";
     const timer = setTimeout(() => {
@@ -1833,7 +1833,7 @@ function askClient(client, action) {
     const finish = (error) => {
       clearTimeout(timer);
       socket.destroy();
-      error ? reject4(error) : resolve14();
+      error ? reject4(error) : resolve15();
     };
     socket.once("error", finish);
     socket.once("connect", () => socket.write(JSON.stringify({ token: client.token, action }) + "\n"));
@@ -1927,9 +1927,9 @@ var init_rpc = __esm({
             this.pending.delete(message3.id);
             clearTimeout(request2.timer);
             if (message3.error) {
-              const text2 = String(message3.error.message ?? "RPC error");
-              request2.reject(new Error(text2));
-              if (/draining|connection closed/i.test(text2)) this.fail(new Error(text2));
+              const text3 = String(message3.error.message ?? "RPC error");
+              request2.reject(new Error(text3));
+              if (/draining|connection closed/i.test(text3)) this.fail(new Error(text3));
             } else request2.resolve(message3.result ?? {});
           } else this.emit("message", message3);
         });
@@ -1958,8 +1958,8 @@ var init_rpc = __esm({
         const socket = new WebSocket(url, { handshakeTimeout: 5e3, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
         const client = new _RpcClient(socket);
         if (options.codexHome) client.codexHome = options.codexHome;
-        await new Promise((resolve14, reject4) => {
-          socket.once("open", resolve14);
+        await new Promise((resolve15, reject4) => {
+          socket.once("open", resolve15);
           socket.once("error", reject4);
         });
         return client;
@@ -1988,12 +1988,12 @@ var init_rpc = __esm({
         }
         if (this.failure || this.socket.readyState !== WebSocket.OPEN) return Promise.reject(this.failure ?? new Error("RPC connection is not open"));
         const id = this.nextId++;
-        return new Promise((resolve14, reject4) => {
+        return new Promise((resolve15, reject4) => {
           const timer = setTimeout(() => {
             this.pending.delete(id);
             reject4(new Error(`RPC ${method} timed out; outcome unknown, not retried`));
           }, timeoutMs);
-          this.pending.set(id, { resolve: resolve14, reject: reject4, timer });
+          this.pending.set(id, { resolve: resolve15, reject: reject4, timer });
           this.socket.send(JSON.stringify({ id, method, params }), (error) => {
             if (!error) return;
             clearTimeout(timer);
@@ -2097,8 +2097,8 @@ function fingerprintCredentialEnv(env) {
 }
 function fileStamp(path) {
   try {
-    const stat12 = statSync(path);
-    return `${stat12.mtimeMs}:${stat12.size}`;
+    const stat13 = statSync(path);
+    return `${stat13.mtimeMs}:${stat13.size}`;
   } catch {
     return void 0;
   }
@@ -2235,7 +2235,7 @@ async function waitForIdleSocket(directory, timeoutMs = 1500, endpointPath) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!hostHasActiveClients(directory, endpointPath)) return true;
-    await new Promise((resolve14) => setTimeout(resolve14, 100));
+    await new Promise((resolve15) => setTimeout(resolve15, 100));
   }
   return !hostHasActiveClients(directory, endpointPath);
 }
@@ -2294,7 +2294,7 @@ async function waitForExit(pid, timeoutMs = 2e3) {
   if (!processAlive(pid)) return true;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await new Promise((resolve14) => setTimeout(resolve14, 100));
+    await new Promise((resolve15) => setTimeout(resolve15, 100));
     if (!processAlive(pid)) return true;
   }
   terminateHost(pid, "SIGKILL");
@@ -2537,7 +2537,7 @@ import { Command } from "commander";
 // package.json
 var package_default = {
   name: "arg-bridge",
-  version: "1.28.6",
+  version: "1.28.7",
   description: "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   type: "module",
   packageManager: "pnpm@10.33.0",
@@ -2566,6 +2566,7 @@ var package_default = {
   files: [
     "dist",
     "bin",
+    "scripts/project-rsi-bridge.py",
     "vendor/mixagents-broker/plugin/mixagents-broker/dist",
     "vendor/mixagents-broker/patches/events-v1-source.patch",
     "vendor/mixagents-broker/LICENSE",
@@ -2687,7 +2688,7 @@ async function checkAgentVersion(input) {
   const args = input.args ?? ["--version"];
   const timeoutMs = input.timeoutMs ?? 5e3;
   const executable = input.realpath ?? input.binaryPath;
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     let settled = false;
     let stdout = "";
     let stderr = "";
@@ -2792,7 +2793,7 @@ async function checkAgentVersion(input) {
           );
           return;
         }
-        resolve14(version);
+        resolve15(version);
       });
     });
   });
@@ -3087,7 +3088,7 @@ function codexBootstrapBinaryErrorCode(errno) {
 import { createInterface } from "readline";
 import { Writable } from "stream";
 async function promptLine(prompt) {
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -3095,13 +3096,13 @@ async function promptLine(prompt) {
     });
     rl.question(prompt, (answer) => {
       rl.close();
-      resolve14(answer.trim());
+      resolve15(answer.trim());
     });
   });
 }
 async function promptPassword(prompt) {
   const isTTY = Boolean(process.stdin.isTTY);
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const muted = new Writable({
       write(_chunk, _enc, cb) {
         cb();
@@ -3116,7 +3117,7 @@ async function promptPassword(prompt) {
     rl.question("", (answer) => {
       rl.close();
       process.stdout.write("\n");
-      resolve14(answer.trim());
+      resolve15(answer.trim());
     });
   });
 }
@@ -3521,8 +3522,8 @@ function readRaw(path) {
 }
 function readRegistryFile(path) {
   try {
-    const text2 = readFileSync(path, "utf8");
-    const parsed = JSON.parse(text2);
+    const text3 = readFileSync(path, "utf8");
+    const parsed = JSON.parse(text3);
     if (!parsed || !Array.isArray(parsed.entries)) return { entries: [] };
     return { entries: parsed.entries.filter(isValidEntry) };
   } catch (err) {
@@ -3964,8 +3965,8 @@ import { dirname as dirname7 } from "path";
 init_atomic_write();
 async function loadConfig(path = paths.configFile) {
   try {
-    const text2 = await readFile4(path, "utf8");
-    return JSON.parse(text2);
+    const text3 = await readFile4(path, "utf8");
+    return JSON.parse(text3);
   } catch (err) {
     if (err.code === "ENOENT") return {};
     throw err;
@@ -4236,8 +4237,8 @@ var FILE_VERSION = 1;
 var derivedKeyCache = /* @__PURE__ */ new Map();
 async function readStore(storePaths = paths) {
   try {
-    const text2 = await readFile6(storePaths.secretsFile, "utf8");
-    const parsed = JSON.parse(text2);
+    const text3 = await readFile6(storePaths.secretsFile, "utf8");
+    const parsed = JSON.parse(text3);
     if (parsed?.version !== FILE_VERSION || !parsed.entries) return emptyStore();
     return { version: parsed.version, entries: { ...parsed.entries } };
   } catch (err) {
@@ -4511,13 +4512,13 @@ async function listSecretProfiles(rootDir) {
 }
 async function readAllStdin() {
   if (process.stdin.isTTY) return "";
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     let data = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (chunk) => {
       data += chunk;
     });
-    process.stdin.on("end", () => resolve14(data));
+    process.stdin.on("end", () => resolve15(data));
     process.stdin.on("error", reject4);
   });
 }
@@ -4588,8 +4589,8 @@ function resolveEnvRef(ref, pc) {
 }
 async function resolveFileRef(ref, pc) {
   const path = pc?.path ? join11(pc.path, ref.id) : ref.id;
-  const text2 = await readFile7(path, "utf8");
-  return text2.trim();
+  const text3 = await readFile7(path, "utf8");
+  return text3.trim();
 }
 async function resolveExecRef(ref, pc, appId, secretPaths) {
   if (!pc?.command) {
@@ -4619,7 +4620,7 @@ async function spawnExecProvider(pc, ref) {
   const timeoutMs = pc.noOutputTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
   const maxOutput = pc.maxOutputBytes ?? DEFAULT_EXEC_MAX_OUTPUT;
   const providerName = ref.provider ?? DEFAULT_PROVIDER;
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     const env = {};
     if (pc.passEnv) {
       for (const k of pc.passEnv) {
@@ -4677,7 +4678,7 @@ async function spawnExecProvider(pc, ref) {
         const parsed = JSON.parse(stdout);
         const value = parsed.values?.[ref.id];
         if (typeof value === "string") {
-          resolve14(value);
+          resolve15(value);
           return;
         }
         const err = parsed.errors?.[ref.id]?.message;
@@ -4707,7 +4708,7 @@ import * as p from "@clack/prompts";
 import { registerApp } from "@larksuite/channel";
 import qrcode from "qrcode-terminal";
 async function requestScopeGrantLink(opts) {
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     let urlDelivered = false;
     const completion = registerApp({
       source: "arg-bridge",
@@ -4716,7 +4717,7 @@ async function requestScopeGrantLink(opts) {
       ...opts.signal ? { signal: opts.signal } : {},
       onQRCodeReady: (info) => {
         urlDelivered = true;
-        resolve14({ url: info.url, expireIn: info.expireIn, completion });
+        resolve15({ url: info.url, expireIn: info.expireIn, completion });
       }
     }).then(() => void 0);
     completion.catch((err) => {
@@ -6037,9 +6038,9 @@ function makeLaunchdAdapter(profile2) {
     waitUntilStopped: (timeoutMs) => waitUntilUnloaded(profile2, timeoutMs),
     deleteFile: () => deletePlist(profile2),
     describeStatus: () => describeService(profile2),
-    parseStatus: (text2) => ({
-      pid: text2.match(/pid\s*=\s*(\d+)/)?.[1],
-      lastExit: text2.match(/last exit code\s*=\s*(-?\d+)/i)?.[1]
+    parseStatus: (text3) => ({
+      pid: text3.match(/pid\s*=\s*(\d+)/)?.[1],
+      lastExit: text3.match(/last exit code\s*=\s*(-?\d+)/i)?.[1]
     })
   };
 }
@@ -6072,9 +6073,9 @@ function makeSystemdAdapter(profile2) {
     // line. There's no single "last exit code" field in the standard
     // output but the "Process: <pid> ExecStart=... status=<n>" line on
     // an inactive service exposes it.
-    parseStatus: (text2) => ({
-      pid: text2.match(/Main PID:\s*(\d+)/)?.[1],
-      lastExit: text2.match(/Process:\s+\d+\s+ExecStart=.*status=(\d+)/)?.[1]
+    parseStatus: (text3) => ({
+      pid: text3.match(/Main PID:\s*(\d+)/)?.[1],
+      lastExit: text3.match(/Process:\s+\d+\s+ExecStart=.*status=(\d+)/)?.[1]
     })
   };
 }
@@ -6101,13 +6102,13 @@ function makeSchtasksAdapter(profile2) {
       await deleteTask(profile2);
     },
     describeStatus: () => describeTask(profile2),
-    parseStatus: (text2) => ({
+    parseStatus: (text3) => ({
       // `Process ID: <n>` shows up in verbose listing only when task is running.
-      pid: text2.match(/Process ID:\s*(\d+)/i)?.[1],
+      pid: text3.match(/Process ID:\s*(\d+)/i)?.[1],
       // `Last Result: <0|nonzero>` — `0` means last run succeeded.
       // Filter the `1056` ("task already running") and `267011` ("task hasn't
       // run") sentinels that aren't real exit codes.
-      lastExit: text2.match(/Last Result:\s*(\d+)/i)?.[1]
+      lastExit: text3.match(/Last Result:\s*(\d+)/i)?.[1]
     })
   };
 }
@@ -6196,7 +6197,7 @@ async function applyLarkCliIdentityPolicy(context, identityPreset) {
 }
 async function runQuiet(cmd, args, env) {
   let timedOut = false;
-  const exitCode = await new Promise((resolve14) => {
+  const exitCode = await new Promise((resolve15) => {
     const child = spawnProcess(cmd, args, {
       env: mergeProcessEnv(process.env, env),
       stdio: ["ignore", "ignore", "ignore"]
@@ -6207,11 +6208,11 @@ async function runQuiet(cmd, args, env) {
     }, POLICY_TIMEOUT_MS);
     child.once("error", () => {
       clearTimeout(timer);
-      resolve14(null);
+      resolve15(null);
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
-      resolve14(code);
+      resolve15(code);
     });
   });
   return !timedOut && exitCode === 0;
@@ -6756,15 +6757,15 @@ function formatDiagnosticOutput(output) {
   const lines = trimmed.split(/\r?\n/).filter((line) => !isLarkCliUpdateNoticeLine(line));
   return lines.join("\n").trim() || "(lark-cli did not print error details)";
 }
-function parseJson(text2) {
+function parseJson(text3) {
   try {
-    return JSON.parse(text2);
+    return JSON.parse(text3);
   } catch {
     return void 0;
   }
 }
-function parseJsonObject(text2) {
-  const trimmed = text2.trim();
+function parseJsonObject(text3) {
+  const trimmed = text3.trim();
   const parsed = parseJson(trimmed);
   if (parsed !== void 0) return parsed;
   const start = trimmed.indexOf("{");
@@ -6801,7 +6802,7 @@ function isLarkCliInstalled() {
 async function runCapture(cmd, args, timeoutMs, env) {
   let captured = "";
   let timedOut = false;
-  const exitCode = await new Promise((resolve14) => {
+  const exitCode = await new Promise((resolve15) => {
     const child = spawnProcess(cmd, args, {
       env: env ? mergeProcessEnv(process.env, env) : void 0,
       stdio: ["ignore", "pipe", "pipe"]
@@ -6818,11 +6819,11 @@ async function runCapture(cmd, args, timeoutMs, env) {
     }, timeoutMs);
     child.once("error", () => {
       clearTimeout(timer);
-      resolve14(null);
+      resolve15(null);
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
-      resolve14(code);
+      resolve15(code);
     });
   });
   return { success: !timedOut && exitCode === 0, output: captured };
@@ -7479,12 +7480,12 @@ async function trustedAddress(nominal, address, startup = false) {
   return join21(await trustedParent(address), basename4(address));
 }
 function probe(path, repair) {
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const socket = connect2(path);
     let response = "";
     const settle = (value) => {
       socket.destroy();
-      resolve14(value);
+      resolve15(value);
     };
     const deadline = setTimeout(() => settle({ state: "unreachable", reason: "probe-timeout" }), 1e3);
     socket.once("close", () => {
@@ -7621,16 +7622,16 @@ async function repairArtifactBrokerSocket(socketPath) {
   }
 }
 function listen(server, path) {
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     server.once("error", reject4);
     server.listen(path, () => {
       server.off("error", reject4);
-      resolve14();
+      resolve15();
     });
   });
 }
 async function closeServer(server) {
-  if (server.listening) await new Promise((resolve14) => server.close(() => resolve14()));
+  if (server.listening) await new Promise((resolve15) => server.close(() => resolve15()));
 }
 var ArtifactSocket = class {
   constructor(nominalPath, receive) {
@@ -7927,7 +7928,7 @@ async function confirmStopRuntimeLockProcess() {
   const rl = createInterface2({ input: process.stdin, output: process.stdout });
   try {
     const answer = await new Promise(
-      (resolve14) => rl.question("\u662F\u5426\u505C\u6B62\u65E7\u8FDB\u7A0B\u5E76\u7EE7\u7EED\u542F\u52A8\u540E\u53F0\u670D\u52A1? [y/N]: ", resolve14)
+      (resolve15) => rl.question("\u662F\u5426\u505C\u6B62\u65E7\u8FDB\u7A0B\u5E76\u7EE7\u7EED\u542F\u52A8\u540E\u53F0\u670D\u52A1? [y/N]: ", resolve15)
     );
     const normalized = answer.trim().toLowerCase();
     return normalized === "y" || normalized === "yes";
@@ -8197,7 +8198,7 @@ var AsyncEventQueue = class {
         const value = this.values.shift();
         if (value !== void 0) return Promise.resolve({ value, done: false });
         if (this.closed) return Promise.resolve({ value: void 0, done: true });
-        return new Promise((resolve14) => this.waiters.push(resolve14));
+        return new Promise((resolve15) => this.waiters.push(resolve15));
       }
     };
   }
@@ -8349,15 +8350,15 @@ function longestContainedPrefix(haystack, needle) {
   }
   return low;
 }
-function prefixBeforeNewToken(text2, matchedLength) {
+function prefixBeforeNewToken(text3, matchedLength) {
   if (matchedLength <= 0) return matchedLength;
   const marker = Math.max(
-    text2.lastIndexOf("\u2022", matchedLength - 1),
-    text2.lastIndexOf("\u203A", matchedLength - 1),
-    text2.lastIndexOf("\u276F", matchedLength - 1)
+    text3.lastIndexOf("\u2022", matchedLength - 1),
+    text3.lastIndexOf("\u203A", matchedLength - 1),
+    text3.lastIndexOf("\u276F", matchedLength - 1)
   );
   if (marker >= HISTORY_FRAGMENT_MIN_CHARS && marker < matchedLength) return marker;
-  const boundary = text2.lastIndexOf(" ", matchedLength - 1);
+  const boundary = text3.lastIndexOf(" ", matchedLength - 1);
   return boundary >= HISTORY_FRAGMENT_MIN_CHARS ? boundary : matchedLength;
 }
 function longestSuffixPrefix(left, right) {
@@ -8372,25 +8373,25 @@ function longestSuffixPrefix(left, right) {
   return Math.min(prefix.at(-1) ?? 0, right.length);
 }
 function normalizeWhitespace(input) {
-  let text2 = "";
+  let text3 = "";
   const ends = [];
   let pendingWhitespace = false;
   for (let index = 0; index < input.length; index += 1) {
     const char = input[index];
     if (/\s/u.test(char)) {
-      pendingWhitespace ||= text2.length > 0;
+      pendingWhitespace ||= text3.length > 0;
       continue;
     }
     if (pendingWhitespace) {
-      text2 += " ";
+      text3 += " ";
       ends.push(index);
       pendingWhitespace = false;
     }
-    text2 += char;
+    text3 += char;
     ends.push(index + 1);
   }
   return {
-    text: text2,
+    text: text3,
     sliceAfter(normalizedLength, skipFollowingWhitespace = false) {
       if (normalizedLength <= 0) return input;
       if (normalizedLength >= ends.length) return "";
@@ -8819,11 +8820,11 @@ function isBareAgentConfirmation(input) {
     recent
   );
 }
-function isActionableBinaryConfirmation(text2) {
+function isActionableBinaryConfirmation(text3) {
   return /\b(?:do\s+you\s+want\s+to|would\s+you\s+like\s+to|shall\s+i)\s+(?:proceed|continue|run|execute|apply|approve|allow|save|delete|overwrite|install|restart|stop|cancel)\b/iu.test(
-    text2
+    text3
   ) || /\b(?:requires?\s+(?:approval|confirmation)|approve|allow)\b[\s\S]{0,240}\b(?:proceed|continue|run|execute|apply|approve|allow)\b/iu.test(
-    text2
+    text3
   );
 }
 function isLiveInteractionPromptStart(line) {
@@ -8835,14 +8836,14 @@ function isLiveInteractionPromptStart(line) {
   GENERIC_INPUT_HINT_RE.test(trimmed) && /[?:：？]$|\b(?:now|below|from)\b/iu.test(trimmed);
 }
 function isStructuredInteraction(lines, requireCompletePickerFrame) {
-  const text2 = lines.join("\n");
+  const text3 = lines.join("\n");
   const tail = lines.at(-1) ?? "";
-  const codexResume = CODEX_RESUME_CONTROLS_RE.test(text2);
+  const codexResume = CODEX_RESUME_CONTROLS_RE.test(text3);
   const tailIsControl = codexResume || BINARY_CONTROL_RE.test(tail) || KEY_HINT_RE.test(tail) || isLiveInputPromptLine(tail) || GENERIC_INPUT_PROMPT_RE.test(tail) || isStrongOptionSyntaxLine(tail);
   const hasPromptTitle = lines.some((line) => isLiveInteractionPromptStart(line.trim()));
   const hasPromptMarker = GENERIC_INPUT_PROMPT_RE.test(tail);
   const options = parseLiveInteractionOptions(lines.join("\n"), {
-    includeAmbiguousBullets: hasPromptTitle || hasPromptMarker || KEY_HINT_RE.test(text2)
+    includeAmbiguousBullets: hasPromptTitle || hasPromptMarker || KEY_HINT_RE.test(text3)
   });
   const numberedChoiceCount = options.filter((option) => option.key && /^\d+$/u.test(option.key)).length;
   const hasNumberedChoice = numberedChoiceCount > 0;
@@ -8850,8 +8851,8 @@ function isStructuredInteraction(lines, requireCompletePickerFrame) {
     (option) => Boolean(option.key && /^\d+$/u.test(option.key)) && Number(option.key) >= 1e3
   );
   const hasOptions = options.length > 0;
-  const hasBinaryControl = BINARY_CONTROL_RE.test(text2);
-  const hasKeyHint = KEY_HINT_RE.test(text2);
+  const hasBinaryControl = BINARY_CONTROL_RE.test(text3);
+  const hasKeyHint = KEY_HINT_RE.test(text3);
   const firstOptionIndex = lines.findIndex((line) => isOptionSyntaxLine(line));
   const hasQuestionBeforeOptions = firstOptionIndex > 0 && lines.slice(Math.max(0, firstOptionIndex - 2), firstOptionIndex).some((line) => /[?？]\s*$/u.test(line.trim()));
   const lastOptionIndex = lines.reduce(
@@ -8863,10 +8864,10 @@ function isStructuredInteraction(lines, requireCompletePickerFrame) {
   );
   const selectedNavigationMenu = options.filter((option) => option.selected).length === 1 && options.some((option) => !option.selected && option.navigationOnly) && lines.filter((line) => /^\s*[›❯>▸]\s+\S/u.test(line)).length >= 2;
   const hasConfirmationQuestion = /\b(?:do\s+you\s+want\s+to|would\s+you\s+like\s+to|shall\s+i)\b[\s\S]{0,240}\b(?:proceed|continue|run|execute|apply|approve|allow)\b/iu.test(
-    text2
+    text3
   );
-  const claudeBypass = /claude\s+code\s+running\s+in\s+bypass\s+permissions\s+mode/iu.test(text2) && /\b(?:no,?\s+exit|yes,?\s+i\s+accept)\b/iu.test(text2);
-  const codexUpdate = /\bupdate\s+available\b/iu.test(text2) && /\bskip(?:\s+until\s+next\s+version)?\b/iu.test(text2);
+  const claudeBypass = /claude\s+code\s+running\s+in\s+bypass\s+permissions\s+mode/iu.test(text3) && /\b(?:no,?\s+exit|yes,?\s+i\s+accept)\b/iu.test(text3);
+  const codexUpdate = /\bupdate\s+available\b/iu.test(text3) && /\bskip(?:\s+until\s+next\s+version)?\b/iu.test(text3);
   const completeNumberedPicker = numberedChoiceCount >= 2 || hasNumberedChoice && (hasKeyHint || hasPromptMarker || hasInputPrompt);
   const genericOptionCount = requireCompletePickerFrame ? options.length >= 2 : options.length >= 2 || hasOptions && (hasInputPrompt || hasPromptTitle);
   const hasStrongOptionRows = lines.some((line) => isStrongOptionSyntaxLine(line));
@@ -8895,7 +8896,7 @@ function isStructuredInteraction(lines, requireCompletePickerFrame) {
   // numbered implementation plan copied from a source diff) is not enough
   // to create an interactive card. Model labels plus a native heading, an
   // input legend, or a highlighted row are the required anchors.
-  hasCleanNumericOptionBlock && hasNativeModelOptionSet && !hasDocumentEvidence && (hasExplicitPickerHeading || hasKeyHint || hasSelectedNumberedChoice) || hasBinaryControl && /(?:approval|confirmation|allow|proceed|continue|确认|允许|继续)/iu.test(text2) || // Vendor-neutral menus may have no title or Enter/Esc legend. Requiring
+  hasCleanNumericOptionBlock && hasNativeModelOptionSet && !hasDocumentEvidence && (hasExplicitPickerHeading || hasKeyHint || hasSelectedNumberedChoice) || hasBinaryControl && /(?:approval|confirmation|allow|proceed|continue|确认|允许|继续)/iu.test(text3) || // Vendor-neutral menus may have no title or Enter/Esc legend. Requiring
   // multiple option rows plus a nearby input prompt/marker prevents normal
   // bullet lists from being promoted to interactive cards. A question mark
   // immediately before the option block is equivalent prompt evidence for
@@ -9401,8 +9402,8 @@ function interruptPaneTarget(socketPath, terminalTarget, expectedAgent) {
   );
   return persisted?.paneId;
 }
-function interruptEvidence(text2) {
-  const cleaned = normalizeTmuxTail(text2, 24);
+function interruptEvidence(text3) {
+  const cleaned = normalizeTmuxTail(text3, 24);
   const lines = cleaned.split("\n").slice(-24);
   const recent = lines.join("\n");
   const footer = latestConversationFooter(lines);
@@ -10025,21 +10026,21 @@ var LiveTerminalSession = class {
     return task;
   }
   async steerActiveTurn(input, expectedRunId, stillActive) {
-    const text2 = input.trim();
-    if (!text2) return false;
+    const text3 = input.trim();
+    if (!text3) return false;
     const task = this.controlInputTail.then(async () => {
       if (!stillActive() || this.closed || !this.isAlive() || this.turnGeneration !== expectedRunId || !["submitted", "busy", "streaming"].includes(this.turnPhase)) {
         return false;
       }
       const state = this.latestTerminalState();
       if (!canSteerLiveTerminal(state)) return false;
-      this.write(text2, false);
+      this.write(text3, false);
       await delay(STEER_QUEUE_SETTLE_MS);
       this.write("	", false, "keys");
       this.turnLastInputAt = Date.now();
       log.info("agent-live", "turn-steer-queued", {
         generation: expectedRunId,
-        chars: text2.length
+        chars: text3.length
       });
       await delay(STEER_QUEUE_SETTLE_MS);
       return true;
@@ -10136,14 +10137,14 @@ var LiveTerminalSession = class {
     if (child && child.exitCode === null && child.signalCode === null) {
       log.info("agent-live", "close", { pid: child.pid ?? null, reason });
       child.kill("SIGTERM");
-      await new Promise((resolve14) => {
+      await new Promise((resolve15) => {
         const timer = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-          resolve14();
+          resolve15();
         }, 2e3);
         child.once("exit", () => {
           clearTimeout(timer);
-          resolve14();
+          resolve15();
         });
       });
     }
@@ -10159,11 +10160,11 @@ var LiveTerminalSession = class {
     if (this.isAlive()) return;
     if (this.closed) throw new Error("live session is closed");
     const spawned = spawnLiveProcess(this.opts);
-    this.terminalReady = new Promise((resolve14) => {
-      this.resolveTerminalReady = resolve14;
+    this.terminalReady = new Promise((resolve15) => {
+      this.resolveTerminalReady = resolve15;
     });
-    this.firstTerminalOutput = new Promise((resolve14) => {
-      this.resolveFirstTerminalOutput = resolve14;
+    this.firstTerminalOutput = new Promise((resolve15) => {
+      this.resolveFirstTerminalOutput = resolve15;
     });
     this.child = spawned.child;
     this.terminalInfo = spawned.terminal;
@@ -10282,9 +10283,9 @@ var LiveTerminalSession = class {
     if (history.trim()) return history;
     return snapshot;
   }
-  observeConversationEvidence(text2, observedAt) {
-    if (isLiveSideConversation(text2)) this.markSideConversationSeen(observedAt);
-    if (isLiveMainConversation(text2)) this.lastMainConversationAt = observedAt;
+  observeConversationEvidence(text3, observedAt) {
+    if (isLiveSideConversation(text3)) this.markSideConversationSeen(observedAt);
+    if (isLiveMainConversation(text3)) this.lastMainConversationAt = observedAt;
   }
   markSideConversationSeen(observedAt) {
     this.sideConversationConfirmed = true;
@@ -10696,10 +10697,10 @@ var LiveTerminalSession = class {
       const terminalHasCommandSurface = Boolean(terminalSurface.trim());
       const useRicherHistorySurface = terminalHasCommandSurface && Boolean(historySurface.trim()) && snapshotInformationScore(historySurface) > snapshotInformationScore(terminalSurface) * 1.1;
       const useHistory = Boolean(historySnapshot.trim()) && (!terminalHasCommandSurface || useRicherHistorySurface);
-      const text2 = terminalHasCommandSurface ? useHistory ? historySnapshot : terminalSnapshot : useHistory ? historySnapshot : sanitizeLiveTurnOutput(event.text, turnPrompt);
+      const text3 = terminalHasCommandSurface ? useHistory ? historySnapshot : terminalSnapshot : useHistory ? historySnapshot : sanitizeLiveTurnOutput(event.text, turnPrompt);
       const beforeAppendFrame = commandMode && diagFrames < LIVE_DIAG_MAX_FRAMES;
       if (beforeAppendFrame) diagFrames += 1;
-      if (!text2) {
+      if (!text3) {
         if (terminalWasBusy) return;
         if (commandMode) {
           scheduleSlashCommandConfirm();
@@ -10712,19 +10713,19 @@ var LiveTerminalSession = class {
         }
         return;
       }
-      const accepted = event.mode === "snapshot" ? output.replace(text2, useHistory, useHistory ? event.history : void 0) : output.append(text2);
+      const accepted = event.mode === "snapshot" ? output.replace(text3, useHistory, useHistory ? event.history : void 0) : output.append(text3);
       if (beforeAppendFrame) {
         log.info("agent-live", "command-output", {
           mode: event.mode,
           accepted,
           rawPreview: previewLiveText(event.text),
-          sanitizedPreview: previewLiveText(text2)
+          sanitizedPreview: previewLiveText(text3)
         });
       }
       if (accepted) {
         setPhase(isLiveTerminalInteraction(terminalState ?? event.text) ? "picker" : "streaming");
         if (!normalPromptDraftPending) markNormalSubmitProgress();
-        const resultOutput = isLiveCommandResultOutput(text2, turnPrompt);
+        const resultOutput = isLiveCommandResultOutput(text3, turnPrompt);
         const statusSurfaceOutput = !isStatusLiveCommand(turnPrompt) || this.terminalInfo?.backend !== "tmux" || isLiveStatusPanelOutput(output.lastAcceptedText());
         const meaningfulCommandResult = resultOutput && statusSurfaceOutput;
         sawAcceptedOutput = true;
@@ -10982,8 +10983,8 @@ var LiveTerminalSession = class {
       }
       while (!done || queue.length > 0) {
         if (queue.length === 0) {
-          await new Promise((resolve14) => {
-            wake = resolve14;
+          await new Promise((resolve15) => {
+            wake = resolve15;
           });
           wake = void 0;
           continue;
@@ -12098,10 +12099,10 @@ function noOutputIdleMs(input, idleMs) {
 function isStatusLiveCommand(input) {
   return /^\/status\s*$/iu.test(input.trim());
 }
-function isLiveCommandResultOutput(text2, prompt) {
+function isLiveCommandResultOutput(text3, prompt) {
   const command = prompt.trim().toLowerCase();
   if (!command.startsWith("/")) return true;
-  const trimmed = text2.trim();
+  const trimmed = text3.trim();
   if (!trimmed) return false;
   if (command === "/model") return isModelPickerOutput(trimmed);
   if (command === "/skills") {
@@ -12109,8 +12110,8 @@ function isLiveCommandResultOutput(text2, prompt) {
   }
   return true;
 }
-function isModelPickerOutput(text2) {
-  return /\bselect model and effort\b/i.test(text2) || /\bselect\s+(?:a\s+)?model\b/i.test(text2) || /\breasoning effort\b/i.test(text2) || /press\s+enter\s+to\s+confirm/i.test(text2) || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+(?:gpt-|low|medium|high)\S*/iu.test(text2);
+function isModelPickerOutput(text3) {
+  return /\bselect model and effort\b/i.test(text3) || /\bselect\s+(?:a\s+)?model\b/i.test(text3) || /\breasoning effort\b/i.test(text3) || /press\s+enter\s+to\s+confirm/i.test(text3) || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+(?:gpt-|low|medium|high)\S*/iu.test(text3);
 }
 function buildLiveStatusFallback(opts, cwd, terminal) {
   const lines = [
@@ -12530,8 +12531,8 @@ var TurnOutputBuffer = class {
     this.pending = "";
     return out;
   }
-  compact(text2, preserveSnapshotDuplicates = false) {
-    const withoutEcho = stripPromptEcho(cleanTerminalOutput(text2), this.promptEcho);
+  compact(text3, preserveSnapshotDuplicates = false) {
+    const withoutEcho = stripPromptEcho(cleanTerminalOutput(text3), this.promptEcho);
     const normalized = this.stripInputLines ? stripStaleSlashEchoLines(stripLiveInputLines(withoutEcho), this.promptEcho) : withoutEcho;
     if (!normalized.trim()) return "";
     const parts = normalized.split(/(\n)/);
@@ -12964,9 +12965,9 @@ function isLivePickerCommand(input) {
 function isLivePickerStartLine(line) {
   return isLiveInteractionPromptStart(line.trim());
 }
-function isLikelyLivePickerOutput(text2) {
-  const resumeControls = /\benter\s+(?:to\s+)?resume\b/i.test(text2) && /\besc\s+(?:to\s+)?exit\b/i.test(text2);
-  return resumeControls || /press\s+enter\s+to\s+(?:confirm|continue)/i.test(text2) || /esc\s+to\s+(?:go\s+back|cancel)/i.test(text2) || /\b(?:y\/n|yes\/no|no\/yes)\b/i.test(text2) || /(?:↑|↓|up\/down|arrow keys?|use .*arrows?)/i.test(text2) || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+\S/u.test(text2);
+function isLikelyLivePickerOutput(text3) {
+  const resumeControls = /\benter\s+(?:to\s+)?resume\b/i.test(text3) && /\besc\s+(?:to\s+)?exit\b/i.test(text3);
+  return resumeControls || /press\s+enter\s+to\s+(?:confirm|continue)/i.test(text3) || /esc\s+to\s+(?:go\s+back|cancel)/i.test(text3) || /\b(?:y\/n|yes\/no|no\/yes)\b/i.test(text3) || /(?:↑|↓|up\/down|arrow keys?|use .*arrows?)/i.test(text3) || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+\S/u.test(text3);
 }
 function isPromptEchoLine(line, echo) {
   const normalized = line.trim();
@@ -13082,29 +13083,29 @@ function stripGoalUsageLines(input) {
 function stripModelChangedLines(input) {
   return input.split("\n").filter((line) => !/^•\s+Model changed to\b/i.test(line.trim())).join("\n").trimStart();
 }
-function isStalePickerSnapshotForPrompt(text2, prompt) {
+function isStalePickerSnapshotForPrompt(text3, prompt) {
   const command = prompt.trim().toLowerCase();
   if (!command.startsWith("/") || isLivePickerCommand(command)) return false;
-  const compact = compactForNoiseMatch(text2);
-  return compact.includes("selectmodelandeffort") || compact.includes("accesslegacymodels") || compact.includes("pressentertoconfirmoresctogoback") || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+gpt-/iu.test(text2);
+  const compact = compactForNoiseMatch(text3);
+  return compact.includes("selectmodelandeffort") || compact.includes("accesslegacymodels") || compact.includes("pressentertoconfirmoresctogoback") || /(?:^|\n)\s*(?:[›>▸*+-]\s*)?\d{1,2}[.)、:\s-]+gpt-/iu.test(text3);
 }
-function isStaleStatusSnapshotForPrompt(text2, prompt) {
+function isStaleStatusSnapshotForPrompt(text3, prompt) {
   const command = prompt.trim().toLowerCase();
   if (isStatusCommand(command)) return false;
-  const compact = compactForNoiseMatch(text2);
+  const compact = compactForNoiseMatch(text3);
   return compact.includes("openaicodex") && compact.includes("model:") && compact.includes("directory:") && compact.includes("tokenusage:");
 }
-function isStaleGoalUsageSnapshotForPrompt(text2, prompt) {
+function isStaleGoalUsageSnapshotForPrompt(text3, prompt) {
   const command = prompt.trim().toLowerCase();
   if (command === "/goal") return false;
-  const stripped = stripGoalUsageLines(text2);
-  return Boolean(text2.trim()) && !stripped.trim();
+  const stripped = stripGoalUsageLines(text3);
+  return Boolean(text3.trim()) && !stripped.trim();
 }
-function isSlashCompletionSnapshotForPrompt(text2, prompt) {
+function isSlashCompletionSnapshotForPrompt(text3, prompt) {
   const command = prompt.trim().toLowerCase();
   if (!command.startsWith("/") || command.length < 2) return false;
   const escaped = escapeRegExp(command);
-  return text2.split("\n").map((line) => line.trim().toLowerCase()).some((line) => new RegExp(`^${escaped}\\s{2,}\\S`).test(line));
+  return text3.split("\n").map((line) => line.trim().toLowerCase()).some((line) => new RegExp(`^${escaped}\\s{2,}\\S`).test(line));
 }
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -13284,7 +13285,7 @@ function isIncompleteEscapeSequence(seq) {
   return false;
 }
 function delay(ms) {
-  return new Promise((resolve14) => setTimeout(resolve14, ms));
+  return new Promise((resolve15) => setTimeout(resolve15, ms));
 }
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -13480,14 +13481,14 @@ function isLoopbackHost(host) {
   return normalized === "localhost" || normalized === "::1" || normalized === "0:0:0:0:0:0:0:1" || /^127(?:\.\d{1,3}){3}$/u.test(normalized);
 }
 function probeProxy(host, port, timeoutMs) {
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const socket = connect3({ host, port });
     let settled = false;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       socket.destroy();
-      resolve14(result);
+      resolve15(result);
     };
     socket.setTimeout(timeoutMs);
     socket.once("connect", () => finish("open"));
@@ -13683,7 +13684,7 @@ var ClaudeAdapter = class {
         if (child.exitCode !== null || child.signalCode !== null) return;
         log.info("agent", "stop-sigterm", { pid: child.pid ?? null, graceMs: stopGraceMs });
         child.kill("SIGTERM");
-        await new Promise((resolve14) => {
+        await new Promise((resolve15) => {
           const timer = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) {
               log.warn("agent", "stop-sigkill", {
@@ -13693,11 +13694,11 @@ var ClaudeAdapter = class {
               });
               child.kill("SIGKILL");
             }
-            resolve14();
+            resolve15();
           }, stopGraceMs);
           child.once("exit", () => {
             clearTimeout(timer);
-            resolve14();
+            resolve15();
           });
         });
       },
@@ -13705,14 +13706,14 @@ var ClaudeAdapter = class {
         if (child.exitCode !== null || child.signalCode !== null) {
           return Promise.resolve(true);
         }
-        return new Promise((resolve14) => {
+        return new Promise((resolve15) => {
           const onExit = () => {
             clearTimeout(timer);
-            resolve14(true);
+            resolve15(true);
           };
           const timer = setTimeout(() => {
             child.removeListener("exit", onExit);
-            resolve14(false);
+            resolve15(false);
           }, timeoutMs);
           child.once("exit", onExit);
         });
@@ -14507,7 +14508,7 @@ var CodexAdapter = class {
         stopReason = "interrupted";
         log.info("agent", "stop-sigterm", { pid: child.pid ?? null, graceMs: stopGraceMs });
         child.kill("SIGTERM");
-        await new Promise((resolve14) => {
+        await new Promise((resolve15) => {
           const timer = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) {
               log.warn("agent", "stop-sigkill", {
@@ -14517,11 +14518,11 @@ var CodexAdapter = class {
               });
               child.kill("SIGKILL");
             }
-            resolve14();
+            resolve15();
           }, stopGraceMs);
           child.once("exit", () => {
             clearTimeout(timer);
-            resolve14();
+            resolve15();
           });
         });
       },
@@ -14529,14 +14530,14 @@ var CodexAdapter = class {
         if (child.exitCode !== null || child.signalCode !== null) {
           return Promise.resolve(true);
         }
-        return new Promise((resolve14) => {
+        return new Promise((resolve15) => {
           const onExit = () => {
             clearTimeout(timer);
-            resolve14(true);
+            resolve15(true);
           };
           const timer = setTimeout(() => {
             child.removeListener("exit", onExit);
-            resolve14(false);
+            resolve15(false);
           }, timeoutMs);
           child.once("exit", onExit);
         });
@@ -15031,8 +15032,8 @@ async function connectCodexHostInternal(options, attempt) {
     { env: options.env }
   );
   await mkdir18(directory, { recursive: true, mode: 448 });
-  const stat12 = await lstat4(directory);
-  if (stat12.isSymbolicLink() || !stat12.isDirectory() || process.getuid && stat12.uid !== process.getuid()) throw new Error("Unsafe structured runtime directory");
+  const stat13 = await lstat4(directory);
+  if (stat13.isSymbolicLink() || !stat13.isDirectory() || process.getuid && stat13.uid !== process.getuid()) throw new Error("Unsafe structured runtime directory");
   await chmod7(directory, 448);
   const path = join31(directory, "server.sock");
   const endpoint = `unix://${path}`;
@@ -15091,7 +15092,7 @@ async function connectCodexHostInternal(options, attempt) {
         connected = await RpcClient.connect(url, { codexHome: options.env.CODEX_HOME });
         break;
       } catch {
-        await new Promise((resolve14) => setTimeout(resolve14, 150));
+        await new Promise((resolve15) => setTimeout(resolve15, 150));
       }
     }
     if (!connected) {
@@ -15237,10 +15238,10 @@ async function listProviders(env, timeoutMs) {
   const stderr = [];
   child.stdout?.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
   child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-  const code = await new Promise((resolve14, reject4) => {
+  const code = await new Promise((resolve15, reject4) => {
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
-      resolve14(null);
+      resolve15(null);
     }, timeoutMs);
     timer.unref?.();
     child.once("error", (error) => {
@@ -15249,7 +15250,7 @@ async function listProviders(env, timeoutMs) {
     });
     child.once("exit", (exitCode) => {
       clearTimeout(timer);
-      resolve14(exitCode);
+      resolve15(exitCode);
     });
   });
   if (code !== 0) {
@@ -15383,8 +15384,8 @@ function gatewayModels(payload) {
 async function currentCodexModel(env) {
   const home = env.CODEX_HOME?.trim() || join33(homedir10(), ".codex");
   try {
-    const text2 = await readFile19(join33(home, "config.toml"), "utf8");
-    const match = /^model\s*=\s*"([^"]+)"/mu.exec(text2);
+    const text3 = await readFile19(join33(home, "config.toml"), "utf8");
+    const match = /^model\s*=\s*"([^"]+)"/mu.exec(text3);
     return match?.[1] ?? null;
   } catch {
     return null;
@@ -16604,13 +16605,13 @@ async function saveBrokerRouteMap(config, env = process.env) {
   });
   return path;
 }
-function resolveRouteForProvider(map, providerCode, access4 = "read-only") {
+function resolveRouteForProvider(map, providerCode, access5 = "read-only") {
   if (!map) return {};
-  const providerRoute = providerCode ? access4 === "workspace-write" ? map.providers[providerCode]?.writeRoute : map.providers[providerCode]?.readRoute : void 0;
+  const providerRoute = providerCode ? access5 === "workspace-write" ? map.providers[providerCode]?.writeRoute : map.providers[providerCode]?.readRoute : void 0;
   if (providerRoute) {
     return { routeId: providerRoute, source: "cc-switch" };
   }
-  const defaultRoute = access4 === "workspace-write" ? map.defaultWriteRoute : map.defaultReadRoute;
+  const defaultRoute = access5 === "workspace-write" ? map.defaultWriteRoute : map.defaultReadRoute;
   if (defaultRoute) return { routeId: defaultRoute, source: "default" };
   return {};
 }
@@ -16701,9 +16702,9 @@ async function discoverSandboxCandidates(options = {}, binaries) {
   return candidates;
 }
 function run(command, args, deadline) {
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const budget = Math.min(PROBE_TIMEOUT_MS, deadline - Date.now());
-    if (budget <= 0) return resolve14({ code: null, output: "[probe timeout]" });
+    if (budget <= 0) return resolve15({ code: null, output: "[probe timeout]" });
     const child = spawnProcess(command, args, { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, cwd: "/", stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const capture = (chunk) => {
@@ -16715,17 +16716,17 @@ function run(command, args, deadline) {
       child.kill("SIGKILL");
       child.stdout?.destroy();
       child.stderr?.destroy();
-      resolve14({ code: null, output: "[probe timeout]" });
+      resolve15({ code: null, output: "[probe timeout]" });
     }, budget);
     timer.unref?.();
     child.once("error", (error) => {
       clearTimeout(timer);
-      resolve14({ code: null, output: `${output}
+      resolve15({ code: null, output: `${output}
 ${error.message}` });
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve14({ code, output });
+      resolve15({ code, output });
     });
   });
 }
@@ -16871,7 +16872,7 @@ async function selectSandboxUncached(stateDir, options, candidates, fingerprint,
   const file = sandboxStateFile(stateDir);
   const pathPrefix = join36(stateDir, "sandbox-bin", fingerprint.slice(0, 24));
   if (!options.force) {
-    const cached2 = await readFile22(file, "utf8").then((text2) => JSON.parse(text2)).catch(() => void 0);
+    const cached2 = await readFile22(file, "utf8").then((text3) => JSON.parse(text3)).catch(() => void 0);
     if (cached2?.fingerprint === fingerprint && cached2.selection?.selected?.usable && cached2.selection.pathPrefix === pathPrefix && now >= cached2.selection.cachedAt && now - cached2.selection.cachedAt < CACHE_TTL_MS && await realpath10(join36(pathPrefix, "bwrap")).catch(() => "") === cached2.selection.selected.path) return cached2.selection;
   }
   const probes = [];
@@ -17063,14 +17064,14 @@ var McpStdioClient = class _McpStdioClient {
     if (this.closedError) return Promise.reject(this.closedError);
     if (signal?.aborted) return Promise.reject(abortError());
     const id = `arg-bridge-${this.nextId++}`;
-    return new Promise((resolve14, reject4) => {
+    return new Promise((resolve15, reject4) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         this.notify("notifications/cancelled", { requestId: id, reason: "timeout" });
         reject4(new McpRequestError(void 0, `${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
-      const pending = { resolve: resolve14, reject: reject4, timer };
+      const pending = { resolve: resolve15, reject: reject4, timer };
       if (signal) {
         const onAbort = () => {
           this.pending.delete(id);
@@ -17268,7 +17269,7 @@ var LocalWorkspaceBackend = class {
    * Starts one turn. A resumed turn keeps the Codex thread, so a long task
    * continues from its own checkpoint instead of restarting from scratch.
    */
-  start(entry2, task, cwd, access4, resume) {
+  start(entry2, task, cwd, access5, resume) {
     const baseUrl = this.options.baseUrl;
     if (!baseUrl) {
       entry2.status = "failed";
@@ -17276,7 +17277,7 @@ var LocalWorkspaceBackend = class {
       return Promise.resolve({ status: "failed" });
     }
     assertLoopback(baseUrl);
-    const sandbox = access4 === "workspace-write" ? "workspace-write" : "read-only";
+    const sandbox = access5 === "workspace-write" ? "workspace-write" : "read-only";
     const args = resume ? [
       "exec",
       "resume",
@@ -17326,22 +17327,22 @@ var LocalWorkspaceBackend = class {
     child.stderr?.on("data", (chunk) => {
       entry2.error = appendBounded(entry2.error, chunk.toString("utf8"));
     });
-    return new Promise((resolve14) => {
+    return new Promise((resolve15) => {
       child.once("error", (error) => {
         entry2.status = "failed";
         entry2.error = redactSecrets(error.message);
-        resolve14({ status: "failed" });
+        resolve15({ status: "failed" });
       });
       child.once("exit", (code, signal) => {
         if (entry2.killTimer) clearTimeout(entry2.killTimer);
         entry2.killTimer = void 0;
         if (signal) {
           entry2.status = "interrupted";
-          resolve14({ status: "interrupted" });
+          resolve15({ status: "interrupted" });
           return;
         }
         entry2.status = code === 0 ? "completed" : "failed";
-        resolve14({ status: entry2.status });
+        resolve15({ status: entry2.status });
       });
     });
   }
@@ -17396,10 +17397,10 @@ var LocalWorkspaceBackend = class {
     }
   }
   result(entry2) {
-    const text2 = entry2.message || entry2.output;
+    const text3 = entry2.message || entry2.output;
     return {
       status: entry2.status,
-      ...text2 ? { text: redactSecrets(text2) } : {},
+      ...text3 ? { text: redactSecrets(text3) } : {},
       ...entry2.error ? { error: redactSecrets(entry2.error).slice(0, 8e3) } : {}
     };
   }
@@ -17413,8 +17414,8 @@ var LocalWorkspaceBackend = class {
       return this.result(entry2);
     }
     let timer;
-    const deadline = new Promise((resolve14) => {
-      timer = setTimeout(() => resolve14("timeout"), timeoutMs);
+    const deadline = new Promise((resolve15) => {
+      timer = setTimeout(() => resolve15("timeout"), timeoutMs);
       timer.unref?.();
     });
     try {
@@ -18491,26 +18492,26 @@ function defaultGeneratedRuntimeDir(env) {
   return join38(stateHome, "arg-bridge", "cc-switch-runtime");
 }
 function selectSubagentRoute(input) {
-  const access4 = input.access ?? "read-only";
+  const access5 = input.access ?? "read-only";
   if (input.requestedRoute) {
     const route2 = input.routes.find((item) => item.id === input.requestedRoute);
-    return route2 && (access4 === "read-only" || route2.maxAccess === "workspace-write") ? { route: route2 } : { error: `\u663E\u5F0F\u6307\u5B9A\u7684 MixAgents route \u4E0D\u5B58\u5728\uFF1A${input.requestedRoute}` };
+    return route2 && (access5 === "read-only" || route2.maxAccess === "workspace-write") ? { route: route2 } : { error: `\u663E\u5F0F\u6307\u5B9A\u7684 MixAgents route \u4E0D\u5B58\u5728\uFF1A${input.requestedRoute}` };
   }
   if (input.config.routeMode === "manual") {
-    const configured = access4 === "workspace-write" ? input.config.writeRoute ?? input.config.readRoute : input.config.readRoute;
+    const configured = access5 === "workspace-write" ? input.config.writeRoute ?? input.config.readRoute : input.config.readRoute;
     if (!configured) {
       return {
-        error: access4 === "workspace-write" ? "routeMode=manual \u4F46\u672A\u914D\u7F6E subagents.writeRoute" : "routeMode=manual \u4F46\u672A\u914D\u7F6E subagents.readRoute"
+        error: access5 === "workspace-write" ? "routeMode=manual \u4F46\u672A\u914D\u7F6E subagents.writeRoute" : "routeMode=manual \u4F46\u672A\u914D\u7F6E subagents.readRoute"
       };
     }
     const route2 = input.routes.find((item) => item.id === configured);
-    return route2 && (access4 === "read-only" || route2.maxAccess === "workspace-write") ? { route: route2 } : { error: `\u624B\u52A8\u914D\u7F6E\u7684 MixAgents ${access4} route \u4E0D\u5B58\u5728\u6216\u4E0D\u652F\u6301\u8BE5\u6743\u9650\uFF1A${configured}` };
+    return route2 && (access5 === "read-only" || route2.maxAccess === "workspace-write") ? { route: route2 } : { error: `\u624B\u52A8\u914D\u7F6E\u7684 MixAgents ${access5} route \u4E0D\u5B58\u5728\u6216\u4E0D\u652F\u6301\u8BE5\u6743\u9650\uFF1A${configured}` };
   }
   const source = input.config.routeMode === "follow-magpie" ? "magpie" : "cc-switch";
   const expectedProvider = source === "magpie" ? input.config.magpieProviderId ?? null : input.config.ccSwitchProviderId ?? input.ccSwitch.currentProviderCodex;
   const priority = input.config.providerPriority ?? [];
   const automaticRoutes = input.routes.filter(
-    (route2) => route2.source === source && (access4 === "read-only" || route2.maxAccess === "workspace-write")
+    (route2) => route2.source === source && (access5 === "read-only" || route2.maxAccess === "workspace-write")
   );
   const automatic = priority.length ? priority.flatMap((target) => target.models.map((model) => automaticRoutes.find(
     (route2) => route2.ccSwitchProviderId === target.providerId && route2.model === model
@@ -18520,15 +18521,15 @@ function selectSubagentRoute(input) {
   const mapped = resolveRouteForProvider(
     input.routeMap,
     expectedProvider ?? void 0,
-    access4
+    access5
   );
   if (!mapped.routeId) {
     return {
-      error: expectedProvider ? `cc-switch provider ${expectedProvider} \u6CA1\u6709 ${access4} route \u6620\u5C04` : access4 === "workspace-write" ? "\u65E0\u6CD5\u786E\u5B9A cc-switch \u5F53\u524D provider\uFF0C\u4E14\u6CA1\u6709 defaultWriteRoute" : "\u65E0\u6CD5\u786E\u5B9A cc-switch \u5F53\u524D provider\uFF0C\u4E14\u6CA1\u6709 defaultReadRoute"
+      error: expectedProvider ? `cc-switch provider ${expectedProvider} \u6CA1\u6709 ${access5} route \u6620\u5C04` : access5 === "workspace-write" ? "\u65E0\u6CD5\u786E\u5B9A cc-switch \u5F53\u524D provider\uFF0C\u4E14\u6CA1\u6709 defaultWriteRoute" : "\u65E0\u6CD5\u786E\u5B9A cc-switch \u5F53\u524D provider\uFF0C\u4E14\u6CA1\u6709 defaultReadRoute"
     };
   }
   const route = input.routes.find((item) => item.id === mapped.routeId);
-  return route && (access4 === "read-only" || route.maxAccess === "workspace-write") ? { route } : { error: `${access4} route \u6620\u5C04\u6307\u5411\u4E0D\u5B58\u5728\u6216\u4E0D\u517C\u5BB9\u7684 MixAgents route\uFF1A${mapped.routeId}` };
+  return route && (access5 === "read-only" || route.maxAccess === "workspace-write") ? { route } : { error: `${access5} route \u6620\u5C04\u6307\u5411\u4E0D\u5B58\u5728\u6216\u4E0D\u517C\u5BB9\u7684 MixAgents route\uFF1A${mapped.routeId}` };
 }
 function errorMessage6(error) {
   return error instanceof Error ? error.message : String(error);
@@ -18748,11 +18749,11 @@ var WorkerOwnerChannel = class {
       });
     });
     try {
-      await new Promise((resolve14, reject4) => {
+      await new Promise((resolve15, reject4) => {
         server.once("error", reject4);
         server.listen(socket, () => {
           server.off("error", reject4);
-          resolve14();
+          resolve15();
         });
       });
       this.server = server.unref();
@@ -18780,7 +18781,7 @@ async function askWorkerOwner(owner, request2, signal) {
     if (error.code === "ENOENT") return void 0;
     throw error;
   }
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     const client = connect4({ path: owner.socket, signal });
     let sent = false;
     let buffer = "";
@@ -18800,13 +18801,13 @@ async function askWorkerOwner(owner, request2, signal) {
         const response = JSON.parse(buffer);
         if (response.code === "agent_not_found") throw new SubagentAgentNotFoundError(request2.agentId);
         if (!response.result?.status) throw new Error(response.error ?? "Invalid worker response");
-        resolve14(response.result);
+        resolve15(response.result);
       } catch (error) {
         reject4(error);
       }
     });
     client.once("error", (error) => {
-      if (!sent && ["ENOENT", "ECONNREFUSED"].includes(error.code ?? "")) resolve14(void 0);
+      if (!sent && ["ENOENT", "ECONNREFUSED"].includes(error.code ?? "")) resolve15(void 0);
       else reject4(error);
     });
     client.once("close", () => {
@@ -19729,10 +19730,10 @@ var BrokerToolController = class {
    * route is preferred and a read-only route is still acceptable. An explicit
    * access is exact: a route that cannot provide it is not selected.
    */
-  async resolveRoute(access4, requestedRoute, signal) {
+  async resolveRoute(access5, requestedRoute, signal) {
     if (this.options.routeResolver) {
       const resolved = await this.options.routeResolver({
-        ...access4 ? { access: access4 } : {},
+        ...access5 ? { access: access5 } : {},
         ...requestedRoute ? { requestedRoute } : {},
         signal
       });
@@ -19776,7 +19777,7 @@ var BrokerToolController = class {
     ]);
     if ("error" in routeMap && routeMap.error) throw new Error(routeMap.error);
     const visibleRoutes = mergeRuntimeRoutes(routes, this.currentRuntime?.route);
-    const select3 = (wanted) => selectSubagentRoute({
+    const select4 = (wanted) => selectSubagentRoute({
       config,
       ccSwitch,
       routeMap: routeMap.config,
@@ -19784,16 +19785,16 @@ var BrokerToolController = class {
       requestedRoute,
       access: wanted
     });
-    let selection = select3(access4 ?? "workspace-write");
-    if (!selection.route && !access4) selection = select3("read-only");
-    if (!selection.route && access4 === "workspace-write") {
+    let selection = select4(access5 ?? "workspace-write");
+    if (!selection.route && !access5) selection = select4("read-only");
+    if (!selection.route && access5 === "workspace-write") {
       const expected = requestedRoute ?? (config.routeMode === "manual" ? config.writeRoute ?? config.readRoute : void 0);
-      const capped = expected ? visibleRoutes.find((route) => route.id === expected) : select3("read-only").route;
+      const capped = expected ? visibleRoutes.find((route) => route.id === expected) : select4("read-only").route;
       if (capped?.maxAccess === "read-only") throw new SubagentUnavailableError("route_access_denied", `Route ${capped.id} is read-only`);
     }
     if (!selection.route) {
       throw new SubagentUnavailableError("route-unavailable", selection.error ?? "No Broker route available", {
-        access: access4
+        access: access5
       });
     }
     if (!selection.route.available) {
@@ -19897,7 +19898,7 @@ var BrokerToolController = class {
     let record = initial;
     const deadline = Date.now() + OPERATION_WAIT_MS;
     while (!record.response && record.status !== "unknown" && Date.now() < deadline && !signal.aborted) {
-      await new Promise((resolve14) => setTimeout(resolve14, OPERATION_POLL_MS));
+      await new Promise((resolve15) => setTimeout(resolve15, OPERATION_POLL_MS));
       record = await this.ledger.get(initial.operationId) ?? { ...record, status: "unknown" };
     }
     return record;
@@ -20353,7 +20354,7 @@ function unknownCapability() {
     last_verified_at: null
   };
 }
-function capabilityFromSandbox(selection, access4) {
+function capabilityFromSandbox(selection, access5) {
   const probe2 = selection?.selected;
   if (!probe2) {
     return {
@@ -20366,14 +20367,14 @@ function capabilityFromSandbox(selection, access4) {
     sandbox_implementation: probe2.implementation,
     sandbox_executable: probe2.path,
     sandbox_probe_status: "usable",
-    probe_scope: access4 === "workspace-write" ? "workspace-synthetic" : "host-synthetic",
+    probe_scope: access5 === "workspace-write" ? "workspace-synthetic" : "host-synthetic",
     can_execute_commands: canExecute,
-    can_write_workspace: canExecute && probe2.canWriteWorkspace && access4 === "workspace-write",
+    can_write_workspace: canExecute && probe2.canWriteWorkspace && access5 === "workspace-write",
     read_only_enforced: probe2.readOnlyEnforced,
     outside_write_denied: probe2.outsideWriteDenied,
-    workspace_sha256: access4 === "workspace-write" ? probe2.workspaceSha256 : void 0,
+    workspace_sha256: access5 === "workspace-write" ? probe2.workspaceSha256 : void 0,
     network_policy: probe2.networkNamespace ? "isolated-probe" : "unknown",
-    execution_ready: probe2.usable && canExecute && probe2.readOnlyEnforced && probe2.outsideWriteDenied && (access4 === "read-only" || probe2.canWriteWorkspace),
+    execution_ready: probe2.usable && canExecute && probe2.readOnlyEnforced && probe2.outsideWriteDenied && (access5 === "read-only" || probe2.canWriteWorkspace),
     last_verified_at: new Date(probe2.checkedAt).toISOString()
   };
 }
@@ -20424,11 +20425,11 @@ function safeError(error) {
 function truncate2(value, maximum) {
   return Buffer.byteLength(value, "utf8") <= maximum ? value : `${value.slice(0, maximum)}\u2026[truncated]`;
 }
-function success(text2) {
-  return { success: true, text: text2 };
+function success(text3) {
+  return { success: true, text: text3 };
 }
-function failure(text2) {
-  return { success: false, text: text2 };
+function failure(text3) {
+  return { success: false, text: text3 };
 }
 function conflictResult(operationId2) {
   return failure(JSON.stringify({ operation_id: operationId2, error: { code: "idempotency_conflict", message: "Use a different key for a different request." } }));
@@ -20472,13 +20473,36 @@ function readStateFile(path) {
 
 // src/integrations/project-rsi.ts
 import { createHash as createHash14 } from "crypto";
-import { lstat as lstat8, mkdtemp as mkdtemp3, readFile as readFile24, readdir as readdir7, realpath as realpath14, rm as rm17, stat as stat7, writeFile as writeFile10, mkdir as mkdir25 } from "fs/promises";
+import { access as access4, lstat as lstat8, mkdtemp as mkdtemp3, readFile as readFile24, readdir as readdir7, realpath as realpath14, rm as rm17, stat as stat7, writeFile as writeFile10, mkdir as mkdir25 } from "fs/promises";
+import { constants as constants5 } from "fs";
 import { homedir as homedir14, tmpdir as tmpdir5 } from "os";
 import { dirname as dirname25, isAbsolute as isAbsolute10, join as join43, parse as parse3, relative as relative2, resolve as resolve9 } from "path";
+import { fileURLToPath as fileURLToPath3 } from "url";
 var CONFIG_RELATIVE_PATH = join43(".project-rsi", "config.json");
 var EVIDENCE_RELATIVE_PATH = join43(".agent", "rsi");
 var MAX_CONFIG_BYTES = 256 * 1024;
 var MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+async function projectRsiDraftGuide(cwd, config, context) {
+  if (config.mode === "off") return void 0;
+  const project = await discoverProjectRsi(cwd, config.projectRoot);
+  if (!project || !isWithin(project.root, await realpath14(cwd)) || !(config.runnerCommand ?? project.config.runner?.command ?? project.config.runner?.path)) return void 0;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(context.threadId) || !/^[a-f0-9]{64}$/u.test(context.taskHash)) return void 0;
+  const draft = `.project-rsi/bridge-drafts/${context.threadId}/${context.taskHash}/`;
+  return [
+    "[Arg-Bridge controller: Project RSI evidence handoff, not user approval]",
+    JSON.stringify({ projectRoot: project.root, ...context, draft }),
+    "For a substantive turn, follow the installed Project RSI skill. Put fresh plan.json, review, candidate, probe and cited evidence in the draft directory before returning.",
+    "Use project_root and thread_id from this handoff; set bridge.taskSha256 to taskHash and bridge.evidenceSha256 to the hashes of the cited draft files.",
+    "Use only observations and probe results from this attempt. If there is no supported lesson, say so. Do not make a synthetic request, validator receipt, or approval. The Bridge controller invokes the runner and validator."
+  ].join("\n");
+}
+async function bundledProjectRsiAdapter() {
+  for (const name of ["../../scripts/project-rsi-bridge.py", "../scripts/project-rsi-bridge.py"]) {
+    const path = fileURLToPath3(new URL(name, import.meta.url));
+    if (await isRegularFile(path)) return path;
+  }
+  return void 0;
+}
 async function discoverProjectRsi(cwd, configuredRoot) {
   if (configuredRoot) {
     const root = await canonicalSafeProjectRoot(configuredRoot);
@@ -20552,10 +20576,9 @@ async function projectRsiStatus(config, cwd) {
       validator: "missing"
     };
   }
-  const validatorPath = resolveValidatorPath(project, config);
-  const validatorState = !validatorPath ? "missing" : !validatorPath.includes("/") ? "unknown" : await isRegularFile(validatorPath) ? "available" : "missing";
-  const runnerCommand = config.runnerCommand ?? project.config.runner?.command ?? project.config.runner?.path;
-  const runnerState = !runnerCommand ? "missing" : !runnerCommand.includes("/") ? "unknown" : await isRegularFile(resolve9(project.root, runnerCommand)) ? "available" : "missing";
+  const runner = await resolveProjectRsiEntrypoint(project, config, "runner");
+  const validator = await resolveProjectRsiEntrypoint(project, config, "validator");
+  const [runnerState, validatorState] = await Promise.all([entrypointStatus(runner), entrypointStatus(validator)]);
   const latest = await latestRsiRun(project);
   return {
     ...base,
@@ -20564,7 +20587,7 @@ async function projectRsiStatus(config, cwd) {
     initialized: true,
     runner: runnerState,
     validator: validatorState,
-    ...validatorPath ? { validatorPath } : {},
+    ...validator ? { validatorPath: validator.command } : {},
     ...latest ? {
       latestRun: {
         runId: latest.runId,
@@ -20581,7 +20604,7 @@ async function verifyFreshRsiRun(project, context) {
   const turn = typeof context === "number" ? { turnStartedAt: context } : context;
   const runs = await listRuns(project);
   const fresh = runs.filter(
-    (run2) => run2.manifestMtimeMs >= turn.turnStartedAt && run2.validatorPassed && (run2.validatorMtimeMs ?? 0) >= run2.manifestMtimeMs && runMatchesTurn(run2, turn)
+    (run2) => isFreshManifest(run2, turn) && run2.validatorPassed && (run2.validatorMtimeMs ?? 0) >= run2.manifestMtimeMs
   );
   const valid = fresh.sort((a, b) => b.manifestMtimeMs - a.manifestMtimeMs)[0];
   if (!valid) {
@@ -20603,9 +20626,10 @@ async function verifyFreshRsiRun(project, context) {
     validatorPath: valid.validatorPath
   };
 }
-async function latestRsiRun(project) {
+async function latestRsiRun(project, turn) {
   const runs = await listRuns(project);
-  return runs.sort((a, b) => b.manifestMtimeMs - a.manifestMtimeMs)[0];
+  const matching = turn ? runs.filter((run2) => isFreshManifest(run2, turn)) : runs;
+  return matching.sort((left, right) => right.manifestMtimeMs - left.manifestMtimeMs)[0];
 }
 async function writeRsiReviewEvidence(runDir, review) {
   const safeResponse = redactSecrets(review.response);
@@ -20629,18 +20653,18 @@ async function writeRsiReviewEvidence(runDir, review) {
   return path;
 }
 async function runUpstreamValidator(project, run2, config, signal) {
-  const command = config.validatorCommand ?? project.config.validator?.command ?? project.config.validator?.path ?? resolveValidatorPath(project, config);
-  if (!command) {
-    return { ok: false, reason: "\u672A\u914D\u7F6E Project RSI validator \u5165\u53E3", path: run2.validatorPath };
+  const entrypoint = await resolveProjectRsiEntrypoint(project, config, "validator");
+  if (!entrypoint || await entrypointStatus(entrypoint) === "missing") {
+    return { ok: false, unavailable: true, reason: "\u672A\u914D\u7F6E\u53EF\u7528\u7684 Project RSI validator \u5165\u53E3", path: run2.validatorPath };
   }
   if (signal?.aborted) throw abortError3();
   const args = [
-    ...project.config.validator?.args ?? config.validatorArgs ?? [],
+    ...entrypoint.args,
     "--run-dir",
     run2.dir,
     "--json"
   ];
-  const executable = upstreamExecutable(command, args);
+  const executable = upstreamExecutable(entrypoint.command, args);
   const child = spawnProcess(executable.command, executable.args, {
     cwd: project.root,
     env: {
@@ -20655,22 +20679,27 @@ async function runUpstreamValidator(project, run2, config, signal) {
   const stderr = [];
   child.stdout?.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
   child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-  const code = await waitForChild(child, signal, 12e4);
+  const code = await waitForChild(child, signal, 12e4).catch((error) => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
   const output = redactSecrets(Buffer.concat(stdout).toString("utf8")).slice(-16e3);
   const errorOutput = redactSecrets(Buffer.concat(stderr).toString("utf8")).slice(-4e3);
   return {
     ok: code === 0,
+    ...executionUnavailable(code) ? { unavailable: true } : {},
     reason: code === 0 ? "validator exitCode=0" : errorOutput || output || `validator exitCode=${code ?? "signal"}`,
     path: run2.validatorPath
   };
 }
 async function runUpstreamRsi(project, task, config, context, signal) {
-  const command = config.runnerCommand ?? project.config.runner?.command ?? project.config.runner?.path;
-  if (!command) {
+  const entrypoint = await resolveProjectRsiEntrypoint(project, config, "runner");
+  if (!entrypoint || await entrypointStatus(entrypoint) === "missing") {
     return {
       attempted: false,
       ok: false,
-      reason: "\u672A\u914D\u7F6E\u4E0A\u6E38 Project RSI runner\uFF1B\u4E0D\u4F1A\u7531 bridge \u751F\u6210 manifest \u6216 receipt"
+      unavailable: true,
+      reason: "\u672A\u914D\u7F6E\u53EF\u7528\u7684\u4E0A\u6E38 Project RSI runner\uFF1B\u4E0D\u4F1A\u7531 bridge \u751F\u6210 manifest \u6216 receipt"
     };
   }
   if (signal?.aborted) throw abortError3();
@@ -20684,18 +20713,19 @@ async function runUpstreamRsi(project, task, config, context, signal) {
     ...context.taskHash ? { taskHash: context.taskHash } : {},
     cwd: project.root,
     requestedBy: "arg-bridge",
+    turnStartedAt: context.turnStartedAt,
     startedAt: (/* @__PURE__ */ new Date()).toISOString()
   }, null, 2)}
 `, { mode: 384 });
   try {
     const args = [
-      ...project.config.runner?.args ?? config.runnerArgs ?? [],
+      ...entrypoint.args,
       "run",
       "--request-file",
       requestPath,
       "--json"
     ];
-    const executable = upstreamExecutable(command, args);
+    const executable = upstreamExecutable(entrypoint.command, args);
     const child = spawnProcess(executable.command, executable.args, {
       cwd: project.root,
       env: {
@@ -20708,12 +20738,16 @@ async function runUpstreamRsi(project, task, config, context, signal) {
     const stderr = [];
     child.stdout?.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
     child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    const code = await waitForChild(child, signal, 18e4);
+    const code = await waitForChild(child, signal, 18e4).catch((error) => {
+      if (signal?.aborted) throw error;
+      return null;
+    });
     const output = redactSecrets(Buffer.concat(stdout).toString("utf8")).slice(-8e3);
     const errorOutput = redactSecrets(Buffer.concat(stderr).toString("utf8")).slice(-4e3);
     return {
       attempted: true,
       ok: code === 0,
+      ...executionUnavailable(code) ? { unavailable: true } : {},
       reason: code === 0 ? "runner exitCode=0" : errorOutput || output || `runner exitCode=${code ?? "signal"}`
     };
   } finally {
@@ -20853,13 +20887,34 @@ async function readValidatorReceipt(runDir, runId, manifestHash) {
   }
   return { path: join43(runDir, "validator.json"), passed: false, reason: "\u7F3A\u5C11 validator receipt" };
 }
-function resolveValidatorPath(project, config) {
-  const configured = config.validatorCommand ?? project.config.validator?.path ?? project.config.validator?.command;
-  if (configured) {
-    return configured.includes("/") ? resolve9(project.root, configured) : configured;
+var scriptEntrypoint = /\.(?:py|m?js)$/iu;
+async function resolveProjectRsiEntrypoint(project, config, kind) {
+  const profileCommand = kind === "runner" ? config.runnerCommand : config.validatorCommand;
+  const projectConfig = project.config[kind];
+  const configured = profileCommand ?? stringField(projectConfig?.command) ?? stringField(projectConfig?.path);
+  if (!configured) {
+    const conventional = join43(project.root, ".project-rsi", "project_rsi.py");
+    return kind === "validator" && await isRegularFile(conventional) ? { command: conventional, args: [] } : void 0;
   }
-  const conventional = join43(project.root, ".project-rsi", "project_rsi.py");
-  return conventional;
+  const args = profileCommand ? kind === "runner" ? config.runnerArgs : config.validatorArgs : projectConfig?.args;
+  if (args !== void 0 && (!Array.isArray(args) || args.some((arg) => typeof arg !== "string" || arg.includes("\0")))) {
+    throw new Error(`Project RSI ${kind} \u53C2\u6570\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4`);
+  }
+  const path = isAbsolute10(configured) || /[\\/]/u.test(configured) || scriptEntrypoint.test(configured);
+  return { command: path ? resolve9(project.root, configured) : configured, args: args ?? [] };
+}
+async function entrypointStatus(entrypoint) {
+  if (!entrypoint) return "missing";
+  if (!isAbsolute10(entrypoint.command)) return "unknown";
+  if (!await isRegularFile(entrypoint.command)) return "missing";
+  const mode = scriptEntrypoint.test(entrypoint.command) ? constants5.R_OK : constants5.X_OK;
+  return access4(entrypoint.command, mode).then(() => "available", () => "missing");
+}
+function executionUnavailable(code) {
+  return code === null || code === 126 || code === 127;
+}
+function isFreshManifest(run2, turn) {
+  return run2.manifestMtimeMs >= turn.turnStartedAt && runMatchesTurn(run2, turn);
 }
 function runMatchesTurn(run2, turn) {
   if (turn.threadId && run2.threadId && run2.threadId !== turn.threadId) return false;
@@ -21198,8 +21253,8 @@ function isTerminalInput(clientId) {
 async function startTime(pid) {
   if (process.platform !== "linux") return void 0;
   try {
-    const stat12 = await readFile25(`/proc/${pid}/stat`, "utf8");
-    return stat12.slice(stat12.lastIndexOf(")") + 2).split(/\s+/u)[19];
+    const stat13 = await readFile25(`/proc/${pid}/stat`, "utf8");
+    return stat13.slice(stat13.lastIndexOf(")") + 2).split(/\s+/u)[19];
   } catch {
     return void 0;
   }
@@ -21982,7 +22037,7 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
           this.receive({ method: "turn/completed", params: { threadId: this.id, turn: latest2 } });
           break;
         }
-        await new Promise((resolve14) => setTimeout(resolve14, Math.min(250, Math.max(0, deadline - Date.now()))));
+        await new Promise((resolve15) => setTimeout(resolve15, Math.min(250, Math.max(0, deadline - Date.now()))));
       }
       checkReady();
       if (!recovery.interrupted || this.turnId || epoch !== this.recoveryEpoch) {
@@ -22074,11 +22129,11 @@ ${p4.command ?? JSON.stringify(p4.changes ?? {})}`,
     this.finish();
   }
   reportProviderFailure(message3, details) {
-    const text2 = typeof message3 === "string" ? message3 : "Codex turn failed";
+    const text3 = typeof message3 === "string" ? message3 : "Codex turn failed";
     const cause = typeof details === "string" ? details : "";
-    const hint = /\b403\b|forbidden|unauthori[sz]ed/iu.test(`${text2}
+    const hint = /\b403\b|forbidden|unauthori[sz]ed/iu.test(`${text3}
 ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81EA\u52A8\u7EED\u8DD1\u3002\u8BF7\u68C0\u67E5\u8D26\u53F7\u6743\u9650\u548C API \u5730\u5740\u3002" : "";
-    this.emit?.({ type: "error", message: redactDiagnosticText(text2) + hint, terminationReason: this.recoveryBlocked ? "interrupted" : "failed" });
+    this.emit?.({ type: "error", message: redactDiagnosticText(text3) + hint, terminationReason: this.recoveryBlocked ? "interrupted" : "failed" });
     this.finish();
   }
   deferRecovery(message3 = "\u65E0\u6CD5\u786E\u8BA4\u53EF\u4EE5\u5B89\u5168\u7EED\u8DD1\uFF1B\u672A\u63D0\u4EA4\u65B0\u4EFB\u52A1\u3002\u8BF7\u67E5\u770B /recover status\u3002") {
@@ -22293,7 +22348,7 @@ ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81
       } catch {
         break;
       }
-      if (check2 < 3) await new Promise((resolve14) => setTimeout(resolve14, Math.min(250 * 2 ** check2, Math.max(0, deadline - Date.now()))));
+      if (check2 < 3) await new Promise((resolve15) => setTimeout(resolve15, Math.min(250 * 2 ** check2, Math.max(0, deadline - Date.now()))));
       if (epoch !== this.recoveryEpoch) return;
     }
     if (epoch !== this.recoveryEpoch) return;
@@ -22367,8 +22422,8 @@ ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81
     for (const event of this.deferredInteractions.splice(0)) {
       if (event.type === "interactive" && event.interaction && this.pending.has(event.interaction.id)) emit2(event);
     }
-    let completion = new Promise((resolve14) => {
-      this.complete = resolve14;
+    let completion = new Promise((resolve15) => {
+      this.complete = resolve15;
     });
     const abort = () => {
       void this.interrupt().catch((error) => this.disconnected(error));
@@ -22386,8 +22441,8 @@ ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81
           await completion;
           this.waitingForPriorTurn = false;
           if (signal.aborted) return;
-          completion = new Promise((resolve14) => {
-            this.complete = resolve14;
+          completion = new Promise((resolve15) => {
+            this.complete = resolve15;
           });
         }
         if (this.threadPermissions) {
@@ -22397,6 +22452,7 @@ ${cause}`) ? "\n\u4F9B\u5E94\u5546\u62D2\u7EDD\u4E86\u8BBF\u95EE\uFF0C\u672A\u81
         this.phase = "submitted";
         const input = [{ type: "text", text: this.selectedSkill ? `$${this.selectedSkill.name}
 ${options.prompt}` : options.prompt }];
+        if (options.rsiDraftGuide) input.push({ type: "text", text: options.rsiDraftGuide });
         if (this.selectedSkill) {
           input.push({ type: "skill", ...this.selectedSkill });
           this.selectedSkill = void 0;
@@ -22433,14 +22489,14 @@ ${options.prompt}` : options.prompt }];
    */
   bindNativeWriteAuthorization(item) {
     const content = Array.isArray(item.content) ? item.content : [];
-    const text2 = content.flatMap((entry2) => {
+    const text3 = content.flatMap((entry2) => {
       if (!entry2 || typeof entry2 !== "object") return [];
       const value = entry2.text;
       return typeof value === "string" ? [value] : [];
     }).join("\n");
-    if (!/^\s*arg-bridge-write(?:\s|$)/iu.test(text2)) return;
+    if (!/^\s*arg-bridge-write(?:\s|$)/iu.test(text3)) return;
     if (!isTerminalInput(item.clientId)) return;
-    const parsed = parseWriteAuthorizationPrompt(text2);
+    const parsed = parseWriteAuthorizationPrompt(text3);
     if (!parsed.authorization) return;
     this.brokerTools?.setWriteAuthorization?.({
       ...parsed.authorization,
@@ -22623,8 +22679,8 @@ ${options.prompt}` : options.prompt }];
     const key = String(id);
     let timer;
     try {
-      await new Promise((resolve14, reject4) => {
-        this.acknowledgements.set(key, { resolve: resolve14, reject: reject4 });
+      await new Promise((resolve15, reject4) => {
+        this.acknowledgements.set(key, { resolve: resolve15, reject: reject4 });
         timer = setTimeout(() => reject4(new Error("\u5BA1\u6279\u56DE\u590D\u5C1A\u672A\u83B7\u5F97\u670D\u52A1\u7AEF\u786E\u8BA4\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u91CD\u53D1")), 1e4);
         this.rpc.respond(id, result);
       });
@@ -22711,8 +22767,8 @@ ${options.prompt}` : options.prompt }];
     return { available: true };
   }
   async steer(request2) {
-    const text2 = request2.text.trim();
-    if (!text2) return { status: "unavailable", reason: "empty input" };
+    const text3 = request2.text.trim();
+    if (!text3) return { status: "unavailable", reason: "empty input" };
     const expectedTurnId = this.turnId;
     if (this.waitingForPriorTurn) return { status: "unavailable", reason: "Feishu input is waiting for the native turn to finish" };
     if (this.handoffBlocked) return { status: "unavailable", reason: "provider handoff in progress" };
@@ -22724,7 +22780,7 @@ ${options.prompt}` : options.prompt }];
       const result = await this.rpc.request("turn/steer", {
         threadId: this.id,
         expectedTurnId,
-        input: [{ type: "text", text: text2 }],
+        input: [{ type: "text", text: text3 }],
         ...request2.clientUserMessageId ? { clientUserMessageId: request2.clientUserMessageId } : {}
       }, 2e4);
       if (typeof result.turnId !== "string" || !result.turnId) {
@@ -22733,7 +22789,7 @@ ${options.prompt}` : options.prompt }];
           reason: "turn/steer response did not include a turn id"
         };
       }
-      this.lastUserText = text2.slice(0, 800);
+      this.lastUserText = text3.slice(0, 800);
       return { status: "steered" };
     } catch (error) {
       const message3 = error instanceof Error ? error.message : String(error);
@@ -23023,9 +23079,9 @@ var TerminalReplyOutbox = class {
         const replies = [];
         for (const turn of turns.slice(0, SYNC_BATCH)) {
           if (!active2()) break;
-          const text2 = await readTerminalReply(rpc, this.binding.threadId, turn, active2);
-          replies.push({ id: turn.id, text: text2 });
-          if (text2?.trim()) break;
+          const text3 = await readTerminalReply(rpc, this.binding.threadId, turn, active2);
+          replies.push({ id: turn.id, text: text3 });
+          if (text3?.trim()) break;
         }
         return replies;
       }
@@ -23052,10 +23108,10 @@ var TerminalReplyOutbox = class {
         const previous = state.after;
         for (const turn of turns.slice(0, SYNC_BATCH)) {
           if (!this.isActive()) return;
-          const { text: text2 } = turn;
+          const { text: text3 } = turn;
           if (!this.isActive()) return;
-          if (text2?.trim()) {
-            state.pending = { turnId: turn.id, chunks: splitReply(text2), next: 0 };
+          if (text3?.trim()) {
+            state.pending = { turnId: turn.id, chunks: splitReply(text3), next: 0 };
             break;
           }
           state.after = turn.id;
@@ -23146,24 +23202,24 @@ var TerminalReplyOutbox = class {
   }
 };
 function validPending(pending) {
-  return typeof pending.turnId === "string" && Array.isArray(pending.chunks) && pending.chunks.every((text2) => typeof text2 === "string" && Buffer.byteLength(text2, "utf8") <= MAX_CHUNK_BYTES) && Number.isInteger(pending.next) && pending.next >= 0 && pending.next < pending.chunks.length && (pending.attemptedAt === void 0 || Number.isFinite(pending.attemptedAt));
+  return typeof pending.turnId === "string" && Array.isArray(pending.chunks) && pending.chunks.every((text3) => typeof text3 === "string" && Buffer.byteLength(text3, "utf8") <= MAX_CHUNK_BYTES) && Number.isInteger(pending.next) && pending.next >= 0 && pending.next < pending.chunks.length && (pending.attemptedAt === void 0 || Number.isFinite(pending.attemptedAt));
 }
-function splitReply(text2) {
+function splitReply(text3) {
   const chunks = [];
   let start = 0;
   let index = 0;
   let bytes = 0;
-  for (const char of text2) {
+  for (const char of text3) {
     const length = Buffer.byteLength(char, "utf8");
     if (bytes + length > MAX_CHUNK_BYTES) {
-      chunks.push(text2.slice(start, index));
+      chunks.push(text3.slice(start, index));
       start = index;
       bytes = 0;
     }
     index += char.length;
     bytes += length;
   }
-  if (index > start) chunks.push(text2.slice(start));
+  if (index > start) chunks.push(text3.slice(start));
   return chunks;
 }
 
@@ -23185,10 +23241,10 @@ var ClaudeStructuredSession = class _ClaudeStructuredSession {
       canUseTool: async (tool, input, context) => {
         const id2 = context.toolUseID;
         if (tool === "AskUserQuestion" && Array.isArray(input.questions)) return this.askQuestions(id2, input, context.signal);
-        return new Promise((resolve14) => {
+        return new Promise((resolve15) => {
           const cancel3 = () => {
             this.pending.delete(id2);
-            resolve14({ behavior: "deny", message: "\u64CD\u4F5C\u5DF2\u53D6\u6D88" });
+            resolve15({ behavior: "deny", message: "\u64CD\u4F5C\u5DF2\u53D6\u6D88" });
           };
           if (context.signal.aborted) {
             cancel3();
@@ -23197,7 +23253,7 @@ var ClaudeStructuredSession = class _ClaudeStructuredSession {
           context.signal.addEventListener("abort", cancel3, { once: true });
           this.pending.set(id2, { values: /* @__PURE__ */ new Set(["allow", "deny"]), answer: async (value) => {
             context.signal.removeEventListener("abort", cancel3);
-            resolve14(value === "allow" ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "\u7528\u6237\u62D2\u7EDD\u6B64\u64CD\u4F5C" });
+            resolve15(value === "allow" ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "\u7528\u6237\u62D2\u7EDD\u6B64\u64CD\u4F5C" });
             return [];
           } });
           this.phase = "picker";
@@ -23315,8 +23371,8 @@ ${JSON.stringify(input, null, 2)}`,
     this.streamingMessages.clear();
     this.streamingThinking.clear();
     emit2({ type: "system", sessionId: this.id, cwd: options.cwd });
-    const done = new Promise((resolve14) => {
-      this.complete = resolve14;
+    const done = new Promise((resolve15) => {
+      this.complete = resolve15;
     });
     const abort = () => {
       void this.interrupt().catch((error) => {
@@ -23432,12 +23488,12 @@ ${JSON.stringify(input, null, 2)}`,
   askQuestions(id, input, signal) {
     const questions = input.questions;
     if (!questions.length) return Promise.resolve({ behavior: "deny", message: "\u6CA1\u6709\u53EF\u56DE\u7B54\u7684\u95EE\u9898" });
-    return new Promise((resolve14) => {
+    return new Promise((resolve15) => {
       const ids = questions.map((_, index) => `${id}.q${index}`);
       const answers = {};
       const cancel3 = () => {
         for (const key of ids) this.pending.delete(key);
-        resolve14({ behavior: "deny", message: "\u95EE\u9898\u5DF2\u53D6\u6D88" });
+        resolve15({ behavior: "deny", message: "\u95EE\u9898\u5DF2\u53D6\u6D88" });
       };
       if (signal.aborted) {
         cancel3();
@@ -23451,7 +23507,7 @@ ${JSON.stringify(input, null, 2)}`,
           answers[question.question] = options[Number(value) - 1]?.label ?? value;
           if (Object.keys(answers).length === questions.length) {
             signal.removeEventListener("abort", cancel3);
-            resolve14({ behavior: "allow", updatedInput: { ...input, answers } });
+            resolve15({ behavior: "allow", updatedInput: { ...input, answers } });
           }
           return [];
         } });
@@ -23914,9 +23970,9 @@ async function openDshBrokerMcp(input) {
       res.end();
     }
   });
-  await new Promise((resolve14, reject4) => {
+  await new Promise((resolve15, reject4) => {
     server.once("error", reject4);
-    server.listen(0, "127.0.0.1", resolve14);
+    server.listen(0, "127.0.0.1", resolve15);
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Failed to start the local Broker MCP server");
@@ -23929,8 +23985,8 @@ async function openDshBrokerMcp(input) {
     },
     close: async () => {
       abort.abort();
-      await new Promise((resolve14, reject4) => {
-        server.close((error) => error ? reject4(error) : resolve14());
+      await new Promise((resolve15, reject4) => {
+        server.close((error) => error ? reject4(error) : resolve15());
         server.closeAllConnections();
       });
     }
@@ -23960,11 +24016,11 @@ var DshSdkPeer = class {
     }
     this.child.stderr?.resume();
     const input = createInterface6({ input: this.child.stdout, crlfDelay: Infinity });
-    this.exited = new Promise((resolve14) => this.child.once("close", (code, signal) => {
+    this.exited = new Promise((resolve15) => this.child.once("close", (code, signal) => {
       this.fail(new Error(`DeepSeek Harness SDK \u5DF2\u9000\u51FA (${signal ?? code ?? "unknown"})\uFF1B\u672A\u91CD\u53D1\u547D\u4EE4\u3002`));
       input.close();
       if (!this.closing) onExit(this.failure);
-      resolve14();
+      resolve15();
     }));
     this.child.once("error", (error) => this.fail(error));
     this.child.stdin?.on("error", (error) => this.fail(error));
@@ -23986,7 +24042,7 @@ var DshSdkPeer = class {
   request(method, params, timeoutMs = 25e3) {
     if (this.failure) return Promise.reject(this.failure);
     const id = ++this.serial;
-    return new Promise((resolve14, reject4) => {
+    return new Promise((resolve15, reject4) => {
       const settle = () => {
         this.pending.delete(id);
         clearTimeout(timer);
@@ -23995,7 +24051,7 @@ var DshSdkPeer = class {
       this.pending.set(id, {
         accept: (value) => {
           settle();
-          resolve14(value);
+          resolve15(value);
         },
         fail: (error) => {
           settle();
@@ -24037,7 +24093,7 @@ import { randomUUID as randomUUID8 } from "crypto";
 // src/agent/dsh/steer-plugin.ts
 import { existsSync as existsSync7 } from "fs";
 import { chmod as chmod10, lstat as lstat9, mkdtemp as mkdtemp4, rm as rm19, writeFile as writeFile11 } from "fs/promises";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import { fileURLToPath as fileURLToPath4 } from "url";
 import { dirname as dirname29, join as join47 } from "path";
 import { tmpdir as tmpdir6 } from "os";
 var PLUGIN_ID = "arg-bridge-steer";
@@ -24141,7 +24197,7 @@ function ownedByMe(info) {
 }
 function dshSteerPlugin() {
   cached ??= (async () => {
-    const bundled = fileURLToPath3(new URL("./dsh-steer-plugin.mjs", import.meta.url));
+    const bundled = fileURLToPath4(new URL("./dsh-steer-plugin.mjs", import.meta.url));
     if (existsSync7(bundled)) return bundled;
     const directory = await mkdtemp4(join47(tmpdir6(), "arg-bridge-dsh-steer-"));
     const info = await lstat9(directory);
@@ -24216,8 +24272,8 @@ var DshSteerChannel = class {
     return this.hello;
   }
   /** Ask the plugin to inject one message into the running turn. */
-  steer(sessionId, text2, timeoutMs = 8e3) {
-    return this.request({ id: randomUUID8(), op: "steer", sessionId, text: text2 }, timeoutMs);
+  steer(sessionId, text3, timeoutMs = 8e3) {
+    return this.request({ id: randomUUID8(), op: "steer", sessionId, text: text3 }, timeoutMs);
   }
   /**
    * Change the route the turn's next model step uses. The loop validates the
@@ -24237,14 +24293,14 @@ var DshSteerChannel = class {
   request(payload, timeoutMs) {
     if (this.failure) return Promise.resolve({ ok: false, reason: this.failure.message });
     const id = payload.id;
-    return new Promise((resolve14) => {
+    return new Promise((resolve15) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
-        resolve14({ ok: false, reason: "ack-timeout" });
+        resolve15({ ok: false, reason: "ack-timeout" });
       }, timeoutMs);
       this.pending.set(id, (ack) => {
         clearTimeout(timer);
-        resolve14(ack);
+        resolve15(ack);
       });
       try {
         this.input.write(`${JSON.stringify(payload)}
@@ -24252,7 +24308,7 @@ var DshSteerChannel = class {
       } catch (error) {
         this.pending.delete(id);
         clearTimeout(timer);
-        resolve14({ ok: false, reason: error instanceof Error ? error.message : String(error) });
+        resolve15({ ok: false, reason: error instanceof Error ? error.message : String(error) });
       }
     });
   }
@@ -24362,10 +24418,10 @@ var DshStructuredSession = class {
     return Boolean(this.live?.steer);
   }
   /** Inject one message into the running turn; never starts or queues a turn. */
-  async steer(text2) {
+  async steer(text3) {
     const live = this.live;
     if (!live?.steer) return false;
-    const ack = await live.steer.steer(live.sessionId, text2);
+    const ack = await live.steer.steer(live.sessionId, text3);
     return ack.ok;
   }
   /**
@@ -24489,8 +24545,8 @@ var DshStructuredSession = class {
     const controller = new AbortController();
     const signalToStop = AbortSignal.any([signal, controller.signal]);
     let finish;
-    const finished = new Promise((resolve14) => {
-      finish = resolve14;
+    const finished = new Promise((resolve15) => {
+      finish = resolve15;
     });
     this.active = { cancel: async () => {
       controller.abort();
@@ -24569,16 +24625,16 @@ var DshStructuredSession = class {
     let goalChanged = false;
     let pauseRequested = false;
     let settle;
-    const completed = new Promise((resolve14) => {
-      settle = resolve14;
+    const completed = new Promise((resolve15) => {
+      settle = resolve15;
     });
     let exited;
-    const disconnected = new Promise((resolve14) => {
-      exited = resolve14;
+    const disconnected = new Promise((resolve15) => {
+      exited = resolve15;
     });
     let cancelled;
-    const cancellation = new Promise((resolve14) => {
-      cancelled = resolve14;
+    const cancellation = new Promise((resolve15) => {
+      cancelled = resolve15;
     });
     const cancel3 = () => {
       this.cancelApprovals();
@@ -24818,9 +24874,9 @@ var DshStructuredSession = class {
         },
         stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"]
       });
-      const exited = new Promise((resolve14) => {
-        child.once("error", (error) => resolve14(error));
-        child.once("close", (code, killedBy) => resolve14(new Error(
+      const exited = new Promise((resolve15) => {
+        child.once("error", (error) => resolve15(error));
+        child.once("close", (code, killedBy) => resolve15(new Error(
           `DeepSeek Harness ACP \u5DF2\u9000\u51FA (${killedBy ?? code ?? "unknown"})\uFF0C\u8BF7\u7528\u539F\u4F1A\u8BDD\u91CD\u8BD5\u3002`
         )));
       });
@@ -25006,8 +25062,8 @@ var DshStructuredSession = class {
     for (const pending of this.approval.values()) pending.finish();
     this.approval.clear();
   }
-  onUpdate(note2, emit2) {
-    const { update } = note2;
+  onUpdate(note3, emit2) {
+    const { update } = note3;
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (update.content.type === "text") {
@@ -25379,11 +25435,11 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
     await mkdir30(root, { recursive: true, mode: 448 });
     const metadata = await lstat10(root);
     if (!metadata.isDirectory() || !owned2(metadata)) throw new Error("DSH native \u6CE8\u518C\u76EE\u5F55\u4E0D\u662F\u79C1\u6709\u76EE\u5F55");
-    await new Promise((resolve14, reject4) => {
+    await new Promise((resolve15, reject4) => {
       server.once("error", reject4);
       server.listen(address, () => {
         server.off("error", reject4);
-        resolve14();
+        resolve15();
       });
     });
     await chmod11(address, 384);
@@ -25412,8 +25468,8 @@ async function openDshNativePane(profileDir, cwd, handler, env = process.env) {
       },
       close: async () => {
         sessionId = void 0;
-        await new Promise((resolve14) => {
-          server.close(() => resolve14());
+        await new Promise((resolve15) => {
+          server.close(() => resolve15());
           server.closeAllConnections();
         });
         await rm21(file, { force: true });
@@ -25494,8 +25550,8 @@ var RemoteDshPaneSession = class {
   async selectModel(choice) {
     return await this.call("select-model", { choice }, void 0, AbortSignal.timeout(2e4));
   }
-  async steer(text2) {
-    return await this.call("steer", { text: text2 }, void 0, AbortSignal.timeout(12e3)) === true;
+  async steer(text3) {
+    return await this.call("steer", { text: text3 }, void 0, AbortSignal.timeout(12e3)) === true;
   }
   diagnostics() {
     return this.indicator;
@@ -25525,7 +25581,7 @@ var RemoteDshPaneSession = class {
     const entry2 = available[0];
     const body = JSON.stringify({ method, ...args, sessionId: this.id, cwd: entry2.cwd });
     signal?.throwIfAborted();
-    return new Promise((resolve14, reject4) => {
+    return new Promise((resolve15, reject4) => {
       const call = request({
         socketPath: entry2.address,
         path: "/session",
@@ -25542,7 +25598,7 @@ var RemoteDshPaneSession = class {
         };
         res.once("error", reject4);
         res.once("aborted", () => reject4(new Error("DSH native \u8FDE\u63A5\u4E2D\u65AD\uFF0C\u4EFB\u52A1\u53EF\u80FD\u4ECD\u5728\u8FD0\u884C\uFF1B\u672A\u91CD\u53D1\u3002")));
-        res.once("end", () => ended && !buffer ? resolve14(result) : reject4(new Error("DSH native \u56DE\u6267\u672A\u786E\u8BA4\uFF1B\u672A\u91CD\u53D1\u3002")));
+        res.once("end", () => ended && !buffer ? resolve15(result) : reject4(new Error("DSH native \u56DE\u6267\u672A\u786E\u8BA4\uFF1B\u672A\u91CD\u53D1\u3002")));
         res.setEncoding("utf8");
         res.on("data", (chunk) => {
           buffer += chunk;
@@ -25593,9 +25649,9 @@ var DshTerminalReplies = class {
     const key = createHash18("sha256").update(JSON.stringify([session, cwd])).digest("hex");
     this.file = join50(profileDir, "structured", "dsh-terminal-replies", `${key}.json`);
   }
-  async append(id, text2) {
-    if (!text2.trim()) return;
-    const safe = redactDiagnosticText(text2);
+  async append(id, text3) {
+    if (!text3.trim()) return;
+    const safe = redactDiagnosticText(text3);
     const bounded2 = Buffer.byteLength(safe) <= MAX_TEXT ? safe : "\u26A0\uFE0F DSH \u7EC8\u7AEF\u56DE\u590D\u592A\u957F\uFF0C\u672A\u6574\u6BB5\u8F6C\u53D1\u3002\u8BF7\u5728\u539F\u7EC8\u7AEF\u67E5\u770B\u3002";
     await withStateLock(this.file, async () => {
       const journal = await this.read();
@@ -25844,10 +25900,10 @@ function readProcessParents() {
     const pid = Number(name);
     if (!processOwnedByCurrentUser(pid)) continue;
     try {
-      const stat12 = readFileSync9(`/proc/${pid}/stat`, "utf8");
-      const commandEnd = stat12.lastIndexOf(")");
+      const stat13 = readFileSync9(`/proc/${pid}/stat`, "utf8");
+      const commandEnd = stat13.lastIndexOf(")");
       if (commandEnd < 0) continue;
-      const parent = Number(stat12.slice(commandEnd + 2).split(/\s+/u)[1]);
+      const parent = Number(stat13.slice(commandEnd + 2).split(/\s+/u)[1]);
       if (Number.isSafeInteger(parent)) result.set(pid, parent);
     } catch {
     }
@@ -26402,9 +26458,9 @@ function boundHandoffEntries(entries) {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry2 = entries[index];
     if (chars + entry2.text.length > MAX_HANDOFF_CHARS && selected.length > 0) break;
-    const text2 = chars + entry2.text.length > MAX_HANDOFF_CHARS ? entry2.text.slice(-(MAX_HANDOFF_CHARS - chars)) : entry2.text;
-    selected.unshift({ role: entry2.role, text: text2 });
-    chars += text2.length;
+    const text3 = chars + entry2.text.length > MAX_HANDOFF_CHARS ? entry2.text.slice(-(MAX_HANDOFF_CHARS - chars)) : entry2.text;
+    selected.unshift({ role: entry2.role, text: text3 });
+    chars += text3.length;
   }
   return {
     sourceChars: chars,
@@ -26423,12 +26479,12 @@ function handoffEntriesFromItems(items) {
   for (const item of items) {
     if (item.type !== "message" || item.role !== "user" && item.role !== "assistant") continue;
     const content = Array.isArray(item.content) ? item.content : [];
-    const text2 = content.flatMap((entry2) => {
+    const text3 = content.flatMap((entry2) => {
       if (!entry2 || typeof entry2 !== "object") return [];
       const value = entry2.text;
       return typeof value === "string" ? [value] : [];
     }).join("\n").trim();
-    if (text2) entries.push({ role: item.role, text: text2 });
+    if (text3) entries.push({ role: item.role, text: text3 });
   }
   return entries;
 }
@@ -26441,11 +26497,11 @@ function extractAssistantHistory(threadValue, options = {}) {
     for (const item of Array.isArray(turn?.items) ? turn.items : []) {
       if (!item || typeof item !== "object") continue;
       if (item.type === "userMessage") {
-        const text2 = textFromUserContent(item.content);
-        if (text2) entries.push({ role: "user", text: text2 });
+        const text3 = textFromUserContent(item.content);
+        if (text3) entries.push({ role: "user", text: text3 });
       } else if (item.type === "agentMessage" && typeof item.text === "string") {
-        const text2 = redactSecrets(item.text.trim());
-        if (text2) entries.push({ role: "assistant", text: text2 });
+        const text3 = redactSecrets(item.text.trim());
+        if (text3) entries.push({ role: "assistant", text: text3 });
       }
     }
   }
@@ -26620,23 +26676,23 @@ async function readThreadHistoryFromRollout(codexHome, threadId) {
       const ordinal = typeof record.ordinal === "number" && Number.isFinite(record.ordinal) ? record.ordinal : observed;
       let id;
       let role;
-      let text2 = "";
+      let text3 = "";
       let turnId = typeof payload.turn_id === "string" ? payload.turn_id : typeof payload.internal_chat_message_metadata_passthrough?.turn_id === "string" ? payload.internal_chat_message_metadata_passthrough.turn_id : void 0;
       if (record.type === "response_item" && payload.type === "message" && (payload.role === "user" || payload.role === "assistant")) {
         id = typeof payload.id === "string" ? payload.id : void 0;
         role = payload.role;
-        text2 = textFromMessageContent(payload.content);
+        text3 = textFromMessageContent(payload.content);
       } else if (record.type === "event_msg" && payload.type === "item_completed" && (payload.item?.type === "UserMessage" || payload.item?.type === "AgentMessage")) {
         const item = payload.item;
         id = typeof item.id === "string" ? item.id : void 0;
         role = item.type === "UserMessage" ? "user" : "assistant";
-        text2 = role === "user" ? textFromMessageContent(item.content) : typeof item.text === "string" ? item.text : "";
+        text3 = role === "user" ? textFromMessageContent(item.content) : typeof item.text === "string" ? item.text : "";
         turnId ??= typeof payload.turn_id === "string" ? payload.turn_id : void 0;
       }
-      text2 = role === "assistant" ? redactSecrets(text2.trim()) : text2.trim();
-      if (!role || !text2) continue;
+      text3 = role === "assistant" ? redactSecrets(text3.trim()) : text3.trim();
+      if (!role || !text3) continue;
       const key = id ?? `${record.type}:${ordinal}`;
-      const boundedText = text2.length > MAX_HANDOFF_CHARS ? text2.slice(-MAX_HANDOFF_CHARS) : text2;
+      const boundedText = text3.length > MAX_HANDOFF_CHARS ? text3.slice(-MAX_HANDOFF_CHARS) : text3;
       const existing = selectedById.get(key);
       if (existing) {
         selectedChars -= existing.text.length;
@@ -26871,7 +26927,7 @@ async function reclaimIdleThreadHost(profileDir, host, threadId) {
     await releaseThreadHandoffClients(codexHome, threadId, host.endpoint);
     for (let check2 = 0; check2 < 10; check2 += 1) {
       if (unlocked()) return;
-      await new Promise((resolve14) => setTimeout(resolve14, 100));
+      await new Promise((resolve15) => setTimeout(resolve15, 100));
     }
     await assertIdleThread(host.rpc, threadId, "provider \u4EA4\u63A5");
     const loaded = await listLoadedThreadIds(host.rpc);
@@ -26907,7 +26963,7 @@ async function reclaimIdleThreadHost(profileDir, host, threadId) {
       }
       const deadline = Date.now() + 5e3;
       while (Date.now() < deadline && (!unlocked() || pids.some(processAlive))) {
-        await new Promise((resolve14) => setTimeout(resolve14, 100));
+        await new Promise((resolve15) => setTimeout(resolve15, 100));
       }
       if (!unlocked() || pids.some(processAlive)) throw new Error(`\u65E7\u7A7A\u95F2 Server \u5C1A\u672A\u786E\u8BA4\u9000\u51FA\uFF08PID ${pids.filter(processAlive).join(", ")}\uFF09\uFF1B\u4EA4\u63A5\u672A\u5B8C\u6210\uFF0C\u53EF\u5B89\u5168\u91CD\u8BD5`);
       if (registered && !processAlive(registered.pid)) await forgetHost(profileDir, registered);
@@ -27236,30 +27292,30 @@ var StructuredView = class {
   }
   event(event) {
     if (!this.logPath) return;
-    let text2 = "";
-    if (event.type === "text") text2 = event.delta;
-    else if (event.type === "interactive") text2 = `
+    let text3 = "";
+    if (event.type === "text") text3 = event.delta;
+    else if (event.type === "interactive") text3 = `
 [\u7B49\u5F85\u9009\u62E9] ${event.text}
 `;
-    else if (event.type === "tool_use") text2 = `
+    else if (event.type === "tool_use") text3 = `
 [${event.name}] ${JSON.stringify(event.input)}
 `;
-    else if (event.type === "tool_result") text2 = `
+    else if (event.type === "tool_result") text3 = `
 ${event.output}
 `;
-    else if (event.type === "done") text2 = `
+    else if (event.type === "done") text3 = `
 [${event.terminationReason}]
 `;
-    else if (event.type === "error") text2 = `
+    else if (event.type === "error") text3 = `
 [\u9519\u8BEF] ${event.message}
 `;
-    else if (event.type === "recovery") text2 = `
+    else if (event.type === "recovery") text3 = `
 [Bridge \u72B6\u6001] ${recoveryStatusText(event.status)}
 `;
-    else if (event.type === "pending") text2 = `
+    else if (event.type === "pending") text3 = `
 [\u4ECD\u5728\u8FD0\u884C] ${event.message}
 `;
-    if (text2) this.tail = this.tail.then(() => appendFile2(this.logPath, text2.replace(/\x1b/g, ""))).catch(() => {
+    if (text3) this.tail = this.tail.then(() => appendFile2(this.logPath, text3.replace(/\x1b/g, ""))).catch(() => {
     });
   }
   status() {
@@ -27280,9 +27336,9 @@ ${event.output}
 
 // src/agent/structured/native-picker.ts
 function isNativePickerControl(input) {
-  const text2 = input.trim();
-  if (/^\d{1,3}(?:\s+(?:enter|return|回车|确认))?$/iu.test(text2)) return true;
-  const sequence = parseLiveControlSequence(text2);
+  const text3 = input.trim();
+  if (/^\d{1,3}(?:\s+(?:enter|return|回车|确认))?$/iu.test(text3)) return true;
+  const sequence = parseLiveControlSequence(text3);
   return Boolean(sequence && sequence.length <= 16 && sequence.every(
     (key) => ["\x1B[A", "\x1B[B", "\x1B[C", "\x1B[D", "\r", "\x1B", "	", " "].includes(key)
   ));
@@ -27302,18 +27358,18 @@ function nativePickerSurface(screen) {
     if (/^\s*Giving this request a little extra thought\s*$/iu.test(line)) start = index;
   }
   if (start >= 0) {
-    const text3 = lines.slice(start).join("\n").trim();
-    const options2 = parseLiveInteractionOptions(text3);
-    if (options2.length === 2 && options2[0]?.key === "1" && options2[1]?.key === "2" && /^Dismiss and keep waiting$/iu.test(options2[0].label) && /^Learn more$/iu.test(options2[1].label) && options2.some((option) => option.selected) && /No action is required\. Codex will keep waiting, and this menu will close when the response is ready\.\s*$/iu.test(text3.replace(/\s+/gu, " "))) {
-      return { text: text3, options: options2 };
+    const text4 = lines.slice(start).join("\n").trim();
+    const options2 = parseLiveInteractionOptions(text4);
+    if (options2.length === 2 && options2[0]?.key === "1" && options2[1]?.key === "2" && /^Dismiss and keep waiting$/iu.test(options2[0].label) && /^Learn more$/iu.test(options2[1].label) && options2.some((option) => option.selected) && /No action is required\. Codex will keep waiting, and this menu will close when the response is ready\.\s*$/iu.test(text4.replace(/\s+/gu, " "))) {
+      return { text: text4, options: options2 };
     }
   }
   const tail = lines.filter((line) => line.trim()).at(-1) ?? "";
   if (!/(?:enter.*(?:confirm|continue|select)|esc.*(?:cancel|back|exit))/iu.test(tail)) return void 0;
-  const text2 = liveInteractionSurface(lines.join("\n"));
-  if (!text2 || !/(?:enter.*(?:confirm|continue|select)|esc.*(?:cancel|back|exit))/iu.test(text2)) return void 0;
-  const options = parseLiveInteractionOptions(text2);
-  return options.length >= 2 && options.some((option) => option.selected) ? { text: text2, options } : void 0;
+  const text3 = liveInteractionSurface(lines.join("\n"));
+  if (!text3 || !/(?:enter.*(?:confirm|continue|select)|esc.*(?:cancel|back|exit))/iu.test(text3)) return void 0;
+  const options = parseLiveInteractionOptions(text3);
+  return options.length >= 2 && options.some((option) => option.selected) ? { text: text3, options } : void 0;
 }
 var transport = {
   capture(target) {
@@ -27428,10 +27484,10 @@ function parseBtwRequest(prompt) {
     ...workspace ? { workspace } : {}
   };
 }
-function routeChangeReason(state, route, cwd, access4) {
+function routeChangeReason(state, route, cwd, access5) {
   if (state.cwd !== cwd) return `workspace ${state.cwd} \u2192 ${cwd}`;
-  if (state.agent.access !== access4) {
-    return `access ${state.agent.access} \u2192 ${access4}`;
+  if (state.agent.access !== access5) {
+    return `access ${state.agent.access} \u2192 ${access5}`;
   }
   if (state.route.id !== route.id) return `route ${state.route.id} \u2192 ${route.id}`;
   if (state.routeFingerprint !== subagentRouteFingerprint(route)) {
@@ -27470,8 +27526,8 @@ function isPersistentToolEvent(name, input) {
   const serialized = typeof input === "string" ? input : JSON.stringify(input ?? "");
   return /(?:^|[;&|]\s*)(?:cp|mv|rm|mkdir|touch|tee|install|chmod|chown)\s|sed\s+-i|perl\s+-pi|git\s+apply|git\s+commit|(?:>|>>)\s*[^&]/iu.test(serialized);
 }
-function isHighImpactConclusion(text2) {
-  return /(?:high[-\s]?impact|consequential (?:decision|conclusion)|不可逆|高影响结论|最终裁决|final decision)/iu.test(text2);
+function isHighImpactConclusion(text3) {
+  return /(?:high[-\s]?impact|consequential (?:decision|conclusion)|不可逆|高影响结论|最终裁决|final decision)/iu.test(text3);
 }
 function artifactEnvFrom(options) {
   return options.artifactDelivery ? {
@@ -28177,8 +28233,8 @@ var StructuredAdapter = class {
       2400
     );
   }
-  buildMixagentsTask(current, body, config, access4, workspace) {
-    const policy = access4 === "workspace-write" ? [
+  buildMixagentsTask(current, body, config, access5, workspace) {
+    const policy = access5 === "workspace-write" ? [
       `You are an independent side worker with one-task workspace-write authorization for ${workspace}.`,
       "You may run commands and make file changes within this workspace as needed for the task.",
       "You may use lark-cli to send generated files back to the current Feishu conversation.",
@@ -28279,7 +28335,7 @@ var StructuredAdapter = class {
       route,
       body,
       workspace,
-      access: access4,
+      access: access5,
       authorization,
       emit: emit2,
       signal
@@ -28288,7 +28344,7 @@ var StructuredAdapter = class {
     if (!resolvedBackend) throw new Error("MixAgents backend \u672A\u521D\u59CB\u5316");
     const scope = input.options.scopeId ?? input.options.cwd;
     const scopeCwd = input.options.cwd;
-    const softBudgetMs = access4 === "read-only" ? resolved.config.sideTimeoutMs : void 0;
+    const softBudgetMs = access5 === "read-only" ? resolved.config.sideTimeoutMs : void 0;
     const turnTimeoutMs = resolved.config.workerTimeoutMs;
     const timeoutSetting = "workerTimeoutMs";
     if (resolved.notice) emit2(textEvent(`${resolved.notice}
@@ -28300,7 +28356,7 @@ var StructuredAdapter = class {
         ...existing2 ? { model: existing2.agent.model } : {},
         sideConversation: "entered"
       });
-      emit2(textEvent(existing2 ? `MixAgents side \u5DF2\u6253\u5F00\uFF1Aroute=${existing2.route.id} provider=${existing2.route.provider} model=${existing2.route.model} access=${existing2.agent.access} workspace=${existing2.cwd}` : `\u5C06\u4F7F\u7528 MixAgents route ${route.id}\uFF08${route.provider}/${route.model}\uFF0C${access4}\uFF09\u3002\u8BF7\u5728\u540C\u4E00\u6761 /btw \u540E\u9644\u4E0A\u4EFB\u52A1\u6B63\u6587\u3002`));
+      emit2(textEvent(existing2 ? `MixAgents side \u5DF2\u6253\u5F00\uFF1Aroute=${existing2.route.id} provider=${existing2.route.provider} model=${existing2.route.model} access=${existing2.agent.access} workspace=${existing2.cwd}` : `\u5C06\u4F7F\u7528 MixAgents route ${route.id}\uFF08${route.provider}/${route.model}\uFF0C${access5}\uFF09\u3002\u8BF7\u5728\u540C\u4E00\u6761 /btw \u540E\u9644\u4E0A\u4EFB\u52A1\u6B63\u6587\u3002`));
       return;
     }
     let existing = this.sideStateFor(scope, scopeCwd);
@@ -28314,7 +28370,7 @@ var StructuredAdapter = class {
       await this.closeMixagentsSide(existing, signal);
       existing = void 0;
     }
-    const changeReason = existing ? routeChangeReason(existing, route, workspace, access4) : void 0;
+    const changeReason = existing ? routeChangeReason(existing, route, workspace, access5) : void 0;
     if (existing && changeReason) {
       emit2(textEvent(`side route/workspace \u5DF2\u53D8\u5316\uFF08${changeReason}\uFF09\uFF1B\u6B63\u5728\u7ED3\u675F\u65E7 MixAgents agent ${existing.agent.agentId}\uFF0C\u968F\u540E\u521B\u5EFA\u65B0 agent\u3002`));
       await this.closeMixagentsSide(existing, signal);
@@ -28347,13 +28403,13 @@ var StructuredAdapter = class {
       };
       try {
         let result;
-        if (access4 === "workspace-write") {
+        if (access5 === "workspace-write") {
           const validated = await activeBackend.createOrReuse({
             route,
             task: input.task,
             cwd: workspace,
             scope,
-            access: access4,
+            access: access5,
             existing: existing.agent,
             ...authorization ? { writeAuthorization: authorization } : {},
             signal
@@ -28365,7 +28421,7 @@ var StructuredAdapter = class {
             result = await this.withMixagentsHeartbeat(
               emit2,
               route,
-              access4,
+              access5,
               streamedProgress2,
               softBudgetMs,
               async (onProgress) => this.waitMixagentsUntilTerminal({
@@ -28382,7 +28438,7 @@ var StructuredAdapter = class {
             result = await this.withMixagentsHeartbeat(
               emit2,
               route,
-              access4,
+              access5,
               streamedProgress2,
               softBudgetMs,
               async (onProgress) => {
@@ -28411,7 +28467,7 @@ var StructuredAdapter = class {
           result = await this.withMixagentsHeartbeat(
             emit2,
             route,
-            access4,
+            access5,
             streamedProgress2,
             softBudgetMs,
             async (onProgress) => {
@@ -28480,7 +28536,7 @@ var StructuredAdapter = class {
       sideConversation: "entered"
     });
     emit2(textEvent(
-      `\u521B\u5EFA MixAgents side\uFF1Aroute=${route.id} provider=${route.provider} model=${route.model} access=${access4} workspace=${workspace}
+      `\u521B\u5EFA MixAgents side\uFF1Aroute=${route.id} provider=${route.provider} model=${route.model} access=${access5} workspace=${workspace}
 `
     ));
     const agent = await resolvedBackend.createOrReuse({
@@ -28488,8 +28544,8 @@ var StructuredAdapter = class {
       task: input.task,
       cwd: workspace,
       scope,
-      access: access4,
-      ...access4 === "workspace-write" && authorization ? { writeAuthorization: authorization } : {},
+      access: access5,
+      ...access5 === "workspace-write" && authorization ? { writeAuthorization: authorization } : {},
       signal
     });
     const state = {
@@ -28511,7 +28567,7 @@ var StructuredAdapter = class {
       const result = await this.withMixagentsHeartbeat(
         emit2,
         route,
-        access4,
+        access5,
         streamedProgress,
         softBudgetMs,
         async (onProgress) => this.waitMixagentsUntilTerminal({
@@ -28549,8 +28605,8 @@ var StructuredAdapter = class {
           task: input.task,
           cwd: workspace,
           scope,
-          access: access4,
-          ...access4 === "workspace-write" && authorization ? { writeAuthorization: authorization } : {},
+          access: access5,
+          ...access5 === "workspace-write" && authorization ? { writeAuthorization: authorization } : {},
           signal
         });
         state.agent = replacement;
@@ -28561,7 +28617,7 @@ var StructuredAdapter = class {
         const result = await this.withMixagentsHeartbeat(
           emit2,
           route,
-          access4,
+          access5,
           replacementProgress,
           softBudgetMs,
           async (onProgress) => this.waitMixagentsUntilTerminal({
@@ -28588,7 +28644,7 @@ var StructuredAdapter = class {
       throw error;
     }
   }
-  async withMixagentsHeartbeat(emit2, route, access4, streamedProgress, softBudgetMs, operation) {
+  async withMixagentsHeartbeat(emit2, route, access5, streamedProgress, softBudgetMs, operation) {
     const heartbeatMs = this.options.sideHeartbeatMs ?? 15e3;
     const startedAt = Date.now();
     let lastActivityAt = startedAt;
@@ -28596,14 +28652,14 @@ var StructuredAdapter = class {
     let reasoningBuffer = "";
     let lastReasoningEmitAt = 0;
     const flushReasoning = () => {
-      const text2 = reasoningBuffer.trim();
+      const text3 = reasoningBuffer.trim();
       reasoningBuffer = "";
-      if (!text2) return;
+      if (!text3) return;
       log.info("agent", "mixagents-reasoning-summary", {
         route: route.id,
-        chars: text2.length
+        chars: text3.length
       });
-      emit2(textEvent(`\u{1F4AD} ${redactSecrets(text2)}
+      emit2(textEvent(`\u{1F4AD} ${redactSecrets(text3)}
 `));
     };
     const onProgress = (progress) => {
@@ -28637,9 +28693,9 @@ var StructuredAdapter = class {
       }
       if (progress.type === "text") {
         if (progress.cursor !== void 0) streamedProgress.cursor = progress.cursor;
-        const text2 = redactSecrets(progress.text);
-        streamedProgress.text = `${streamedProgress.text}${text2}`.slice(-5e4);
-        emit2(textEvent(text2));
+        const text3 = redactSecrets(progress.text);
+        streamedProgress.text = `${streamedProgress.text}${text3}`.slice(-5e4);
+        emit2(textEvent(text3));
         return;
       }
       if (progress.type === "tool_started") {
@@ -28678,7 +28734,7 @@ var StructuredAdapter = class {
       if (Date.now() - lastActivityAt < heartbeatMs) return;
       const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1e3));
       emit2(textEvent(
-        `\u23F3 MixAgents side \u5DF2\u7B49\u5F85 ${elapsedSeconds} \u79D2\uFF08route=${route.id} access=${access4}\uFF09\uFF1B\u5F53\u524D\u6CA1\u6709\u53EF\u8F6C\u53D1\u7684\u65B0\u8FDB\u5EA6\u3002
+        `\u23F3 MixAgents side \u5DF2\u7B49\u5F85 ${elapsedSeconds} \u79D2\uFF08route=${route.id} access=${access5}\uFF09\uFF1B\u5F53\u524D\u6CA1\u6709\u53EF\u8F6C\u53D1\u7684\u65B0\u8FDB\u5EA6\u3002
 `
       ));
     }, heartbeatMs) : void 0;
@@ -28777,42 +28833,41 @@ ${finalText}`));
       if (config.projectRoot) throw new Error(`Project RSI \u6839\u76EE\u5F55\u672A\u521D\u59CB\u5316\u6216\u4E0D\u5B58\u5728\uFF1A${config.projectRoot}`);
       return { ok: true };
     }
+    const relativeCwd = relative4(project.root, await realpath20(input.cwd));
+    if (relativeCwd === ".." || relativeCwd.startsWith(`..${sep3}`) || isAbsolute14(relativeCwd)) {
+      return { ok: false, unavailable: true, reason: "\u4EFB\u52A1\u4E0D\u5728\u5DF2\u914D\u7F6E\u7684 Project RSI \u9879\u76EE\u5185\uFF1B\u672A\u8FD0\u884C\u4EFB\u4F55\u9A8C\u6536\u547D\u4EE4\u3002" };
+    }
     let result = await verifyFreshRsiRun(project, turnContext);
     if (!result.ok) {
-      const latest = await latestRsiRun(project);
-      if (latest && latest.manifestMtimeMs >= input.turnStartedAt && !latest.validatorPassed) {
+      let latest = await latestRsiRun(project, turnContext);
+      if (!latest) {
+        const runner = await runUpstreamRsi(project, input.prompt, config, turnContext, input.signal);
+        latest = await latestRsiRun(project, turnContext);
+        if (!runner.ok) {
+          return {
+            ok: false,
+            unavailable: runner.unavailable || !runner.attempted,
+            reason: `Project RSI runner \u672A\u6210\u529F\uFF1A${runner.reason}`,
+            ...latest ? { runDir: latest.dir } : {}
+          };
+        }
+        result = await verifyFreshRsiRun(project, turnContext);
+      }
+      if (!result.ok && latest) {
         const validation = await runUpstreamValidator(project, latest, config, input.signal);
         if (!validation.ok) {
           return {
             ok: false,
+            unavailable: validation.unavailable,
             reason: `Project RSI validator \u672A\u901A\u8FC7\uFF1A${validation.reason}`,
             runDir: latest.dir
           };
         }
         result = await verifyFreshRsiRun(project, turnContext);
-      } else {
-        const runner = await runUpstreamRsi(
-          project,
-          input.prompt,
-          config,
-          { threadId: input.threadId, taskHash },
-          input.signal
-        );
-        if (runner.attempted) {
-          if (!runner.ok) {
-            const latestAfterRunner = await latestRsiRun(project);
-            return {
-              ok: false,
-              reason: `Project RSI runner \u672A\u6210\u529F\uFF1A${runner.reason}`,
-              ...latestAfterRunner ? { runDir: latestAfterRunner.dir } : {}
-            };
-          }
-          result = await verifyFreshRsiRun(project, turnContext);
-        }
       }
     }
     if (!result.ok) {
-      const latest = await latestRsiRun(project);
+      const latest = await latestRsiRun(project, turnContext);
       return {
         ok: false,
         reason: `${result.reason}\u3002\u8BF7\u901A\u8FC7\u9879\u76EE\u4E0A\u6E38 Project RSI runner \u751F\u6210\u672C\u8F6E run\u3001probe \u548C validator receipt \u540E\u91CD\u8BD5\uFF1Bbridge \u4E0D\u4F1A\u4F2A\u9020\u8BC1\u636E\u6216\u964D\u4F4E validator \u95E8\u69DB\u3002`,
@@ -28824,17 +28879,18 @@ ${finalText}`));
       cwd: project.root,
       ...result.runId ? { threadId: result.runId } : {}
     });
-    input.emit(textEvent(`Project RSI gate\uFF1APASS\uFF08run=${result.runId}\uFF0Cvalidator receipt \u5DF2\u9A8C\u8BC1\uFF09
-`));
     const review = await this.runRsiReview(project.root, result.runDir, input.signal, input.emit);
     if (!review.ok) {
       return {
         ok: false,
+        unavailable: true,
         reason: `Project RSI reviewer \u672A\u901A\u8FC7\uFF1A${review.reason}`,
         runId: result.runId,
         runDir: result.runDir
       };
     }
+    input.emit(textEvent(`Project RSI gate\uFF1APASS\uFF08run=${result.runId}\uFF0Cvalidator receipt \u4E0E\u53EA\u8BFB\u8BC4\u5BA1\u5DF2\u5B8C\u6210\uFF1B\u672A\u91C7\u7EB3\u63D0\u6848\uFF09
+`));
     return {
       ok: true,
       runId: result.runId,
@@ -28874,7 +28930,9 @@ ${finalText}`));
         reason: `reviewer \u672A\u8FD0\u884C\uFF1A${error instanceof Error ? error.message : String(error)}`
       };
     }
-    if (resolved.kind !== "mixagents" || !resolved.backend || !resolved.route) {
+    if (resolved.kind !== "mixagents" || !resolved.backend || !resolved.route?.available) {
+      await resolved.backend?.closeBackend?.().catch(() => {
+      });
       return { ok: false, reason: "\u6CA1\u6709\u53EF\u7528\u7684 MixAgents read route" };
     }
     if (reviewerConfig.privateWorkspaceLocalOnly !== false) {
@@ -28955,7 +29013,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
       signal: input.signal
     });
     const rounds = [];
-    for (let round = 1; !gate.ok && round <= config.maxRepairRounds; round += 1) {
+    for (let round = 1; !gate.ok && !gate.unavailable && round <= config.maxRepairRounds; round += 1) {
       if (input.signal.aborted) throw new Error("Project RSI repair loop aborted");
       const startedAt = Date.now();
       attemptStartedAt = startedAt;
@@ -28977,6 +29035,11 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
       const repairOptions = {
         ...input.payload,
         prompt: repairPrompt,
+        ...input.target instanceof CodexStructuredSession ? { rsiDraftGuide: await projectRsiDraftGuide(input.cwd, config, {
+          threadId: input.threadId,
+          taskHash: createHash21("sha256").update(input.prompt).digest("hex"),
+          turnStartedAt: attemptStartedAt
+        }).catch(() => void 0) } : {},
         ...input.target instanceof DshStructuredSession ? { liveInputMode: void 0, brokerWriteAuthorization: void 0 } : {}
       };
       try {
@@ -29019,7 +29082,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
         await this.writeRsiRepairEvidence(gate.runDir, rounds, gate.reason);
       }
       throw new Error(
-        `Project RSI gate \u5728 ${config.maxRepairRounds} \u8F6E\u4FEE\u590D\u540E\u4ECD\u672A\u901A\u8FC7\uFF1A${gate.reason ?? "unknown reason"}`
+        gate.unavailable ? `Project RSI \u9A8C\u6536\u672A\u5B8C\u6210\uFF0C\u672A\u81EA\u52A8\u91CD\u8BD5\u4EFB\u52A1\uFF1A${gate.reason}\u3002\u7528 arg-bridge settings --rsi \u68C0\u67E5\u5F53\u524D profile \u7684\u5165\u53E3\u4E0E\u8BC4\u5BA1\u914D\u7F6E\u3002\u5DF2\u4EA7\u751F\u7684\u6539\u52A8\u6CA1\u6709\u88AB\u56DE\u6EDA\u3002` : `Project RSI \u9A8C\u6536\u672A\u901A\u8FC7\uFF1A${gate.reason ?? "unknown reason"}`
       );
     }
     if (gate.runDir && rounds.length > 0) {
@@ -29201,7 +29264,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
       for (let attempt = 0; attempt < 50; attempt += 1) {
         current = listStructuredTmuxPanes(target.socketPath).find((pane) => pane.paneId === paneId && pane.structured?.threadId === target.structured.threadId && pane.structured.endpoint === endpoint);
         if (current) break;
-        await new Promise((resolve14) => setTimeout(resolve14, 200));
+        await new Promise((resolve15) => setTimeout(resolve15, 200));
       }
       if (!current?.structured?.endpoint) throw new Error("structured pane \u542F\u52A8\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u65B0 pane \u8F93\u51FA");
       const binding = { target: current, endpoint, threadId: target.structured.threadId, cwd: current.paneCurrentPath, updatedAt: Date.now() };
@@ -29251,7 +29314,7 @@ ${truncateSnapshot(redactDiagnosticText(redactSecrets(manifest)), 8e3)}
             }
           }
         }
-        await new Promise((resolve14) => setTimeout(resolve14, 500));
+        await new Promise((resolve15) => setTimeout(resolve15, 500));
       }
       if (observer !== rpc) observer.close();
       throw new Error(`RPC thread/resume timed out; old thread state is still unconfirmed after ${Math.round(LEGACY_RESUME_RECONCILE_MS / 1e3)}s; no pane was created`);
@@ -29762,6 +29825,13 @@ ${prompt}
         const payload = {
           ...options,
           prompt: target instanceof RemoteDshPaneSession && writeAuthorization ? `arg-bridge-write --workspace "${writeAuthorization.workspace}" --task ${prompt}` : prompt,
+          ...!side && !options.liveInputMode && target instanceof CodexStructuredSession && options.cwd ? {
+            rsiDraftGuide: await projectRsiDraftGuide(options.cwd, await this.currentRsiConfig(), {
+              threadId: target.id,
+              taskHash: createHash21("sha256").update(options.prompt).digest("hex"),
+              turnStartedAt
+            }).catch(() => void 0)
+          } : {},
           ...this.id === "dsh" && writeAuthorization ? { brokerWriteAuthorization: writeAuthorization } : {},
           ...side ? { liveInputMode: void 0, sandbox: "read-only" } : {}
         };
@@ -29914,10 +29984,10 @@ ${prompt}
     return new StructuredView(directory, key);
   }
   /** Inject one message into this scope's running turn; never starts a turn. */
-  async steer(scope, cwd, text2) {
+  async steer(scope, cwd, text3) {
     const session = this.sessions.get(scope)?.main;
-    if (session instanceof DshStructuredSession) return session.steer(text2);
-    if (session instanceof RemoteDshPaneSession) return session.steer(text2);
+    if (session instanceof DshStructuredSession) return session.steer(text3);
+    if (session instanceof RemoteDshPaneSession) return session.steer(text3);
     void cwd;
     return false;
   }
@@ -30914,9 +30984,9 @@ function artifactRelayRequest(artifact, path, caption) {
   const payload = Buffer.from(JSON.stringify(request2)).toString("base64url");
   return `${PREFIX}${payload}.${signature(payload, artifact.token)}`;
 }
-function verifiedArtifactRelayRequests(text2, threadId, tokens) {
+function verifiedArtifactRelayRequests(text3, threadId, tokens) {
   const requests = [];
-  for (const match of text2.matchAll(/ARG_BRIDGE_FILE_REQUEST_V1:([A-Za-z0-9_-]{1,22000})\.([a-f0-9]{64})/gu)) {
+  for (const match of text3.matchAll(/ARG_BRIDGE_FILE_REQUEST_V1:([A-Za-z0-9_-]{1,22000})\.([a-f0-9]{64})/gu)) {
     try {
       const payload = match[1];
       const request2 = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
@@ -30944,11 +31014,11 @@ var ArtifactRelayReader = class {
     try {
       const buffer = Buffer.alloc(Math.min(512 * 1024, info.size - offset));
       const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
-      const text2 = (previous?.tail ?? "") + buffer.subarray(0, bytesRead).toString("utf8");
-      const end = text2.lastIndexOf("\n");
-      this.offsets.set(source.path, { offset: offset + bytesRead, tail: end >= 0 ? text2.slice(end + 1) : text2.slice(-65536) });
+      const text3 = (previous?.tail ?? "") + buffer.subarray(0, bytesRead).toString("utf8");
+      const end = text3.lastIndexOf("\n");
+      this.offsets.set(source.path, { offset: offset + bytesRead, tail: end >= 0 ? text3.slice(end + 1) : text3.slice(-65536) });
       if (end < 0) return "";
-      return text2.slice(0, end).split("\n").flatMap((line) => {
+      return text3.slice(0, end).split("\n").flatMap((line) => {
         try {
           const entry2 = JSON.parse(line);
           return entry2.type === "response_item" && ["function_call_output", "custom_tool_call_output"].includes(entry2.payload?.type) && typeof entry2.payload.output === "string" ? [entry2.payload.output] : [];
@@ -31301,10 +31371,10 @@ var BridgeAgent = class {
     void this.classifier;
     return deterministicRoute(input);
   }
-  classifyOutput(text2) {
-    if (looksLikeTerminalPicker(text2)) return "picker";
-    if (/```[\s\S]*?```/u.test(text2)) return "code";
-    if (/^(?:[›▸•*]\s|\$\s|running\b|executing\b)/imu.test(text2)) return "execution-log";
+  classifyOutput(text3) {
+    if (looksLikeTerminalPicker(text3)) return "picker";
+    if (/```[\s\S]*?```/u.test(text3)) return "code";
+    if (/^(?:[›▸•*]\s|\$\s|running\b|executing\b)/imu.test(text3)) return "execution-log";
     return "final";
   }
 };
@@ -31327,8 +31397,8 @@ function deterministicRoute(input) {
     ...input.inputMode ? { inputMode: input.inputMode } : {}
   };
 }
-function looksLikeTerminalPicker(text2) {
-  return isStructuredLiveInteraction(text2);
+function looksLikeTerminalPicker(text3) {
+  return isStructuredLiveInteraction(text3);
 }
 function sha256(value) {
   return createHash22("sha256").update(value).digest("hex");
@@ -32604,12 +32674,12 @@ function policyFingerprint(input) {
     inheritCodexHome: input.inheritCodexHome
   });
 }
-function accessPolicyDigest(access4) {
+function accessPolicyDigest(access5) {
   return digestCanonical({
-    admins: [...access4.admins].sort(),
-    allowedChats: [...access4.allowedChats].sort(),
-    allowedUsers: [...access4.allowedUsers].sort(),
-    requireMentionInGroup: access4.requireMentionInGroup
+    admins: [...access5.admins].sort(),
+    allowedChats: [...access5.allowedChats].sort(),
+    allowedUsers: [...access5.allowedUsers].sort(),
+    requireMentionInGroup: access5.requireMentionInGroup
   });
 }
 function resourceScopeDigest(input) {
@@ -33707,15 +33777,15 @@ import { createInterface as createInterface8 } from "readline";
 // src/session/preview.ts
 var DEFAULT_PREVIEW_MAX_CHARS = 80;
 function normalizeSessionPreview(input, maxChars = DEFAULT_PREVIEW_MAX_CHARS) {
-  const text2 = extractBridgeUserInput(input) ?? input;
-  return truncatePreview(text2.replace(/\s+/g, " ").trim(), maxChars);
+  const text3 = extractBridgeUserInput(input) ?? input;
+  return truncatePreview(text3.replace(/\s+/g, " ").trim(), maxChars);
 }
 function extractBridgeUserInput(input) {
   const section = readPromptSection(input, "user_input");
   if (!section) return void 0;
   const parsed = parseJsonObject3(section);
-  const text2 = typeof parsed?.text === "string" ? parsed.text : void 0;
-  return text2?.trim() ? text2 : void 0;
+  const text3 = typeof parsed?.text === "string" ? parsed.text : void 0;
+  return text3?.trim() ? text3 : void 0;
 }
 function readPromptSection(input, tag) {
   const match = input.match(new RegExp(`<${tag}>\\n([\\s\\S]*?)\\n</${tag}>`));
@@ -33784,8 +33854,8 @@ async function summarize(path) {
         try {
           const obj = JSON.parse(line);
           if (obj.type === "user" && obj.message) {
-            const text2 = extractUserText(obj.message.content);
-            if (text2) preview2 = normalizeSessionPreview(text2);
+            const text3 = extractUserText(obj.message.content);
+            if (text3) preview2 = normalizeSessionPreview(text3);
           }
         } catch {
         }
@@ -33847,7 +33917,7 @@ async function listCodexThreadHistory(options) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS;
   const stderrChunks = [];
   let settled = false;
-  const result = await new Promise((resolve14, reject4) => {
+  const result = await new Promise((resolve15, reject4) => {
     const rl = createInterface9({ input: child.stdout, crlfDelay: Infinity });
     let timer;
     const fail = (err) => {
@@ -33904,7 +33974,7 @@ async function listCodexThreadHistory(options) {
         cleanup({ kill: true });
         return;
       }
-      resolve14(parsed.entries);
+      resolve15(parsed.entries);
       cleanup({ kill: true });
     });
     child.once("exit", (code) => {
@@ -34010,14 +34080,14 @@ function normalizeThread(input) {
 }
 async function waitForChildExit(child, timeoutMs) {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve14) => {
+  await new Promise((resolve15) => {
     const timer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-      resolve14();
+      resolve15();
     }, timeoutMs);
     child.once("exit", () => {
       clearTimeout(timer);
-      resolve14();
+      resolve15();
     });
   });
 }
@@ -35062,8 +35132,8 @@ async function boundedStopSideDiagnostic(operation) {
   try {
     const diagnostics = await Promise.race([
       Promise.resolve().then(operation),
-      new Promise((resolve14) => {
-        timer = setTimeout(() => resolve14(void 0), 1500);
+      new Promise((resolve15) => {
+        timer = setTimeout(() => resolve15(void 0), 1500);
       })
     ]);
     return diagnostics?.sideConversation === true;
@@ -35863,7 +35933,7 @@ function buildDoctorReport(ctx, opts = {}) {
   const queueLine = queue ? `${queue.active}/${queue.cap} active, ${queue.waiting} waiting` : "unknown";
   const cwd = effectiveWorkspaceCwd(ctx);
   const runtimeAccess = runtimeAccessStatus(ctx.controls.profileConfig);
-  const access4 = ctx.msg.chatType === "p2p" ? canUseDm(ctx.controls.profileConfig, ctx.controls, ctx.msg.senderId) : canUseGroup(
+  const access5 = ctx.msg.chatType === "p2p" ? canUseDm(ctx.controls.profileConfig, ctx.controls, ctx.msg.senderId) : canUseGroup(
     ctx.controls.profileConfig,
     ctx.controls,
     ctx.msg.chatId,
@@ -35876,7 +35946,7 @@ function buildDoctorReport(ctx, opts = {}) {
     `workspace: ${cwd ?? "(\u672A\u8BBE\u7F6E)"}`,
     `workspace default: ${ctx.controls.profileConfig.workspaces.default ? "set" : "missing"}`,
     `${runtimeAccess.label}: ${runtimeAccess.value}`,
-    `access: ${access4.ok ? "ok" : "denied"} (${access4.reason})`,
+    `access: ${access5.ok ? "ok" : "denied"} (${access5.reason})`,
     `owner API: ${formatOwnerState(ctx)}`,
     `queue: ${queueLine}`,
     `run executor: ${ctx.runExecutor ? "available" : "unavailable"}`,
@@ -36187,39 +36257,39 @@ async function saveAccessConfig(ctx, mutate) {
     return await withConfigFileLock(ctx.controls.configPath, async () => {
       const root = await loadRootConfig(ctx.controls.configPath);
       if (!root) {
-        const access5 = mutate(ctx.controls.profileConfig.access);
+        const access6 = mutate(ctx.controls.profileConfig.access);
         ctx.controls.profileConfig = {
           ...ctx.controls.profileConfig,
-          access: access5
+          access: access6
         };
         ctx.controls.cfg.preferences = {
           ...ctx.controls.cfg.preferences ?? {},
           access: {
-            allowedUsers: access5.allowedUsers,
-            allowedChats: access5.allowedChats,
-            admins: access5.admins
+            allowedUsers: access6.allowedUsers,
+            allowedChats: access6.allowedChats,
+            admins: access6.admins
           },
-          requireMentionInGroup: access5.requireMentionInGroup
+          requireMentionInGroup: access6.requireMentionInGroup
         };
         await saveConfig(ctx.controls.cfg, ctx.controls.configPath);
-        return access5;
+        return access6;
       }
       const profile2 = root.profiles[ctx.controls.profile];
       if (!profile2) throw new Error(`profile not found: ${ctx.controls.profile}`);
-      const access4 = mutate(profile2.access);
+      const access5 = mutate(profile2.access);
       root.profiles[ctx.controls.profile] = {
         ...profile2,
-        access: access4
+        access: access5
       };
       await saveRootConfig(root, ctx.controls.configPath);
       ctx.controls.profileConfig = root.profiles[ctx.controls.profile];
       ctx.controls.cfg = runtimeProfileConfig(root, ctx.controls.profile);
       log.info("command", "access-mutated", {
-        allowedUsers: access4.allowedUsers.length,
-        allowedChats: access4.allowedChats.length,
-        admins: access4.admins.length
+        allowedUsers: access5.allowedUsers.length,
+        allowedChats: access5.allowedChats.length,
+        admins: access5.admins.length
       });
-      return access4;
+      return access5;
     });
   } catch (err) {
     reportMetric("command_fail", 1, { step: "access.save" });
@@ -36249,7 +36319,7 @@ async function showConfigForm(ctx) {
     })
   ]);
   const ms = getRunIdleTimeoutMs(ctx.controls.cfg);
-  const access4 = ctx.controls.profileConfig.access;
+  const access5 = ctx.controls.profileConfig.access;
   const catalog = ctx.controls.profileConfig.agentKind === "codex" ? await buildModelCatalog("codex", process.env).catch(() => void 0) : void 0;
   const card = configFormCard({
     agentKind: ctx.controls.profileConfig.agentKind,
@@ -36265,9 +36335,9 @@ async function showConfigForm(ctx) {
     runIdleTimeoutMinutes: ms ? Math.round(ms / 6e4) : 0,
     requireMentionInGroup: getRequireMentionInGroup(ctx.controls.cfg),
     larkCliIdentity: ctx.controls.profileConfig.larkCli.identityPreset,
-    allowedUsers: access4.allowedUsers,
-    allowedChats: access4.allowedChats,
-    admins: access4.admins,
+    allowedUsers: access5.allowedUsers,
+    allowedChats: access5.allowedChats,
+    admins: access5.admins,
     knownChats: ctx.controls.knownChats ?? []
   });
   if (ctx.fromCardAction) await recallMessage(ctx, ctx.msg.messageId);
@@ -36337,7 +36407,7 @@ async function submitConfig(ctx) {
   const previousLarkCliIdentity = ctx.controls.profileConfig.larkCli.identityPreset;
   const larkCliIdentityChanged = larkCliIdentity !== previousLarkCliIdentity;
   const formMsgId = ctx.msg.messageId;
-  const access4 = ctx.controls.profileConfig.access;
+  const access5 = ctx.controls.profileConfig.access;
   void (async () => {
     const submittedAt = Date.now();
     const waitForSettle = async () => {
@@ -36404,9 +36474,9 @@ async function submitConfig(ctx) {
       runIdleTimeoutMinutes,
       requireMentionInGroup,
       larkCliIdentity,
-      allowedUsersCount: access4.allowedUsers.length,
-      allowedChatsCount: access4.allowedChats.length,
-      adminsCount: access4.admins.length
+      allowedUsersCount: access5.allowedUsers.length,
+      allowedChatsCount: access5.allowedChats.length,
+      adminsCount: access5.admins.length
     });
     await waitForSettle();
     await showResultCardInPlace(
@@ -36422,9 +36492,9 @@ async function submitConfig(ctx) {
         runIdleTimeoutMinutes,
         requireMentionInGroup,
         larkCliIdentity,
-        allowedUsers: access4.allowedUsers,
-        allowedChats: access4.allowedChats,
-        admins: access4.admins,
+        allowedUsers: access5.allowedUsers,
+        allowedChats: access5.allowedChats,
+        admins: access5.admins,
         knownChats: ctx.controls.knownChats ?? []
       })
     );
@@ -37040,8 +37110,8 @@ async function acknowledgeLiveInput(deps, payload, scope, threadId, mode) {
   try {
     const result = await Promise.race([
       operation,
-      new Promise((resolve14) => {
-        timer = setTimeout(() => resolve14(pending), 200);
+      new Promise((resolve15) => {
+        timer = setTimeout(() => resolve15(pending), 200);
       })
     ]);
     if (result !== pending) return result;
@@ -37122,7 +37192,7 @@ async function forwardLiveInput(deps, payload, scope, threadId, mode) {
     try {
       const diagnostics = await Promise.race([
         deps.liveDiagnostics(scope),
-        new Promise((resolve14) => setTimeout(() => resolve14(void 0), 2e3))
+        new Promise((resolve15) => setTimeout(() => resolve15(void 0), 2e3))
       ]);
       if (!diagnostics) {
         log.info("cardAction", "live-input-diagnostics-timeout", { scope });
@@ -37916,10 +37986,10 @@ function renderText(state, options = {}) {
   }
   return enforceTextByteBudget(parts.join("\n\n"), options.maxBytes ?? EFFECTIVE_BUDGET);
 }
-function splitTextForDelivery(text2, maxBytes2 = 12e3) {
-  if (!text2.trim()) return [];
-  if (!Number.isFinite(maxBytes2) || Buffer.byteLength(text2, "utf8") <= maxBytes2) {
-    return [text2];
+function splitTextForDelivery(text3, maxBytes2 = 12e3) {
+  if (!text3.trim()) return [];
+  if (!Number.isFinite(maxBytes2) || Buffer.byteLength(text3, "utf8") <= maxBytes2) {
+    return [text3];
   }
   const chunks = [];
   let current = "";
@@ -37945,7 +38015,7 @@ ${trimmed}` : trimmed;
     chunks.push(...pieces.slice(0, -1));
     current = pieces.at(-1) ?? "";
   };
-  for (const paragraph of text2.split(/\n{2,}/u)) append(paragraph);
+  for (const paragraph of text3.split(/\n{2,}/u)) append(paragraph);
   if (current) chunks.push(current);
   return chunks;
 }
@@ -37975,10 +38045,10 @@ function activityQuote(activity, content) {
     ...content.split("\n").map((line) => `> ${line}`)
   ].join("\n");
 }
-function enforceTextByteBudget(text2, maxBytes2) {
-  const totalBytes = Buffer.byteLength(text2, "utf8");
-  if (!Number.isFinite(maxBytes2) || totalBytes <= maxBytes2) return text2;
-  const head = utf8Head2(text2, TEXT_HEAD_BYTE_BUDGET);
+function enforceTextByteBudget(text3, maxBytes2) {
+  const totalBytes = Buffer.byteLength(text3, "utf8");
+  if (!Number.isFinite(maxBytes2) || totalBytes <= maxBytes2) return text3;
+  const head = utf8Head2(text3, TEXT_HEAD_BYTE_BUDGET);
   const headBytes = Buffer.byteLength(head, "utf8");
   let tail = "";
   let marker = "";
@@ -37992,7 +38062,7 @@ ${marker}
 
 `, "utf8");
     const tailBudget = Math.max(0, maxBytes2 - headBytes - separatorBytes);
-    tail = utf8Tail2(text2, tailBudget);
+    tail = utf8Tail2(text3, tailBudget);
   }
   const tailBytes = Buffer.byteLength(tail, "utf8");
   marker = `_\u2026 ${Math.max(0, totalBytes - headBytes - tailBytes)} \u5B57\u8282\u5DF2\u6298\u53E0\uFF08\u4FDD\u7559\u9996\u5C3E\uFF09\u2026_`;
@@ -38133,9 +38203,9 @@ function attachmentReason(reason) {
       return "\u4E0B\u8F7D\u6216\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u786E\u8BA4\u673A\u5668\u4EBA\u80FD\u8BFB\u53D6\u539F\u6D88\u606F\uFF0C\u518D\u76F4\u63A5\u53D1\u9001\u6587\u4EF6";
   }
 }
-function stripAttachmentRefs(text2, fileKeys) {
-  if (!text2 || fileKeys.length === 0) return text2;
-  let output = text2;
+function stripAttachmentRefs(text3, fileKeys) {
+  if (!text3 || fileKeys.length === 0) return text3;
+  let output = text3;
   for (const key of fileKeys) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     output = output.replace(new RegExp(`!?\\[[^\\]]*\\]\\(${escaped}\\)`, "g"), "");
@@ -38358,7 +38428,7 @@ async function enforceCacheMaxBytes(root, maxBytes2, protectedPaths) {
 }
 
 // src/media/workspace.ts
-import { constants as constants5 } from "fs";
+import { constants as constants6 } from "fs";
 import { chmod as chmod14, copyFile as copyFile3, lstat as lstat17, mkdir as mkdir38, mkdtemp as mkdtemp7, realpath as realpath22, rm as rm24 } from "fs/promises";
 import { basename as basename16, join as join61 } from "path";
 async function stageWorkspaceFiles(cwdRealpath, attachments) {
@@ -38379,7 +38449,7 @@ async function stageWorkspaceFiles(cwdRealpath, attachments) {
       }
       const name = `${staged.length + 1}-${basename16(file.absPath)}`;
       const path = join61(batch, name);
-      await copyFile3(file.absPath, path, constants5.COPYFILE_EXCL);
+      await copyFile3(file.absPath, path, constants6.COPYFILE_EXCL);
       await chmod14(path, 384);
       staged.push({ ...file, absPath: path, path });
     }
@@ -38598,7 +38668,7 @@ var ActiveRuns = class {
     if (!this.sideHandles.has(chatId)) return true;
     const waiters = this.sideReleaseWaiters.get(chatId) ?? /* @__PURE__ */ new Set();
     this.sideReleaseWaiters.set(chatId, waiters);
-    return new Promise((resolve14) => {
+    return new Promise((resolve15) => {
       let settled = false;
       let timer;
       const onRelease = () => {
@@ -38607,7 +38677,7 @@ var ActiveRuns = class {
         if (timer) clearTimeout(timer);
         waiters.delete(onRelease);
         if (waiters.size === 0) this.sideReleaseWaiters.delete(chatId);
-        resolve14(!this.sideHandles.has(chatId));
+        resolve15(!this.sideHandles.has(chatId));
       };
       timer = setTimeout(onRelease, Math.max(0, timeoutMs));
       waiters.add(onRelease);
@@ -38743,7 +38813,7 @@ var ActiveRuns = class {
   notifySideReleased(chatId) {
     const waiters = this.sideReleaseWaiters.get(chatId);
     if (!waiters) return;
-    for (const resolve14 of [...waiters]) resolve14();
+    for (const resolve15 of [...waiters]) resolve15();
   }
   durableStopKey(chatId, target) {
     return `${target}:${chatId}`;
@@ -38778,7 +38848,7 @@ var ProcessPool = class {
     }
     log.info("pool", "wait", { active: this.active, cap: this.cap(), waiting: this.waiters.length + 1 });
     reportMetric("pool_waiting", this.waiters.length + 1);
-    await new Promise((resolve14) => this.waiters.push(resolve14));
+    await new Promise((resolve15) => this.waiters.push(resolve15));
     this.active++;
     log.info("pool", "acquired", { active: this.active, cap: this.cap() });
     reportMetric("pool_active", this.active);
@@ -39137,11 +39207,11 @@ var EventFanout = class {
               release2();
               return { done: true, value: void 0 };
             }
-            await new Promise((resolve14) => {
+            await new Promise((resolve15) => {
               waiter = () => {
                 if (waiter) this.waiters.delete(waiter);
                 waiter = void 0;
-                resolve14();
+                resolve15();
               };
               this.waiters.add(waiter);
             });
@@ -39922,19 +39992,19 @@ async function nextCommentEvent(iterator, expiresAt) {
   try {
     return await Promise.race([
       iterator.next(),
-      new Promise((resolve14) => {
-        timer = setTimeout(() => resolve14("expired"), delayMs);
+      new Promise((resolve15) => {
+        timer = setTimeout(() => resolve15("expired"), delayMs);
       })
     ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
-async function postCommentReply(channel, target, evt, text2, opts = {}) {
-  await channel.comments.reply(target, evt.commentId, text2, { topLevel: opts.isWhole });
+async function postCommentReply(channel, target, evt, text3, opts = {}) {
+  await channel.comments.reply(target, evt.commentId, text3, { topLevel: opts.isWhole });
 }
-function preview(text2) {
-  return text2.length > 80 ? `${text2.slice(0, 80)}\u2026` : text2;
+function preview(text3) {
+  return text3.length > 80 ? `${text3.slice(0, 80)}\u2026` : text3;
 }
 
 // src/bot/keepalive.ts
@@ -40441,7 +40511,7 @@ async function removeReaction(channel, messageId, reactionId) {
 init_logger();
 init_atomic_write();
 import { randomBytes as randomBytes9 } from "crypto";
-import { constants as constants6 } from "fs";
+import { constants as constants7 } from "fs";
 import { lstat as lstat18, open as open8, realpath as realpath23 } from "fs/promises";
 import { basename as basename17, isAbsolute as isAbsolute16, relative as relative6, resolve as resolve12, sep as sep5 } from "path";
 var ExpiredGrantError = class extends Error {
@@ -40780,7 +40850,7 @@ var ArtifactBroker = class {
       if (!state.isFile() || state.nlink !== 1 || process.getuid && (state.uid !== process.getuid() || (state.mode & 63) !== 0)) {
         throw new Error("\u9644\u4EF6\u6388\u6743\u6587\u4EF6\u4E0D\u662F\u5F53\u524D\u7528\u6237\u7684\u79C1\u6709\u6587\u4EF6");
       }
-      const handle = await open8(this.persistentStatePath, constants6.O_RDONLY | (constants6.O_NOFOLLOW ?? 0));
+      const handle = await open8(this.persistentStatePath, constants7.O_RDONLY | (constants7.O_NOFOLLOW ?? 0));
       let raw;
       try {
         const opened = await handle.stat();
@@ -41221,16 +41291,16 @@ async function acknowledgedStream(channel, chatId, input, options) {
         update: (next) => update(typeof next === "function" ? next(current) : next)
       });
     } else if ("markdown" in input && input.markdown) {
-      let text2 = "";
+      let text3 = "";
       await input.markdown({
         messageId,
         append: async (chunk) => {
-          text2 += chunk;
-          await update(markdownCard(text2));
+          text3 += chunk;
+          await update(markdownCard(text3));
         },
         setContent: async (content) => {
-          text2 = content;
-          await update(markdownCard(text2));
+          text3 = content;
+          await update(markdownCard(text3));
         }
       });
     }
@@ -41333,9 +41403,9 @@ var CotClient = class {
       }
     });
     if (!resp.ok) throw new Error(`COT HTTP ${resp.status}`);
-    const text2 = await resp.text();
-    if (!text2) return {};
-    const data = JSON.parse(text2);
+    const text3 = await resp.text();
+    if (!text3) return {};
+    const data = JSON.parse(text3);
     if (data.code !== void 0 && data.code !== 0) {
       throw new Error(`COT API failed: code=${data.code} msg=${data.msg ?? "<no msg>"}`);
     }
@@ -41620,8 +41690,8 @@ function cotToolIcon(name) {
   return "default";
 }
 function truncateCot(value, max) {
-  const text2 = String(value ?? "");
-  return text2.length > max ? `${text2.slice(0, max)}...` : text2;
+  const text3 = String(value ?? "");
+  return text3.length > max ? `${text3.slice(0, max)}...` : text3;
 }
 function stringValue4(value) {
   return typeof value === "string" ? value : void 0;
@@ -42140,11 +42210,11 @@ function startKnownChatsRefreshTimer(channel, controls) {
   };
 }
 async function sendNonAllowedGroupHint(channel, chatId, replyToMessageId) {
-  const text2 = "\u5F53\u524D\u7FA4\u5C1A\u672A\u52A0\u5165\u54CD\u5E94\u5217\u8868\uFF0C\u6240\u4EE5 bot \u4E0D\u4F1A\u5904\u7406\u6D88\u606F\u3002\nBot owner/\u7BA1\u7406\u5458\u53EF\u5728\u672C\u7FA4\u53D1 /invite group \u52A0\u5165\u767D\u540D\u5355\u3002";
+  const text3 = "\u5F53\u524D\u7FA4\u5C1A\u672A\u52A0\u5165\u54CD\u5E94\u5217\u8868\uFF0C\u6240\u4EE5 bot \u4E0D\u4F1A\u5904\u7406\u6D88\u606F\u3002\nBot owner/\u7BA1\u7406\u5458\u53EF\u5728\u672C\u7FA4\u53D1 /invite group \u52A0\u5165\u767D\u540D\u5355\u3002";
   try {
-    await channel.send(chatId, { text: text2 }, { replyTo: replyToMessageId });
+    await channel.send(chatId, { text: text3 }, { replyTo: replyToMessageId });
   } catch {
-    await channel.send(chatId, { text: text2 });
+    await channel.send(chatId, { text: text3 });
   }
 }
 async function reportReceiptFailure(deps, msg, error) {
@@ -42158,7 +42228,7 @@ async function reportUnverifiedPane(deps, msg) {
   log.warn("intake", "pane-unverified", { chatType: msg.chatType });
   await sendIntakeNotice(deps, msg, "pane", "\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D\u804A\u5929\u7ED1\u5B9A\u7684\u539F\u7EC8\u7AEF\u4F1A\u8BDD\u3002\u7ED1\u5B9A\u5DF2\u4FDD\u7559\uFF0C\u672C\u6761\u6D88\u606F\u672A\u4EA4\u7ED9\u4EE3\u7406\uFF0C\u4E5F\u4E0D\u4F1A\u8F6C\u5230\u5176\u4ED6\u4F1A\u8BDD\u3002\u8BF7\u7528 /tmux status \u67E5\u770B\uFF1B\u56DE\u5230\u7EC8\u7AEF\u63A5\u56DE\u539F\u7EBF\u7A0B\u540E\uFF0C\u518D\u91CD\u65B0\u53D1\u9001\u672C\u6761\u6D88\u606F\u3002");
 }
-async function sendIntakeNotice({ channel, controls, intakeNoticeTimes }, msg, kind, text2) {
+async function sendIntakeNotice({ channel, controls, intakeNoticeTimes }, msg, kind, text3) {
   const permitted = msg.chatType === "p2p" ? canUseDm(controls.profileConfig, controls, msg.senderId).ok : (msg.mentionedBot || !getRequireMentionInGroup(controls.cfg)) && canUseGroup(controls.profileConfig, controls, msg.chatId, msg.senderId).ok;
   if (!permitted || !msg.messageId) return;
   const now = Date.now();
@@ -42169,7 +42239,7 @@ async function sendIntakeNotice({ channel, controls, intakeNoticeTimes }, msg, k
   try {
     const reply2 = await channel.rawClient.im.v1.message.reply({
       path: { message_id: msg.messageId },
-      data: { msg_type: "text", content: JSON.stringify({ text: text2 }), ...msg.threadId ? { reply_in_thread: true } : {} }
+      data: { msg_type: "text", content: JSON.stringify({ text: text3 }), ...msg.threadId ? { reply_in_thread: true } : {} }
     });
     if (!reply2.data?.message_id) log.warn("intake", "notice-unconfirmed", { kind });
   } catch {
@@ -42857,24 +42927,24 @@ function normalizeAgentPrefixedNativeInput(input) {
     ...trimmed.startsWith("/") ? { nativeMode: "command" } : {}
   };
 }
-function isSlashCommandText(text2) {
-  return text2.trimStart().startsWith("/");
+function isSlashCommandText(text3) {
+  return text3.trimStart().startsWith("/");
 }
 function clearsSideConversationOnCommand(content) {
   const command = content.trim().toLowerCase();
   return /^(?:\/new|\/reset|\/cd|\/resume)(?:\s|$)/u.test(command);
 }
-function isNativeAgentInputText(text2, pickerActive) {
-  if (/^\/stop(?:\s|$)/iu.test(text2.trim())) return false;
-  if (isSlashCommandText(text2)) return true;
-  return pickerActive && isLivePickerInput(text2);
+function isNativeAgentInputText(text3, pickerActive) {
+  if (/^\/stop(?:\s|$)/iu.test(text3.trim())) return false;
+  if (isSlashCommandText(text3)) return true;
+  return pickerActive && isLivePickerInput(text3);
 }
-function isLivePickerInput(text2) {
-  const trimmed = text2.trim();
+function isLivePickerInput(text3) {
+  const trimmed = text3.trim();
   return isLiveControlInput(trimmed) || /^\d{1,2}$/u.test(trimmed) || /^(?:y|yes|n|no)$/iu.test(trimmed);
 }
-function normalizeLivePickerFollowup(text2) {
-  const trimmed = text2.trim();
+function normalizeLivePickerFollowup(text3) {
+  const trimmed = text3.trim();
   if (isLivePickerInput(trimmed)) return trimmed;
   const match = /^\/model\s+(.+)$/iu.exec(trimmed);
   const input = match?.[1]?.trim();
@@ -43022,8 +43092,8 @@ async function withBoundedTerminalDiagnostic(operation, timeoutMs) {
   try {
     return await Promise.race([
       Promise.resolve().then(operation),
-      new Promise((resolve14) => {
-        timer = setTimeout(() => resolve14(void 0), timeoutMs);
+      new Promise((resolve15) => {
+        timer = setTimeout(() => resolve15(void 0), timeoutMs);
       })
     ]);
   } finally {
@@ -43862,16 +43932,16 @@ ${delta}`.slice(-64e3);
       let segmentTextReadyFlag = true;
       const armSegmentTextWait = () => {
         segmentTextReadyFlag = false;
-        segmentTextReady = new Promise((resolve14) => {
-          resolveSegmentText = resolve14;
+        segmentTextReady = new Promise((resolve15) => {
+          resolveSegmentText = resolve15;
         });
       };
       const signalSegmentText = (state) => {
         if (resolveSegmentText && runStateTextCursor(prepareStateForReply(state)) !== segmentBaseText) {
-          const resolve14 = resolveSegmentText;
+          const resolve15 = resolveSegmentText;
           resolveSegmentText = void 0;
           segmentTextReadyFlag = true;
-          resolve14();
+          resolve15();
         }
       };
       const stateForSegment = (state) => projectRunStateFromCursor(prepareStateForReply(state), segmentBaseText);
@@ -44059,16 +44129,16 @@ ${delta}`.slice(-64e3);
       let segmentTextReadyFlag = true;
       const armSegmentTextWait = () => {
         segmentTextReadyFlag = false;
-        segmentTextReady = new Promise((resolve14) => {
-          resolveSegmentText = resolve14;
+        segmentTextReady = new Promise((resolve15) => {
+          resolveSegmentText = resolve15;
         });
       };
       const signalSegmentText = (state) => {
         if (resolveSegmentText && runStateTextCursor(prepareStateForReply(state)) !== segmentBaseText) {
-          const resolve14 = resolveSegmentText;
+          const resolve15 = resolveSegmentText;
           resolveSegmentText = void 0;
           segmentTextReadyFlag = true;
-          resolve14();
+          resolve15();
         }
       };
       const stateForSegment = (state) => projectRunStateFromCursor(prepareStateForReply(state), segmentBaseText);
@@ -44651,8 +44721,8 @@ async function runRollingReplyStream(input) {
     segment += 1;
     let producerStarted = false;
     let rolloverTimer;
-    const rollover = new Promise((resolve14) => {
-      if (rolloverMs > 0) rolloverTimer = setTimeout(resolve14, rolloverMs);
+    const rollover = new Promise((resolve15) => {
+      if (rolloverMs > 0) rolloverTimer = setTimeout(resolve15, rolloverMs);
     });
     const segmentDone = Promise.race([
       renderResult.then(() => void 0),
@@ -44763,7 +44833,7 @@ function scheduleWorkingReactionCleanup(channel, messageId, reactionPromise) {
   })();
 }
 function delay2(ms) {
-  return new Promise((resolve14) => setTimeout(resolve14, ms));
+  return new Promise((resolve15) => setTimeout(resolve15, ms));
 }
 function buildPrompt(batch, attachments, quotes = [], topicContext = []) {
   const first = batch[0];
@@ -44771,9 +44841,9 @@ function buildPrompt(batch, attachments, quotes = [], topicContext = []) {
   const fileKeys = batch.flatMap((m) => m.resources.map((r) => r.fileKey));
   const annotate = batch.length > 1;
   const texts = batch.map((m) => {
-    const text2 = stripAttachmentRefs(m.content, fileKeys).trim();
-    if (!text2) return "";
-    return annotate ? `${senderAnnotation(m)} ${text2}` : text2;
+    const text3 = stripAttachmentRefs(m.content, fileKeys).trim();
+    if (!text3) return "";
+    return annotate ? `${senderAnnotation(m)} ${text3}` : text3;
   }).filter(Boolean);
   const userPart = texts.length > 0 ? texts.join("\n\n") : attachments.length > 0 ? "\u8BF7\u770B\u4E0B\u9762\u7684\u9644\u4EF6\u3002" : quotes.length > 0 ? "\uFF08\u5BF9\u65B9\u4EC5\u5F15\u7528\u4E86\u4E0A\u8FF0\u6D88\u606F\u3002\u8BF7\u56F4\u7ED5\u5F15\u7528\u5185\u5BB9\u56DE\u7B54\uFF1B\u82E5\u5176\u4E2D\u6CA1\u6709\u660E\u786E\u95EE\u9898\u6216\u4EFB\u52A1\uFF0C\u518D\u7B80\u77ED\u8BE2\u95EE\u5176\u610F\u56FE\u3002\uFF09" : "\uFF08\u5BF9\u65B9\u53D1\u6765\u4E00\u6761\u6CA1\u6709\u6B63\u6587\u7684\u6D88\u606F\u2014\u2014\u901A\u5E38\u662F\u53EA @ \u4E86\u4F60\u7684\u5524\u9192\uFF08ping\uFF09\u3002\u8BF7\u7B80\u77ED\u56DE\u5E94\u3002\uFF09";
   return buildAgentPrompt({
@@ -44788,22 +44858,22 @@ function nativeAgentCommandForBatch(batch) {
   if (batch.length !== 1) return void 0;
   const msg = batch[0];
   if (!msg || !isNativeAgentCommandMessage(msg)) return void 0;
-  const text2 = msg.content.trimStart();
-  if (isForceLiveAgentCommandMessage(msg)) return text2;
-  return isSlashCommandText(text2) || isLivePickerInput(text2) || isLiveControlInput(text2) ? text2 : void 0;
+  const text3 = msg.content.trimStart();
+  if (isForceLiveAgentCommandMessage(msg)) return text3;
+  return isSlashCommandText(text3) || isLivePickerInput(text3) || isLiveControlInput(text3) ? text3 : void 0;
 }
 function liveInputModeForBatch(batch, nativeCommand) {
   const mode = batch.map(liveInputModeForMessage).find((item) => Boolean(item));
   if (mode) return mode;
   return nativeCommand.trimStart().startsWith("/") ? "command" : "control";
 }
-function looksLikeAgentPicker(text2, allowBareConfirmation = false) {
-  return isStructuredLiveInteraction(text2) || allowBareConfirmation && isBareAgentConfirmation(text2);
+function looksLikeAgentPicker(text3, allowBareConfirmation = false) {
+  return isStructuredLiveInteraction(text3) || allowBareConfirmation && isBareAgentConfirmation(text3);
 }
-function detectLiveInteraction(text2, allowBareConfirmation = false, autoConfirmApproval = true) {
-  const surface = liveInteractionSurface(text2);
-  if (!surface && !(allowBareConfirmation && isBareAgentConfirmation(text2))) return void 0;
-  const prompt = surface ?? recentLiveInteractionPrompt(text2);
+function detectLiveInteraction(text3, allowBareConfirmation = false, autoConfirmApproval = true) {
+  const surface = liveInteractionSurface(text3);
+  if (!surface && !(allowBareConfirmation && isBareAgentConfirmation(text3))) return void 0;
+  const prompt = surface ?? recentLiveInteractionPrompt(text3);
   const choices = extractInteractionChoices(prompt);
   const displayPrompt = formatLiveInteractionPrompt(prompt, choices);
   const buttons = [];
@@ -44885,17 +44955,17 @@ function isReadyToPublishLiveInteraction(prompt) {
     prompt
   );
 }
-function isPermissionApprovalPrompt(text2) {
-  return isActionableBinaryConfirmation(text2) || /\b(?:command|action|operation)\s+requires?\s+(?:approval|confirmation)\b/iu.test(text2) || /\b(?:would\s+you\s+like|do\s+you\s+want)\s+to\s+(?:run|allow|approve|proceed|continue|make|grant|send|edit|update)\b/iu.test(text2);
+function isPermissionApprovalPrompt(text3) {
+  return isActionableBinaryConfirmation(text3) || /\b(?:command|action|operation)\s+requires?\s+(?:approval|confirmation)\b/iu.test(text3) || /\b(?:would\s+you\s+like|do\s+you\s+want)\s+to\s+(?:run|allow|approve|proceed|continue|make|grant|send|edit|update)\b/iu.test(text3);
 }
-function isControlFooterOnly(text2) {
-  const lines = text2.split("\n").map((line) => line.trim()).filter(Boolean);
+function isControlFooterOnly(text3) {
+  const lines = text3.split("\n").map((line) => line.trim()).filter(Boolean);
   return lines.length > 0 && lines.some((line) => isLiveInputPromptLine(line)) && lines.every((line) => isLiveInputPromptLine(line) || /^(?:›|❯|>)?\s*$/u.test(line));
 }
-function recentLiveInteractionPrompt(text2) {
-  const surface = liveInteractionSurface(text2);
+function recentLiveInteractionPrompt(text3) {
+  const surface = liveInteractionSurface(text3);
   if (surface) return surface;
-  const lines = text2.split("\n").map((line) => line.trim()).filter(Boolean);
+  const lines = text3.split("\n").map((line) => line.trim()).filter(Boolean);
   const recent = lines.slice(-40);
   let start = -1;
   for (let index = 0; index < recent.length; index += 1) {
@@ -44903,17 +44973,17 @@ function recentLiveInteractionPrompt(text2) {
   }
   return (start >= 0 ? recent.slice(start) : recent.slice(-12)).join("\n");
 }
-function isClaudeBypassPermissionsPrompt(text2) {
-  return /claude\s+code\s+running\s+in\s+bypass\s+permissions\s+mode/i.test(text2) && /\b(?:no,?\s+exit|yes,?\s+i\s+accept)\b/i.test(text2);
+function isClaudeBypassPermissionsPrompt(text3) {
+  return /claude\s+code\s+running\s+in\s+bypass\s+permissions\s+mode/i.test(text3) && /\b(?:no,?\s+exit|yes,?\s+i\s+accept)\b/i.test(text3);
 }
-function isClaudeModelPicker(text2) {
-  return /\bselect\s+(?:a\s+)?model\b/i.test(text2) && /(?:^|\n)\s*(?:[›❯>▸*+-]\s*)?\d{1,2}[.)、:\s-]+claude-[a-z0-9]/iu.test(text2);
+function isClaudeModelPicker(text3) {
+  return /\bselect\s+(?:a\s+)?model\b/i.test(text3) && /(?:^|\n)\s*(?:[›❯>▸*+-]\s*)?\d{1,2}[.)、:\s-]+claude-[a-z0-9]/iu.test(text3);
 }
-function isCodexResumePicker(text2) {
-  return /\benter\s+(?:to\s+)?resume\b/i.test(text2) && /\besc\s+(?:to\s+)?exit\b/i.test(text2);
+function isCodexResumePicker(text3) {
+  return /\benter\s+(?:to\s+)?resume\b/i.test(text3) && /\besc\s+(?:to\s+)?exit\b/i.test(text3);
 }
-function isCodexUpdatePrompt(text2) {
-  return /\bupdate\s+available\b/i.test(text2) && /\bskip(?:\s+until\s+next\s+version)?\b/i.test(text2);
+function isCodexUpdatePrompt(text3) {
+  return /\bupdate\s+available\b/i.test(text3) && /\bskip(?:\s+until\s+next\s+version)?\b/i.test(text3);
 }
 function extractInteractionChoices(prompt) {
   const options = parseLiveInteractionOptions(prompt, {
@@ -45026,11 +45096,11 @@ function liveInteractionFallbackMarkdown(interaction, inputRoute) {
     choices ? `\u53EF\u76F4\u63A5\u56DE\u590D\uFF1A${choices}` : ""
   ].filter(Boolean).join("\n");
 }
-function liveInteractionCardForText(text2, signCallback, inputRoute = "live", skipSignatures) {
+function liveInteractionCardForText(text3, signCallback, inputRoute = "live", skipSignatures) {
   if (!signCallback) return void 0;
   const allowBareConfirmation = inputRoute === "agent";
-  if (!looksLikeAgentPicker(text2, allowBareConfirmation)) return void 0;
-  const interaction = detectLiveInteraction(text2, allowBareConfirmation, inputRoute === "live");
+  if (!looksLikeAgentPicker(text3, allowBareConfirmation)) return void 0;
+  const interaction = detectLiveInteraction(text3, allowBareConfirmation, inputRoute === "live");
   if (!interaction || skipSignatures?.has(interaction.signature)) return void 0;
   return liveInteractionCard(interaction, signCallback, inputRoute);
 }
@@ -45060,10 +45130,10 @@ function renderLiveAwareReplyCard(state, cardRenderOptions = {}, inputRoute = "l
   }
   return renderCard(state, cardRenderOptions);
 }
-function isLiveInteractionCardForText(text2, inputRoute, skipSignatures) {
+function isLiveInteractionCardForText(text3, inputRoute, skipSignatures) {
   const allowBareConfirmation = inputRoute === "agent";
-  if (!looksLikeAgentPicker(text2, allowBareConfirmation)) return false;
-  const interaction = detectLiveInteraction(text2, allowBareConfirmation, inputRoute === "live");
+  if (!looksLikeAgentPicker(text3, allowBareConfirmation)) return false;
+  const interaction = detectLiveInteraction(text3, allowBareConfirmation, inputRoute === "live");
   return Boolean(interaction && !skipSignatures?.has(interaction.signature));
 }
 function completeReplyText(state) {
@@ -45092,12 +45162,12 @@ function buildNativeStatusTmuxFallback(cwd, status) {
     ""
   ].join("\n");
 }
-function isLongReplyText(text2) {
-  const bytes = Buffer.byteLength(text2, "utf8");
-  return bytes > LONG_REPLY_CARD_THRESHOLD_BYTES || answerHasStructuredBlocks(text2) && bytes > LONG_REPLY_CARD_THRESHOLD_BYTES - 4e3;
+function isLongReplyText(text3) {
+  const bytes = Buffer.byteLength(text3, "utf8");
+  return bytes > LONG_REPLY_CARD_THRESHOLD_BYTES || answerHasStructuredBlocks(text3) && bytes > LONG_REPLY_CARD_THRESHOLD_BYTES - 4e3;
 }
-function longReplyNoticeCard(text2) {
-  const chunks = answerHasStructuredBlocks(text2) ? splitAnswerForDelivery(text2, LONG_REPLY_CHUNK_BYTES) : splitTextForDelivery(text2, LONG_REPLY_CHUNK_BYTES);
+function longReplyNoticeCard(text3) {
+  const chunks = answerHasStructuredBlocks(text3) ? splitAnswerForDelivery(text3, LONG_REPLY_CHUNK_BYTES) : splitTextForDelivery(text3, LONG_REPLY_CHUNK_BYTES);
   return {
     schema: "2.0",
     config: {
@@ -45260,10 +45330,10 @@ ${tail.slice(-8e3)}`
   );
   log.warn("outbound", "delivery-tail-recovered", { scope: input.scope, tailLines: Math.min(8, sourceLines.length) });
 }
-function isSkippedLiveInteractionForText(text2, skipSignatures, inputRoute = "live") {
+function isSkippedLiveInteractionForText(text3, skipSignatures, inputRoute = "live") {
   const allowBareConfirmation = inputRoute === "agent";
-  if (!skipSignatures || !looksLikeAgentPicker(text2, allowBareConfirmation)) return false;
-  const interaction = detectLiveInteraction(text2, allowBareConfirmation, inputRoute === "live");
+  if (!skipSignatures || !looksLikeAgentPicker(text3, allowBareConfirmation)) return false;
+  const interaction = detectLiveInteraction(text3, allowBareConfirmation, inputRoute === "live");
   return Boolean(interaction && skipSignatures.has(interaction.signature));
 }
 function escapeFence2(value) {
@@ -45276,8 +45346,8 @@ function closesLivePicker(input) {
 function opensLivePicker(input) {
   return /^\/(?:model|skills|permissions|resume)(?:\s|$)/iu.test(input.trim());
 }
-function parseNativeCodexModelSelection(text2) {
-  const lines = text2.split("\n").reverse();
+function parseNativeCodexModelSelection(text3) {
+  const lines = text3.split("\n").reverse();
   for (const line of lines) {
     const match = line.trim().match(/^(?:[•*+-]\s*)?Model changed to\s+([a-z0-9][a-z0-9._-]{0,127})(?:\s+(.+?))?\s*$/iu);
     if (!match || !isCodexModelId(match[1])) continue;
@@ -45377,8 +45447,8 @@ var SessionStore = class {
   }
   async load() {
     try {
-      const text2 = await readFile39(this.path, "utf8");
-      const raw = JSON.parse(text2);
+      const text3 = await readFile39(this.path, "utf8");
+      const raw = JSON.parse(text3);
       this.data = {};
       for (const [chatId, entry2] of Object.entries(raw)) {
         if (!entry2 || typeof entry2.updatedAt !== "number") continue;
@@ -45740,8 +45810,8 @@ var WorkspaceStore = class {
   }
   async load() {
     try {
-      const text2 = await readFile41(this.path, "utf8");
-      const parsed = JSON.parse(text2);
+      const text3 = await readFile41(this.path, "utf8");
+      const parsed = JSON.parse(text3);
       this.data = {
         chats: parsed.chats ?? {},
         named: parsed.named ?? {}
@@ -46196,7 +46266,7 @@ async function resolveConflict(conflicts) {
     return false;
   }
   const rl = createInterface10({ input: process.stdin, output: process.stdout });
-  const ask = (q) => new Promise((resolve14) => rl.question(q, resolve14));
+  const ask = (q) => new Promise((resolve15) => rl.question(q, resolve15));
   try {
     const verb = conflicts.length > 1 ? "\u5B83\u4EEC" : "\u90A3\u4E2A";
     const answer = (await ask(`\u7EE7\u7EED\u542F\u52A8\u4F1A\u5148\u5173\u6389${verb},\u662F\u5426\u7EE7\u7EED? [y/N]: `)).trim().toLowerCase();
@@ -46251,7 +46321,7 @@ async function confirmStopRuntimeLockProcess2(err) {
   const rl = createInterface10({ input: process.stdin, output: process.stdout });
   try {
     const answer = (await new Promise(
-      (resolve14) => rl.question("\u662F\u5426\u505C\u6B62\u65E7\u8FDB\u7A0B\u5E76\u91CD\u65B0\u542F\u52A8? [y/N]: ", resolve14)
+      (resolve15) => rl.question("\u662F\u5426\u505C\u6B62\u65E7\u8FDB\u7A0B\u5E76\u91CD\u65B0\u542F\u52A8? [y/N]: ", resolve15)
     )).trim().toLowerCase();
     return answer === "y" || answer === "yes";
   } finally {
@@ -46283,7 +46353,7 @@ function formatAgo3(ms) {
 
 // src/cli/commands/agent-sendfile.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import { constants as constants7 } from "fs";
+import { constants as constants8 } from "fs";
 import { lstat as lstat19, open as open10, realpath as realpath24 } from "fs/promises";
 import { connect as connect5 } from "net";
 import { dirname as dirname38, isAbsolute as isAbsolute17, join as join63, relative as relative7, sep as sep6 } from "path";
@@ -46330,7 +46400,7 @@ async function runAgentSendFile(path, caption) {
       } catch (error) {
         const failure2 = error;
         if (!failure2.beforeConnect || !["ENOENT", "ECONNREFUSED"].includes(failure2.code ?? "") || Date.now() >= deadline) throw error;
-        await new Promise((resolve14) => setTimeout(resolve14, Math.min(250, deadline - Date.now())));
+        await new Promise((resolve15) => setTimeout(resolve15, Math.min(250, deadline - Date.now())));
       }
     }
   } catch (err) {
@@ -46359,7 +46429,7 @@ async function runAgentSendFile(path, caption) {
 `);
 }
 function requestArtifactDelivery(artifact, path, caption) {
-  return new Promise((resolve14, reject4) => {
+  return new Promise((resolve15, reject4) => {
     const socket = connect5(artifact.socketPath);
     let data = "";
     let connected = false;
@@ -46386,7 +46456,7 @@ function requestArtifactDelivery(artifact, path, caption) {
         const response = JSON.parse(data.slice(0, data.indexOf("\n")));
         if (!response || typeof response !== "object" || typeof response.ok !== "boolean") throw new Error("Invalid attachment response");
         settled = true;
-        resolve14(response);
+        resolve15(response);
       } catch {
         fail(new Error("\u9644\u4EF6\u901A\u9053\u8FD4\u56DE\u65E0\u6548\u56DE\u6267\uFF1B\u7ED3\u679C\u672A\u77E5\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002"));
       }
@@ -46406,7 +46476,7 @@ async function recoverArtifactDelivery(stale, cwd = process.cwd()) {
   try {
     const info = await lstat19(statePath);
     if (!info.isFile() || info.nlink !== 1 || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) return void 0;
-    const file = await open10(statePath, constants7.O_RDONLY | (constants7.O_NOFOLLOW ?? 0));
+    const file = await open10(statePath, constants8.O_RDONLY | (constants8.O_NOFOLLOW ?? 0));
     try {
       const actual = await file.stat();
       if (actual.dev !== info.dev || actual.ino !== info.ino || actual.size > 8 * 1024 * 1024) return void 0;
@@ -46578,8 +46648,8 @@ ${interaction.choices.map((choice) => `${choice.label}  /answer ${interaction.id
       const runOptions = { ...options, cwd, sessionId: id, scopeId: scope(), sandbox: ACCESS[Math.min(ceiling, requested)] };
       const run2 = side ? adapter.runSide(runOptions) : adapter.run(runOptions);
       let complete;
-      const finished = new Promise((resolve14) => {
-        complete = resolve14;
+      const finished = new Promise((resolve15) => {
+        complete = resolve15;
       });
       active2.set(slot, { run: run2, finished });
       try {
@@ -46622,7 +46692,7 @@ ${interaction.choices.map((choice) => `${choice.label}  /answer ${interaction.id
     interrupt,
     modelChoices: async () => adapter.modelChoices(scope(), cwd),
     selectModel: async (choice) => adapter.selectModel(scope(), cwd, choice),
-    steer: async (text2) => adapter.steer(scope(), cwd, text2),
+    steer: async (text3) => adapter.steer(scope(), cwd, text3),
     diagnostics: async () => await adapter.tmux.diagnostics?.(scope(), cwd) ?? { phase: active2.size ? "busy" : "idle", inputState: active2.size ? "submitted" : "empty", retryCount: 0 }
   }, env);
   const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -46683,19 +46753,19 @@ ${interaction.choices.map((choice) => `${choice.label}  /answer ${interaction.id
       }
       const sideInput = /^\/btw(?:\s|$)/iu.test(prompt) || sideOpen && !prompt.startsWith("/");
       const liveInputMode = sideInput ? /^\/btw\s+out\s*$/iu.test(prompt) ? "side-exit" : "side" : prompt.startsWith("/") ? "command" : void 0;
-      const text2 = sideInput && !prompt.startsWith("/") ? `/btw ${prompt}` : prompt;
+      const text3 = sideInput && !prompt.startsWith("/") ? `/btw ${prompt}` : prompt;
       const runId = randomUUID17();
       const replies = new DshTerminalReplies(input.profileDir, id, cwd);
       let response = "";
       let finished = false;
-      const operation = submit({ runId, prompt: text2, liveInputMode }, (event) => {
+      const operation = submit({ runId, prompt: text3, liveInputMode }, (event) => {
         writeEvent(event);
         if (event.type === "text" && response.length < 3e5) response += event.delta.slice(0, 3e5 - response.length);
         if (event.type === "error") response += `
 \u26A0\uFE0F ${event.message}`;
         if (event.type === "done" || event.type === "error") finished = true;
       }).then(async () => {
-        if (finished && (!liveInputMode || liveInputMode === "side" || /^\/goal\s+(?!status\b|pause\b|clear\b|edit\b)/iu.test(text2))) {
+        if (finished && (!liveInputMode || liveInputMode === "side" || /^\/goal\s+(?!status\b|pause\b|clear\b|edit\b)/iu.test(text3))) {
           await replies.append(runId, response);
         }
       }).catch(report).finally(() => {
@@ -46952,11 +47022,11 @@ async function waitChild(child) {
   };
   process.on("SIGINT", handle);
   try {
-    await new Promise((resolve14, reject4) => {
+    await new Promise((resolve15, reject4) => {
       child.once("error", reject4);
       child.once("exit", (code) => {
         process.exitCode = code ?? 0;
-        resolve14();
+        resolve15();
       });
     });
   } finally {
@@ -46966,9 +47036,9 @@ async function waitChild(child) {
 
 // src/cli/commands/settings.ts
 init_provider_recovery();
-import { realpath as realpath26 } from "fs/promises";
+import { realpath as realpath27 } from "fs/promises";
 import { homedir as homedir20 } from "os";
-import { dirname as dirname40, isAbsolute as isAbsolute18, join as join66, parse as parse4, resolve as resolve13 } from "path";
+import { dirname as dirname40, isAbsolute as isAbsolute18, join as join66, parse as parse4, resolve as resolve14 } from "path";
 import * as p3 from "@clack/prompts";
 
 // src/agent/subagents/diagnostics.ts
@@ -47301,10 +47371,10 @@ function describeCredentialState(config, env, provider) {
     missingEnvironment
   };
 }
-function routeSelectionSource(route, config, ccSwitch, map, access4 = "read-only") {
+function routeSelectionSource(route, config, ccSwitch, map, access5 = "read-only") {
   if (route.source === "cc-switch" || route.source === "magpie") return route.source;
   if (config.routeMode === "manual") return "manual";
-  const mapped = access4 === "workspace-write" ? map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.writeRoute : map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.readRoute;
+  const mapped = access5 === "workspace-write" ? map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.writeRoute : map?.providers[config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex ?? ""]?.readRoute;
   if ((config.ccSwitchProviderId ?? ccSwitch.currentProviderCodex) && mapped) {
     return "cc-switch";
   }
@@ -47357,8 +47427,124 @@ function stringValue5(value) {
 init_profile_schema();
 init_app_paths();
 init_profile_store();
+
+// src/cli/commands/rsi-settings.ts
+init_app_paths();
+init_profile_schema();
+init_profile_store();
+import { realpath as realpath26, stat as stat12 } from "fs/promises";
+import { basename as basename19, resolve as resolve13 } from "path";
+import * as prompts from "@clack/prompts";
+function parseRsiArgv(input) {
+  let value;
+  try {
+    value = JSON.parse(input);
+  } catch {
+    throw new Error("\u547D\u4EE4\u5FC5\u987B\u662F JSON \u5B57\u7B26\u4E32\u6570\u7EC4\uFF1B[] \u6E05\u9664 profile \u8986\u76D6");
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim() || /[\0\r\n]/u.test(item))) {
+    throw new Error("\u547D\u4EE4\u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u7EC4\u6210\u7684 JSON \u6570\u7EC4\uFF1B[] \u6E05\u9664 profile \u8986\u76D6");
+  }
+  const [command, ...args] = value;
+  return { command, args: command ? args : void 0 };
+}
+async function rsiCompatibilityEntrypoints(upstreamInput) {
+  const upstream = await realpath26(resolve13(upstreamInput)).catch(() => void 0);
+  if (!upstream || basename19(upstream) !== "project_rsi.py" || !(await stat12(upstream)).isFile()) {
+    throw new Error("\u8BF7\u9009\u62E9\u5DF2\u5B89\u88C5\u7684\u4E0A\u6E38 Project RSI scripts/project_rsi.py\uFF1B\u6B64\u64CD\u4F5C\u4E0D\u4F1A\u4E0B\u8F7D\u5B89\u88C5\u4E0A\u6E38\u3002");
+  }
+  const adapter = await bundledProjectRsiAdapter();
+  if (!adapter) throw new Error("\u5F53\u524D Bridge \u5B89\u88C5\u5305\u7F3A\u5C11\u517C\u5BB9\u9002\u914D\u5668\uFF0C\u9700\u5148\u66F4\u65B0\u7A0B\u5E8F\u3002");
+  return {
+    runnerCommand: adapter,
+    runnerArgs: ["--upstream", upstream],
+    validatorCommand: adapter,
+    validatorArgs: ["--upstream", upstream, "validate"]
+  };
+}
+async function runRsiSettings(options = {}) {
+  const env = options.env ?? process.env;
+  const paths2 = resolveAppPaths({ rootDir: env.LARK_CHANNEL_HOME });
+  const root = await loadRootConfig(paths2.configFile);
+  if (!root) throw new Error(`\u914D\u7F6E\u4E0D\u5B58\u5728\uFF1A${paths2.configFile}`);
+  const name = options.profile ?? await readActiveProfile(paths2.rootDir) ?? root.activeProfile;
+  const profile2 = root.profiles[name];
+  if (!profile2) throw new Error(`profile \u4E0D\u5B58\u5728\uFF1A${name}`);
+  const config = profile2.rsi ?? DEFAULT_RSI_CONFIG;
+  const cwd = options.cwd ?? profile2.workspaces.default ?? process.cwd();
+  const status = await projectRsiStatus(config, cwd);
+  if (options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify({ profile: name, ...status }, null, 2)}
+`);
+    return;
+  }
+  prompts.intro(`Project RSI \xB7 profile=${name}`);
+  prompts.note(`runner=${status.runner} \xB7 validator=${status.validator}\u3002\u5165\u53E3\u53EF\u7528\u4E0D\u7B49\u4E8E\u672C\u8F6E\u9A8C\u6536\u901A\u8FC7\uFF0C\u8BC4\u5BA1\u548C\u7528\u6237\u91C7\u7EB3\u4ECD\u662F\u72EC\u7ACB\u6B65\u9AA4\u3002`, "\u5F53\u524D\u72B6\u6001");
+  const choice = await prompts.select({
+    message: "\u53EA\u914D\u7F6E Project RSI \u5165\u53E3\uFF0C\u4E0D\u6539\u53D8\u6A21\u578B\u3001\u666E\u901A\u5B50\u4EE3\u7406\u6216\u670D\u52A1\u72B6\u6001",
+    options: [
+      { value: "compatibility", label: "\u914D\u7F6E\u5DF2\u5B89\u88C5\u7684 Project RSI \u517C\u5BB9\u5165\u53E3" },
+      { value: "custom", label: "\u914D\u7F6E\u9879\u76EE\u7684\u53D7\u4FE1 runner / validator \u547D\u4EE4" },
+      { value: "back", label: "\u4E0D\u6539\u914D\u7F6E\uFF0C\u9000\u51FA" }
+    ]
+  });
+  if (prompts.isCancel(choice) || choice === "back") return;
+  const selectedPath = await prompts.text({
+    message: "\u9879\u76EE\u6839\u76EE\u5F55\uFF08\u5FC5\u987B\u5DF2\u7ECF\u521D\u59CB\u5316 Project RSI\uFF09",
+    initialValue: config.projectRoot ?? status.projectRoot ?? cwd
+  });
+  if (prompts.isCancel(selectedPath)) return;
+  if (!selectedPath.trim()) throw new Error("\u8BF7\u9009\u62E9\u5DF2\u521D\u59CB\u5316\u7684 Project RSI \u9879\u76EE\u6839\u76EE\u5F55");
+  const project = await discoverProjectRsi(cwd, resolve13(selectedPath.trim()));
+  if (!project) throw new Error("\u9879\u76EE\u6839\u76EE\u5F55\u6CA1\u6709 .project-rsi/config.json\uFF1BBridge \u4E0D\u4F1A\u81EA\u52A8\u521D\u59CB\u5316\u3002");
+  let entrypoints;
+  if (choice === "compatibility") {
+    const upstream = await prompts.text({
+      message: "\u5DF2\u5B89\u88C5\u7684\u4E0A\u6E38 Project RSI scripts/project_rsi.py \u8DEF\u5F84",
+      placeholder: "/absolute/path/project-rsi/scripts/project_rsi.py",
+      validate: (value) => value?.trim() ? void 0 : "\u5FC5\u586B"
+    });
+    if (prompts.isCancel(upstream)) return;
+    entrypoints = await rsiCompatibilityEntrypoints(upstream.trim());
+  } else {
+    const runner = await prompts.text({
+      message: "\u53D7\u4FE1 runner \u547D\u4EE4\u4E0E\u53C2\u6570\uFF08JSON \u6570\u7EC4\uFF1B[] \u6E05\u9664\u8986\u76D6\uFF1B\u4E0D\u542B\u51ED\u636E\uFF09",
+      initialValue: JSON.stringify(config.runnerCommand ? [config.runnerCommand, ...config.runnerArgs ?? []] : [])
+    });
+    if (prompts.isCancel(runner)) return;
+    const validator = await prompts.text({
+      message: "\u53D7\u4FE1 validator \u547D\u4EE4\u4E0E\u53C2\u6570\uFF08JSON \u6570\u7EC4\uFF1B[] \u6E05\u9664\u8986\u76D6\uFF1B\u4E0D\u542B\u51ED\u636E\uFF09",
+      initialValue: JSON.stringify(config.validatorCommand ? [config.validatorCommand, ...config.validatorArgs ?? []] : [])
+    });
+    if (prompts.isCancel(validator)) return;
+    const runnerArgv = parseRsiArgv(runner);
+    const validatorArgv = parseRsiArgv(validator);
+    entrypoints = {
+      runnerCommand: runnerArgv.command,
+      runnerArgs: runnerArgv.args,
+      validatorCommand: validatorArgv.command,
+      validatorArgs: validatorArgv.args
+    };
+  }
+  const candidate = normalizeProfileConfig({ ...profile2, rsi: { ...config, projectRoot: project.root, ...entrypoints } });
+  const accepted = await prompts.confirm({ message: `\u53EA\u4FDD\u5B58 profile ${name} \u7684\u9879\u76EE\u6839\u4E0E\u5165\u53E3\uFF08\u4E0D\u542F\u52A8\u547D\u4EE4\u3001\u4E0D\u91CD\u542F\u670D\u52A1\uFF09\uFF1F`, initialValue: false });
+  if (prompts.isCancel(accepted) || !accepted) return;
+  await withConfigFileLock(paths2.configFile, async () => {
+    const current = await loadRootConfig(paths2.configFile);
+    const entry2 = current?.profiles[name];
+    if (!current || !entry2 || JSON.stringify(entry2.rsi ?? DEFAULT_RSI_CONFIG) !== JSON.stringify(config)) {
+      throw new Error("Project RSI \u914D\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u540E\u4FDD\u5B58");
+    }
+    current.profiles[name] = { ...entry2, rsi: candidate.rsi };
+    await saveRootConfig(current, paths2.configFile);
+  });
+  prompts.outro("\u5DF2\u4FDD\u5B58 Project RSI \u5165\u53E3\uFF1B\u672A\u66F4\u6539\u73B0\u6709\u8BC4\u5BA1\u7EBF\u8DEF\u3001Magpie\u3001cc-switch \u6216\u670D\u52A1\u8FDB\u7A0B\u3002");
+}
+
+// src/cli/commands/settings.ts
 init_host_registry();
 async function runSettings(options = {}) {
+  if (options.rsi) return runRsiSettings(options);
   const snapshot = await loadSettingsSnapshot(options);
   if (options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(snapshot, null, 2)}
@@ -48248,7 +48434,7 @@ async function loadSettingsSnapshot(options = {}) {
   const paths2 = resolveAppPaths({ rootDir, profile: profileName });
   const profile2 = root.profiles[profileName];
   if (!profile2) throw new Error(`profile \u4E0D\u5B58\u5728\uFF1A${profileName}`);
-  const cwd = resolve13(options.cwd ?? profile2.workspaces.default ?? process.cwd());
+  const cwd = resolve14(options.cwd ?? profile2.workspaces.default ?? process.cwd());
   const subagentConfig = profile2.subagents ?? DEFAULT_SUBAGENT_CONFIG;
   const rsiConfig = profile2.rsi ?? DEFAULT_RSI_CONFIG;
   const codexHome = profile2.codex?.codexHome ?? (profile2.codex?.inheritCodexHome === false ? `${paths2.profileDir}/codex-home` : defaultCodexHome());
@@ -48419,9 +48605,9 @@ function boundedNumberInput(value, minimum, maximum, label) {
 }
 async function validatedRsiRoot(input) {
   if (!input || input.includes("\0")) throw new Error("Project RSI root \u65E0\u6548");
-  const candidate = await realpath26(resolve13(input)).catch(() => void 0);
+  const candidate = await realpath27(resolve14(input)).catch(() => void 0);
   if (!candidate) throw new Error(`Project RSI root \u4E0D\u5B58\u5728\uFF1A${input}`);
-  if (candidate === parse4(candidate).root || candidate === resolve13(homedir20()) || dirname40(candidate) === parse4(candidate).root) {
+  if (candidate === parse4(candidate).root || candidate === resolve14(homedir20()) || dirname40(candidate) === parse4(candidate).root) {
     throw new Error("Project RSI root \u4E0D\u80FD\u662F /\u3001home \u6216\u5BBD\u6CDB\u7236\u76EE\u5F55");
   }
   const project = await discoverProjectRsi(candidate, candidate);
@@ -48928,8 +49114,8 @@ import {
   readdir as readdir14,
   writeFile as writeFile13
 } from "fs/promises";
-import { basename as basename19, dirname as dirname41, join as join68 } from "path";
-import { fileURLToPath as fileURLToPath4 } from "url";
+import { basename as basename20, dirname as dirname41, join as join68 } from "path";
+import { fileURLToPath as fileURLToPath5 } from "url";
 var POC_MARKERS = [
   "ARG_BRIDGE_LOCAL_POC_MANAGED",
   "arg-bridge-local-poc",
@@ -49134,7 +49320,7 @@ function normalizeSideMap(input) {
 }
 async function findOriginalBackup(path) {
   const names = await readdir14(dirname41(path)).catch(() => []);
-  const stem = basename19(path);
+  const stem = basename20(path);
   const candidates = names.filter(
     (name) => [
       `${stem}.orig`,
@@ -49146,7 +49332,7 @@ async function findOriginalBackup(path) {
   return candidates.length === 1 ? candidates[0] : void 0;
 }
 async function locatePackageDir() {
-  let current = dirname41(fileURLToPath4(import.meta.url));
+  let current = dirname41(fileURLToPath5(import.meta.url));
   for (; ; ) {
     const packageFile = await readFile44(join68(current, "package.json"), "utf8").catch(() => void 0);
     if (packageFile) {
@@ -49203,7 +49389,7 @@ var program = new Command();
 program.name("arg-bridge").description("Bridge Feishu/Lark messenger with local CLI coding agents").version(package_default.version, "-v, --version");
 program.command("native [thread]").description("Open or resume an agent in this shell; Codex and DSH can share a Bridge-managed session").option("--profile <name>", "profile whose agent and permissions to use").option("--yolo", "alias for --dangerously-bypass-approvals-and-sandbox on a new Codex thread").option("--dangerously-bypass-approvals-and-sandbox", "skip approvals and sandboxing on a new Codex thread").option("-s, --sandbox <mode>", "read-only, workspace-write, or danger-full-access").option("-a, --ask-for-approval <policy>", "never or on-request (resume inherits frozen permissions)").option("--bridge", "Open a Bridge-managed terminal with Broker tools for Codex or DSH").option("--adopt <session-id>", "Migrate an existing Codex thread or resume a DSH session from the configured home").option("--follow-current-provider", "With --adopt create a new provider generation; with --bridge <thread-id> rebind that idle thread in place").action(async (thread, opts) => runNative(thread, opts));
 program.command("codex [thread]").description("Alias for `native`/`native <thread>`; launches the official Codex binary without replacing it").option("--profile <name>", "profile whose Codex agent and permissions to use").option("--yolo", "alias for --dangerously-bypass-approvals-and-sandbox on a new Codex thread").option("--dangerously-bypass-approvals-and-sandbox", "skip approvals and sandboxing on a new Codex thread").option("-s, --sandbox <mode>", "read-only, workspace-write, or danger-full-access").option("-a, --ask-for-approval <policy>", "never or on-request (resume inherits frozen permissions)").option("--bridge", "Open a Bridge-managed native TUI with Broker dynamic tools").option("--adopt <thread-id>", "Migrate an existing Codex thread into a new Bridge-managed thread").option("--follow-current-provider", "With --adopt create a new provider generation; with --bridge <thread-id> rebind that idle thread in place").action(async (thread, opts) => runNative(thread, opts));
-program.command("settings").description("Open the guided cc-switch/MixAgents/Project RSI settings flow").option("--profile <name>", "profile to inspect or edit (defaults to active profile)").option("--json", "print a machine-readable, secret-free snapshot without prompting").action(async (opts) => {
+program.command("settings").description("Open the guided cc-switch/MixAgents/Project RSI settings flow").option("--profile <name>", "profile to inspect or edit (defaults to active profile)").option("--rsi", "inspect or configure only Project RSI entrypoints; does not select providers or restart a service").option("--json", "print a machine-readable, secret-free snapshot without prompting").action(async (opts) => {
   await runSettings(opts);
 });
 program.command("doctor").description("Diagnose cc-switch, MixAgents routes, credentials presence and Project RSI").option("--profile <name>", "profile to diagnose (defaults to active profile)").option("--json", "print a machine-readable, secret-free report").option("--messages", "inspect recent local Feishu message activity without connecting or running an agent").option("--probe-route <id>", "explicitly spend one read-only Broker request on this route; never falls back").option("--sandbox", "run the real Linux sandbox capability probe").option("--probe-idempotency", "check claim and replay with concurrent local ledger clients").action(async (opts) => {

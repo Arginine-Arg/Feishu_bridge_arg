@@ -72,6 +72,7 @@ import {
 import {
   discoverProjectRsi,
   latestRsiRun,
+  projectRsiDraftGuide,
   runUpstreamRsi,
   runUpstreamValidator,
   verifyFreshRsiRun,
@@ -1758,6 +1759,7 @@ export class StructuredAdapter implements AgentAdapter {
   }): Promise<{
     ok: boolean;
     reason?: string;
+    unavailable?: boolean;
     runId?: string;
     runDir?: string;
     reviewPath?: string;
@@ -1779,42 +1781,41 @@ export class StructuredAdapter implements AgentAdapter {
       if (config.projectRoot) throw new Error(`Project RSI 根目录未初始化或不存在：${config.projectRoot}`);
       return { ok: true };
     }
+    const relativeCwd = relative(project.root, await realpath(input.cwd));
+    if (relativeCwd === '..' || relativeCwd.startsWith(`..${sep}`) || isAbsolute(relativeCwd)) {
+      return { ok: false, unavailable: true, reason: '任务不在已配置的 Project RSI 项目内；未运行任何验收命令。' };
+    }
     let result = await verifyFreshRsiRun(project, turnContext);
     if (!result.ok) {
-      const latest = await latestRsiRun(project);
-      if (latest && latest.manifestMtimeMs >= input.turnStartedAt && !latest.validatorPassed) {
+      let latest = await latestRsiRun(project, turnContext);
+      if (!latest) {
+        const runner = await runUpstreamRsi(project, input.prompt, config, turnContext, input.signal);
+        latest = await latestRsiRun(project, turnContext);
+        if (!runner.ok) {
+          return {
+            ok: false,
+            unavailable: runner.unavailable || !runner.attempted,
+            reason: `Project RSI runner 未成功：${runner.reason}`,
+            ...(latest ? { runDir: latest.dir } : {}),
+          };
+        }
+        result = await verifyFreshRsiRun(project, turnContext);
+      }
+      if (!result.ok && latest) {
         const validation = await runUpstreamValidator(project, latest, config, input.signal);
         if (!validation.ok) {
           return {
             ok: false,
+            unavailable: validation.unavailable,
             reason: `Project RSI validator 未通过：${validation.reason}`,
             runDir: latest.dir,
           };
         }
         result = await verifyFreshRsiRun(project, turnContext);
-      } else {
-        const runner = await runUpstreamRsi(
-          project,
-          input.prompt,
-          config,
-          { threadId: input.threadId, taskHash },
-          input.signal,
-        );
-        if (runner.attempted) {
-          if (!runner.ok) {
-            const latestAfterRunner = await latestRsiRun(project);
-            return {
-              ok: false,
-              reason: `Project RSI runner 未成功：${runner.reason}`,
-              ...(latestAfterRunner ? { runDir: latestAfterRunner.dir } : {}),
-            };
-          }
-          result = await verifyFreshRsiRun(project, turnContext);
-        }
       }
     }
     if (!result.ok) {
-      const latest = await latestRsiRun(project);
+      const latest = await latestRsiRun(project, turnContext);
       return {
         ok: false,
         reason:
@@ -1828,16 +1829,17 @@ export class StructuredAdapter implements AgentAdapter {
       cwd: project.root,
       ...(result.runId ? { threadId: result.runId } : {}),
     });
-    input.emit(textEvent(`Project RSI gate：PASS（run=${result.runId}，validator receipt 已验证）\n`));
     const review = await this.runRsiReview(project.root, result.runDir!, input.signal, input.emit);
     if (!review.ok) {
       return {
         ok: false,
+        unavailable: true,
         reason: `Project RSI reviewer 未通过：${review.reason}`,
         runId: result.runId,
         runDir: result.runDir!,
       };
     }
+    input.emit(textEvent(`Project RSI gate：PASS（run=${result.runId}，validator receipt 与只读评审已完成；未采纳提案）\n`));
     return {
       ok: true,
       runId: result.runId,
@@ -1884,7 +1886,8 @@ export class StructuredAdapter implements AgentAdapter {
         reason: `reviewer 未运行：${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    if (resolved.kind !== 'mixagents' || !resolved.backend || !resolved.route) {
+    if (resolved.kind !== 'mixagents' || !resolved.backend || !resolved.route?.available) {
+      await resolved.backend?.closeBackend?.().catch(() => {});
       return { ok: false, reason: '没有可用的 MixAgents read route' };
     }
     if (reviewerConfig.privateWorkspaceLocalOnly !== false) {
@@ -1970,7 +1973,7 @@ export class StructuredAdapter implements AgentAdapter {
       signal: input.signal,
     });
     const rounds: Array<Record<string, unknown>> = [];
-    for (let round = 1; !gate.ok && round <= config.maxRepairRounds; round += 1) {
+    for (let round = 1; !gate.ok && !gate.unavailable && round <= config.maxRepairRounds; round += 1) {
       if (input.signal.aborted) throw new Error('Project RSI repair loop aborted');
       const startedAt = Date.now();
       attemptStartedAt = startedAt;
@@ -1992,6 +1995,9 @@ export class StructuredAdapter implements AgentAdapter {
       const repairOptions: AgentRunOptions = {
         ...input.payload,
         prompt: repairPrompt,
+        ...(input.target instanceof CodexStructuredSession ? { rsiDraftGuide: await projectRsiDraftGuide(input.cwd, config, {
+          threadId: input.threadId, taskHash: createHash('sha256').update(input.prompt).digest('hex'), turnStartedAt: attemptStartedAt,
+        }).catch(() => undefined) } : {}),
         ...(input.target instanceof DshStructuredSession ? { liveInputMode: undefined, brokerWriteAuthorization: undefined } : {}),
       };
       try {
@@ -2034,7 +2040,9 @@ export class StructuredAdapter implements AgentAdapter {
         await this.writeRsiRepairEvidence(gate.runDir, rounds, gate.reason);
       }
       throw new Error(
-        `Project RSI gate 在 ${config.maxRepairRounds} 轮修复后仍未通过：${gate.reason ?? 'unknown reason'}`,
+        gate.unavailable
+          ? `Project RSI 验收未完成，未自动重试任务：${gate.reason}。用 arg-bridge settings --rsi 检查当前 profile 的入口与评审配置。已产生的改动没有被回滚。`
+          : `Project RSI 验收未通过：${gate.reason ?? 'unknown reason'}`,
       );
     }
     if (gate.runDir && rounds.length > 0) {
@@ -2769,6 +2777,11 @@ export class StructuredAdapter implements AgentAdapter {
         const payload = {
           ...options,
           prompt: target instanceof RemoteDshPaneSession && writeAuthorization ? `arg-bridge-write --workspace "${writeAuthorization.workspace}" --task ${prompt}` : prompt,
+          ...(!side && !options.liveInputMode && target instanceof CodexStructuredSession && options.cwd ? {
+            rsiDraftGuide: await projectRsiDraftGuide(options.cwd, await this.currentRsiConfig(), {
+              threadId: target.id, taskHash: createHash('sha256').update(options.prompt).digest('hex'), turnStartedAt,
+            }).catch(() => undefined),
+          } : {}),
           ...(this.id === 'dsh' && writeAuthorization ? { brokerWriteAuthorization: writeAuthorization } : {}),
           ...(side
             ? { liveInputMode: undefined, sandbox: 'read-only' as const }

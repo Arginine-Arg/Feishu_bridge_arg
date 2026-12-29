@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { access, lstat, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnProcess } from '../platform/spawn';
 import { redactSecrets } from '../agent/subagents/mcp-client';
 import type { RsiConfig } from '../config/profile-schema';
@@ -56,6 +58,30 @@ export interface RsiTurnContext {
   threadId?: string;
   turnId?: string;
   taskHash?: string;
+}
+
+export async function projectRsiDraftGuide(cwd: string, config: RsiConfig, context: Required<Pick<RsiTurnContext, 'threadId' | 'taskHash' | 'turnStartedAt'>>): Promise<string | undefined> {
+  if (config.mode === 'off') return undefined;
+  const project = await discoverProjectRsi(cwd, config.projectRoot);
+  if (!project || !isWithin(project.root, await realpath(cwd)) ||
+    !(config.runnerCommand ?? project.config.runner?.command ?? project.config.runner?.path)) return undefined;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(context.threadId) || !/^[a-f0-9]{64}$/u.test(context.taskHash)) return undefined;
+  const draft = `.project-rsi/bridge-drafts/${context.threadId}/${context.taskHash}/`;
+  return [
+    '[Arg-Bridge controller: Project RSI evidence handoff, not user approval]',
+    JSON.stringify({ projectRoot: project.root, ...context, draft }),
+    'For a substantive turn, follow the installed Project RSI skill. Put fresh plan.json, review, candidate, probe and cited evidence in the draft directory before returning.',
+    'Use project_root and thread_id from this handoff; set bridge.taskSha256 to taskHash and bridge.evidenceSha256 to the hashes of the cited draft files.',
+    'Use only observations and probe results from this attempt. If there is no supported lesson, say so. Do not make a synthetic request, validator receipt, or approval. The Bridge controller invokes the runner and validator.',
+  ].join('\n');
+}
+
+export async function bundledProjectRsiAdapter(): Promise<string | undefined> {
+  for (const name of ['../../scripts/project-rsi-bridge.py', '../scripts/project-rsi-bridge.py']) {
+    const path = fileURLToPath(new URL(name, import.meta.url));
+    if (await isRegularFile(path)) return path;
+  }
+  return undefined;
 }
 
 export interface ProjectRsiStatus {
@@ -178,24 +204,9 @@ export async function projectRsiStatus(
       validator: 'missing',
     };
   }
-  const validatorPath = resolveValidatorPath(project, config);
-  const validatorState: ProjectRsiStatus['validator'] = !validatorPath
-    ? 'missing'
-    : !validatorPath.includes('/')
-      ? 'unknown'
-      : await isRegularFile(validatorPath)
-        ? 'available'
-        : 'missing';
-  const runnerCommand = config.runnerCommand
-    ?? project.config.runner?.command
-    ?? project.config.runner?.path;
-  const runnerState: ProjectRsiStatus['runner'] = !runnerCommand
-    ? 'missing'
-    : !runnerCommand.includes('/')
-      ? 'unknown'
-      : await isRegularFile(resolve(project.root, runnerCommand))
-        ? 'available'
-        : 'missing';
+  const runner = await resolveProjectRsiEntrypoint(project, config, 'runner');
+  const validator = await resolveProjectRsiEntrypoint(project, config, 'validator');
+  const [runnerState, validatorState] = await Promise.all([entrypointStatus(runner), entrypointStatus(validator)]);
   const latest = await latestRsiRun(project);
   return {
     ...base,
@@ -204,7 +215,7 @@ export async function projectRsiStatus(
     initialized: true,
     runner: runnerState,
     validator: validatorState,
-    ...(validatorPath ? { validatorPath } : {}),
+    ...(validator ? { validatorPath: validator.command } : {}),
     ...(latest
       ? {
           latestRun: {
@@ -232,10 +243,9 @@ export async function verifyFreshRsiRun(
   const turn = typeof context === 'number' ? { turnStartedAt: context } : context;
   const runs = await listRuns(project);
   const fresh = runs.filter(run =>
-    run.manifestMtimeMs >= turn.turnStartedAt &&
+    isFreshManifest(run, turn) &&
     run.validatorPassed &&
-    (run.validatorMtimeMs ?? 0) >= run.manifestMtimeMs &&
-    runMatchesTurn(run, turn)
+    (run.validatorMtimeMs ?? 0) >= run.manifestMtimeMs
   );
   const valid = fresh.sort((a, b) => b.manifestMtimeMs - a.manifestMtimeMs)[0];
   if (!valid) {
@@ -262,9 +272,11 @@ export async function verifyFreshRsiRun(
 
 export async function latestRsiRun(
   project: ProjectRsiProject,
+  turn?: RsiTurnContext,
 ): Promise<ProjectRsiRun | undefined> {
   const runs = await listRuns(project);
-  return runs.sort((a, b) => b.manifestMtimeMs - a.manifestMtimeMs)[0];
+  const matching = turn ? runs.filter(run => isFreshManifest(run, turn)) : runs;
+  return matching.sort((left, right) => right.manifestMtimeMs - left.manifestMtimeMs)[0];
 }
 
 export async function writeRsiReviewEvidence(
@@ -310,22 +322,19 @@ export async function runUpstreamValidator(
   run: ProjectRsiRun,
   config: RsiConfig,
   signal?: AbortSignal,
-): Promise<{ ok: boolean; reason: string; path: string }> {
-  const command = config.validatorCommand
-    ?? project.config.validator?.command
-    ?? project.config.validator?.path
-    ?? resolveValidatorPath(project, config);
-  if (!command) {
-    return { ok: false, reason: '未配置 Project RSI validator 入口', path: run.validatorPath };
+): Promise<{ ok: boolean; reason: string; path: string; unavailable?: boolean }> {
+  const entrypoint = await resolveProjectRsiEntrypoint(project, config, 'validator');
+  if (!entrypoint || await entrypointStatus(entrypoint) === 'missing') {
+    return { ok: false, unavailable: true, reason: '未配置可用的 Project RSI validator 入口', path: run.validatorPath };
   }
   if (signal?.aborted) throw abortError();
   const args = [
-    ...(project.config.validator?.args ?? config.validatorArgs ?? []),
+    ...entrypoint.args,
     '--run-dir',
     run.dir,
     '--json',
   ];
-  const executable = upstreamExecutable(command, args);
+  const executable = upstreamExecutable(entrypoint.command, args);
   const child = spawnProcess(executable.command, executable.args, {
     cwd: project.root,
     env: {
@@ -340,11 +349,15 @@ export async function runUpstreamValidator(
   const stderr: Buffer[] = [];
   child.stdout?.on('data', chunk => stdout.push(Buffer.from(chunk)));
   child.stderr?.on('data', chunk => stderr.push(Buffer.from(chunk)));
-  const code = await waitForChild(child, signal, 120_000);
+  const code = await waitForChild(child, signal, 120_000).catch(error => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
   const output = redactSecrets(Buffer.concat(stdout).toString('utf8')).slice(-16_000);
   const errorOutput = redactSecrets(Buffer.concat(stderr).toString('utf8')).slice(-4_000);
   return {
     ok: code === 0,
+    ...(executionUnavailable(code) ? { unavailable: true } : {}),
     reason: code === 0 ? 'validator exitCode=0' : (errorOutput || output || `validator exitCode=${code ?? 'signal'}`),
     path: run.validatorPath,
   };
@@ -360,17 +373,16 @@ export async function runUpstreamRsi(
   project: ProjectRsiProject,
   task: string,
   config: RsiConfig,
-  context: Omit<RsiTurnContext, 'turnStartedAt'>,
+  context: RsiTurnContext,
   signal?: AbortSignal,
-): Promise<{ attempted: boolean; ok: boolean; reason: string }> {
-  const command = config.runnerCommand
-    ?? project.config.runner?.command
-    ?? project.config.runner?.path;
-  if (!command) {
+): Promise<{ attempted: boolean; ok: boolean; reason: string; unavailable?: boolean }> {
+  const entrypoint = await resolveProjectRsiEntrypoint(project, config, 'runner');
+  if (!entrypoint || await entrypointStatus(entrypoint) === 'missing') {
     return {
       attempted: false,
       ok: false,
-      reason: '未配置上游 Project RSI runner；不会由 bridge 生成 manifest 或 receipt',
+      unavailable: true,
+      reason: '未配置可用的上游 Project RSI runner；不会由 bridge 生成 manifest 或 receipt',
     };
   }
   if (signal?.aborted) throw abortError();
@@ -384,17 +396,18 @@ export async function runUpstreamRsi(
     ...(context.taskHash ? { taskHash: context.taskHash } : {}),
     cwd: project.root,
     requestedBy: 'arg-bridge',
+    turnStartedAt: context.turnStartedAt,
     startedAt: new Date().toISOString(),
   }, null, 2)}\n`, { mode: 0o600 });
   try {
     const args = [
-      ...(project.config.runner?.args ?? config.runnerArgs ?? []),
+      ...entrypoint.args,
       'run',
       '--request-file',
       requestPath,
       '--json',
     ];
-    const executable = upstreamExecutable(command, args);
+    const executable = upstreamExecutable(entrypoint.command, args);
     const child = spawnProcess(executable.command, executable.args, {
       cwd: project.root,
       env: {
@@ -407,12 +420,16 @@ export async function runUpstreamRsi(
     const stderr: Buffer[] = [];
     child.stdout?.on('data', chunk => stdout.push(Buffer.from(chunk)));
     child.stderr?.on('data', chunk => stderr.push(Buffer.from(chunk)));
-    const code = await waitForChild(child, signal, 180_000);
+    const code = await waitForChild(child, signal, 180_000).catch(error => {
+      if (signal?.aborted) throw error;
+      return null;
+    });
     const output = redactSecrets(Buffer.concat(stdout).toString('utf8')).slice(-8_000);
     const errorOutput = redactSecrets(Buffer.concat(stderr).toString('utf8')).slice(-4_000);
     return {
       attempted: true,
       ok: code === 0,
+      ...(executionUnavailable(code) ? { unavailable: true } : {}),
       reason: code === 0 ? 'runner exitCode=0' : (errorOutput || output || `runner exitCode=${code ?? 'signal'}`),
     };
   } finally {
@@ -599,15 +616,39 @@ async function readValidatorReceipt(
   return { path: join(runDir, 'validator.json'), passed: false, reason: '缺少 validator receipt' };
 }
 
-function resolveValidatorPath(project: ProjectRsiProject, config: RsiConfig): string | undefined {
-  const configured = config.validatorCommand
-    ?? project.config.validator?.path
-    ?? project.config.validator?.command;
-  if (configured) {
-    return configured.includes('/') ? resolve(project.root, configured) : configured;
+type RsiEntrypoint = { command: string; args: string[] };
+const scriptEntrypoint = /\.(?:py|m?js)$/iu;
+
+async function resolveProjectRsiEntrypoint(project: ProjectRsiProject, config: RsiConfig, kind: 'runner' | 'validator'): Promise<RsiEntrypoint | undefined> {
+  const profileCommand = kind === 'runner' ? config.runnerCommand : config.validatorCommand;
+  const projectConfig = project.config[kind];
+  const configured = profileCommand ?? stringField(projectConfig?.command) ?? stringField(projectConfig?.path);
+  if (!configured) {
+    const conventional = join(project.root, '.project-rsi', 'project_rsi.py');
+    return kind === 'validator' && await isRegularFile(conventional) ? { command: conventional, args: [] } : undefined;
   }
-  const conventional = join(project.root, '.project-rsi', 'project_rsi.py');
-  return conventional;
+  const args = profileCommand ? (kind === 'runner' ? config.runnerArgs : config.validatorArgs) : projectConfig?.args;
+  if (args !== undefined && (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')))) {
+    throw new Error(`Project RSI ${kind} 参数必须是字符串数组`);
+  }
+  const path = isAbsolute(configured) || /[\\/]/u.test(configured) || scriptEntrypoint.test(configured);
+  return { command: path ? resolve(project.root, configured) : configured, args: args ?? [] };
+}
+
+async function entrypointStatus(entrypoint: RsiEntrypoint | undefined): Promise<ProjectRsiStatus['runner']> {
+  if (!entrypoint) return 'missing';
+  if (!isAbsolute(entrypoint.command)) return 'unknown';
+  if (!await isRegularFile(entrypoint.command)) return 'missing';
+  const mode = scriptEntrypoint.test(entrypoint.command) ? constants.R_OK : constants.X_OK;
+  return access(entrypoint.command, mode).then(() => 'available', () => 'missing');
+}
+
+function executionUnavailable(code: number | null): boolean {
+  return code === null || code === 126 || code === 127;
+}
+
+function isFreshManifest(run: ProjectRsiRun, turn: RsiTurnContext): boolean {
+  return run.manifestMtimeMs >= turn.turnStartedAt && runMatchesTurn(run, turn);
 }
 
 function runMatchesTurn(run: ProjectRsiRun, turn: RsiTurnContext): boolean {

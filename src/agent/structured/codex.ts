@@ -986,6 +986,7 @@ export class CodexStructuredSession implements StructuredSession {
         }
         this.phase = 'submitted';
         const input: Wire[] = [{ type: 'text', text: this.selectedSkill ? `$${this.selectedSkill.name}\n${options.prompt}` : options.prompt }];
+        if (options.rsiDraftGuide) input.push({ type: 'text', text: options.rsiDraftGuide });
         if (this.selectedSkill) { input.push({ type: 'skill', ...this.selectedSkill }); this.selectedSkill = undefined; }
         for (const path of options.images ?? []) input.push({ type: 'localImage', path });
         const result = await this.rpc.request('turn/start', {

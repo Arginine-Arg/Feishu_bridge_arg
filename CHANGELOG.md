@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.28.7
+
+- Report missing Project RSI runner, validator, or reviewer infrastructure once without resubmitting the same coding task. Completion still requires a fresh matching validator receipt and a completed read-only review.
+- Add `arg-bridge settings --rsi` for profile-local entrypoint setup and diagnostics. Compatibility with a separately installed Project RSI 0.3.0 is opt-in; the command does not change providers or restart the service.
+- Pass the original attempt boundary to the runner and validate its fresh, matching manifest in the same attempt. Do not run the validator on another task's manifest.
+
 ## 1.28.6
 
 - `/new` and `/reset` now automatically detach the current Feishu tmux binding before creating a fresh structured Codex or DSH session. The original native pane remains alive and usable; no manual `/tmux unbind` is required.

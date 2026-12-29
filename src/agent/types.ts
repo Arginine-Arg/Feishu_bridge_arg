@@ -132,6 +132,7 @@ export interface AgentRunOptions {
   /** Bridge-side evidence that this live terminal is already in side mode. */
   sideConversationConfirmed?: boolean;
   prompt: string;
+  rsiDraftGuide?: string;
   cwd?: string;
   sessionId?: string;
   threadId?: string;

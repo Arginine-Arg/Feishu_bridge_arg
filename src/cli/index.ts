@@ -86,8 +86,9 @@ program.command('codex [thread]')
 program.command('settings')
   .description('Open the guided cc-switch/MixAgents/Project RSI settings flow')
   .option('--profile <name>', 'profile to inspect or edit (defaults to active profile)')
+  .option('--rsi', 'inspect or configure only Project RSI entrypoints; does not select providers or restart a service')
   .option('--json', 'print a machine-readable, secret-free snapshot without prompting')
-  .action(async (opts: { profile?: string; json?: boolean }) => {
+  .action(async (opts: { profile?: string; json?: boolean; rsi?: boolean }) => {
     await runSettings(opts);
   });
 

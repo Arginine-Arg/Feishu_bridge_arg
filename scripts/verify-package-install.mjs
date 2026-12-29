@@ -85,6 +85,10 @@ try {
     );
   }
 
+  const rsiSettingsHelp = execFileSync(command, ['settings', '--help'], { encoding: 'utf8' });
+  if (!rsiSettingsHelp.includes('--rsi')) throw new Error('installed CLI lacks Project RSI settings');
+  await readFile(join(installedRoot, 'scripts', 'project-rsi-bridge.py'), 'utf8');
+
   const vendorServer = join(
     installedRoot,
     'vendor',
