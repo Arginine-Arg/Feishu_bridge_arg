@@ -517,24 +517,28 @@ describe('local route isolation', () => {
       env: { ...process.env, ARG_BRIDGE_LOCAL_ARGV_FILE: argvFile },
     });
     const task = '--dangerously-bypass-approvals-and-sandbox';
-    await backend.createOrReuse({
+    const signal = new AbortController().signal;
+    const agent = await backend.createOrReuse({
       route: localRoute,
       task,
       cwd: root,
       scope: 'scope',
       access: 'read-only',
-      signal: new AbortController().signal,
+      signal,
     });
-    await vi.waitFor(async () => {
-      expect(await readFile(argvFile, 'utf8')).toContain(task);
-    });
-    const argv = JSON.parse(await readFile(argvFile, 'utf8')) as string[];
-    // The task is the final positional after `--`, never an option.
-    expect(argv.at(-1)).toBe(task);
-    expect(argv.at(-2)).toBe('--');
-    expect(argv).toContain('--sandbox');
-    expect(argv).toContain('read-only');
-    await backend.closeBackend();
+    try {
+      await expect(backend.wait(agent, signal)).resolves.toMatchObject({ status: 'completed' });
+      const raw = await readFile(argvFile, 'utf8');
+      expect(raw).toContain(task);
+      const argv = JSON.parse(raw) as string[];
+      // The task is the final positional after `--`, never an option.
+      expect(argv.at(-1)).toBe(task);
+      expect(argv.at(-2)).toBe('--');
+      expect(argv).toContain('--sandbox');
+      expect(argv).toContain('read-only');
+    } finally {
+      await backend.closeBackend();
+    }
   });
 
   it('keeps a wait deadline pending instead of reporting completion', async () => {
