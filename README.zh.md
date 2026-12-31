@@ -6,6 +6,8 @@
 
 [DeepSeek Harness 安装、配置与迁移](./docs/deepseek-harness.md)
 
+[可选 Paper Factory 接入与飞书科研面板](./docs/paper-factory.md)。不启用时，已有 profile 的使用方式不变。
+
 `1.28.0` 将 DSH 原生 `/goal`、`/compact`、`/btw` 与飞书和终端打通。Linux 上可在 tmux 内运行 `arg-bridge native --bridge --profile dsh`，再从飞书用 `/tmux bind thread <session-id>` 连接同一个 Harness 会话，无需安装 Codex。DSH 的原生目标控制与 Codex 的 App Server 不是同一个协议；兼容范围见上面的 DSH 指南。
 
 `1.28.1` 修正 `start`/`restart` 启动行把 DSH 显示成 `Claude Code` 的问题。实际运行的 agent 和进程注册信息一直是对的，只是文案错误。

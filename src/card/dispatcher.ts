@@ -12,7 +12,7 @@ import type { ProcessPool } from '../bot/process-pool';
 import type { CallbackAuth } from './callback-auth';
 import { runCommandHandler, type CommandContext, type Controls } from '../commands';
 import { log } from '../core/logger';
-import { canUseDm, canUseGroup } from '../policy/access';
+import { canRunAdminCommand, canUseDm, canUseGroup } from '../policy/access';
 import type { RunExecutor } from '../runtime/run-executor';
 import type { SessionCatalog } from '../session/catalog';
 import type { SessionStore } from '../session/store';
@@ -108,6 +108,13 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<CardActi
 
   const cmd = typeof payload.cmd === 'string' ? payload.cmd : '';
   if (cmd) {
+    if (cmd === 'paper-factory') {
+      const { refreshPaperFactoryCard } = await import('./paper-factory');
+      return refreshPaperFactoryCard({ channel: deps.channel, chatId, scope, messageId: deps.evt.messageId,
+        configPath: deps.controls.configPath, profile: deps.controls.profile, agentKind: deps.controls.profileConfig.agentKind,
+        workspace: deps.workspaces.cwdFor(scope) ?? deps.controls.profileConfig.workspaces.default,
+        admin: canRunAdminCommand(deps.controls.profileConfig, deps.controls, operatorId).ok });
+    }
     if (cmd === 'live.input') {
       if (!verifyDeferredLiveInputToken(deps, payload, scope, operatorId)) {
         return staleInteractionResponse();

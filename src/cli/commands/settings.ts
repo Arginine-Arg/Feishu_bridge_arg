@@ -48,6 +48,7 @@ import {
 } from '../../agent/structured/host-registry';
 
 export interface SettingsOptions {
+  paperFactory?: boolean;
   profile?: string;
   json?: boolean;
   rsi?: boolean;
@@ -93,6 +94,10 @@ export interface SettingsSnapshot {
  * it only edits the profile file and the next `/btw` re-reads it.
  */
 export async function runSettings(options: SettingsOptions = {}): Promise<void> {
+  if (options.paperFactory) {
+    const { runPaperFactory } = await import('./paper-factory');
+    return runPaperFactory('settings', options);
+  }
   if (options.rsi) return runRsiSettings(options);
   const snapshot = await loadSettingsSnapshot(options);
   if (options.json || !process.stdin.isTTY || !process.stdout.isTTY) {

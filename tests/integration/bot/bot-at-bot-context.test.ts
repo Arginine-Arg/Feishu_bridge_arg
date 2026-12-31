@@ -1,8 +1,9 @@
-import type { NormalizedMessage } from '@larksuite/channel';
-import { realpath } from 'node:fs/promises';
+import type { CardActionEvent, CardActionResponse, NormalizedMessage } from '@larksuite/channel';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema.js';
+import { paperFactoryDirectory } from '../../../src/integrations/paper-factory.js';
 import { SessionStore } from '../../../src/session/store.js';
 import { WorkspaceStore } from '../../../src/workspace/store.js';
 import { FakeAgentAdapter } from '../../helpers/fake-agent.js';
@@ -28,6 +29,7 @@ import { startChannel } from '../../../src/bot/channel.js';
 
 interface MessageHandlerMap {
   message?: (msg: NormalizedMessage) => Promise<void> | void;
+  cardAction?: (event: CardActionEvent) => Promise<void | CardActionResponse> | void | CardActionResponse;
 }
 
 interface FakeLarkChannel {
@@ -58,7 +60,7 @@ interface FakeLarkChannel {
   disconnect(): Promise<void>;
   getChatMode(chatId: string): Promise<'group' | 'topic'>;
   getConnectionStatus(): { state: 'connected'; reconnectAttempts: number };
-  send(chatId: string, content: unknown, options?: unknown): Promise<void>;
+  send(chatId: string, content: unknown, options?: unknown): Promise<{ messageId: string }>;
   stream(chatId: string, input: unknown, options?: unknown): Promise<void>;
 }
 
@@ -81,6 +83,44 @@ describe('bot identity injection into the agent adapter', () => {
 });
 
 describe('minimal prompt transport', () => {
+  it.each(['codex', 'dsh'] as const)('keeps /paper-factory on the normal %s path when it is not installed', async agentKind => {
+    const harness = await createHarness({ agentKind });
+    await startTestBridge(harness);
+
+    await harness.channel.handlers.message?.(message({
+      messageId: 'om_factory_uninstalled', content: '/paper-factory',
+    }));
+    await waitFor(() => harness.agent.runOptions.length === 1);
+    expect(harness.agent.runOptions[0]?.prompt).toBe('/paper-factory');
+  });
+
+  it('routes an enabled Factory slash command and refresh to one group card without invoking the model', async () => {
+    const harness = await createHarness({ agentKind: 'codex' });
+    harness.profileConfig.access.admins = ['ou_user'];
+    const workspace = await realpath(harness.tmp.workspace);
+    const directory = paperFactoryDirectory(harness.controls.configPath, harness.controls.profile);
+    const revision = 'e'.repeat(40);
+    const checkout = join(directory, 'checkouts', revision, 'src', 'headless');
+    await mkdir(checkout, { recursive: true });
+    const state = { schema: 'paper-factory.workflow.v1', status: 'active', revision: 8, current: 'RUN_MAIN',
+      steps: ['RUN_MAIN', 'DRAFT_PAPER', 'FINAL_REVIEW'], nextInLoop: 'DRAFT_PAPER', loopBack: 'RUN_MAIN',
+      blocked: null, experiments: { total: 3, done: 1, running: 0 }, reviewCount: 0 };
+    await writeFile(join(checkout, 'dashboard.js'), `console.log(${JSON.stringify(JSON.stringify(state))});`);
+    await writeFile(join(directory, 'selection.json'), JSON.stringify({ protocol: 1, enabled: true, revision,
+      version: '1.0.0', workspace, node: await realpath(process.execPath) }));
+    const send = vi.spyOn(harness.channel, 'send');
+    await startTestBridge(harness);
+    await harness.channel.handlers.message?.(message({ messageId: 'om_pf_open', content: '/paper-factory' }));
+    expect(send).toHaveBeenCalledWith('oc_chat', { card: expect.objectContaining({ schema: '2.0' }) }, { replyTo: 'om_pf_open' });
+    const response = await harness.channel.handlers.cardAction?.({
+      messageId: 'om_fake_send', chatId: 'oc_chat', operator: { openId: 'ou_user' }, action: { tag: 'button', value: { cmd: 'paper-factory' } },
+    });
+    expect(response).toHaveProperty('card.type', 'raw');
+    expect(JSON.stringify(response)).toContain('修订 8');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(harness.agent.runOptions).toHaveLength(0);
+  });
+
   it('keeps bot sender metadata in the bridge and forwards only the task text', async () => {
     const h = await createHarness();
     await startTestBridge(h);
@@ -223,7 +263,7 @@ describe('minimal prompt transport', () => {
   });
 });
 
-async function createHarness(options: { sessionMode?: 'turn' | 'live' } = {}): Promise<{
+async function createHarness(options: { sessionMode?: 'turn' | 'live'; agentKind?: 'codex' | 'dsh' } = {}): Promise<{
   tmp: TmpProfile;
   channel: FakeLarkChannel & { handlers: MessageHandlerMap };
   agent: FakeAgentAdapter;
@@ -235,7 +275,8 @@ async function createHarness(options: { sessionMode?: 'turn' | 'live' } = {}): P
   const tmp = await createTmpProfile('bot-at-bot-');
   const workspace = await realpath(tmp.workspace);
   const baseProfileConfig = createDefaultProfileConfig({
-    agentKind: 'claude',
+    agentKind: options.agentKind ?? 'claude',
+    ...(options.agentKind === 'codex' ? { codex: { binaryPath: 'codex' } } : {}),
     accounts: {
       app: {
         id: 'cli_test',
@@ -263,7 +304,7 @@ async function createHarness(options: { sessionMode?: 'turn' | 'live' } = {}): P
   });
   const channel = createFakeLarkChannel();
   sdkMock.channel = channel;
-  const controls = createControls(profileConfig);
+  const controls = { ...createControls(profileConfig), configPath: join(tmp.root, 'config.json') };
   cleanups.push(async () => {
     await Promise.all([sessions.flush(), workspaces.flush()]);
     await tmp.cleanup();
@@ -341,7 +382,7 @@ function createFakeLarkChannel(): FakeLarkChannel & { handlers: MessageHandlerMa
     getConnectionStatus() {
       return { state: 'connected', reconnectAttempts: 0 };
     },
-    async send() {},
+    async send() { return { messageId: 'om_fake_send' }; },
     async stream(_chatId, input) {
       if (isMarkdownStreamInput(input)) {
         await input.markdown({ setContent: async () => {} });

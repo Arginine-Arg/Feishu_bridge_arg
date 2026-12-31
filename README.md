@@ -6,6 +6,8 @@ A lightweight bot that bridges Feishu / Lark messenger with local Claude Code, C
 
 [DeepSeek Harness setup and profile migration](./docs/deepseek-harness.md)
 
+[Optional Paper Factory setup and Feishu workflow view](./docs/paper-factory.md). Existing profiles work unchanged unless you enable it.
+
 [When Bridge continues after a disconnect](./docs/structured-backend.md#provider-recovery)
 
 **Restarting with a bound Codex terminal:** leave tmux open and run `arg-bridge restart --profile codex`. Bridge keeps connected terminals alive, even at an empty prompt. If you changed Magpie's catalog, open `/model` again after the command confirms the refresh. Reopening the same native thread in its original pane also keeps the original Feishu chat or topic; no second `/tmux bind` is needed.

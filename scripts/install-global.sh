@@ -260,7 +260,7 @@ install_isolated_node() {
   mkdir -p "$base"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/arg-bridge-node.XXXXXX")"
   archive="$tmp/node.tar.gz"
-  printf 'Downloading Node.js %s (%s) into %s\n' "$version" "$platform" "$target"
+  printf 'Downloading Node.js %s (%s) into %s\n' "$version" "$platform" "$target" >&2
   download "https://nodejs.org/dist/$version/node-$version-$platform.tar.gz" "$archive" \
     || die "failed to download Node.js $version for $platform"
   if download "https://nodejs.org/dist/$version/SHASUMS256.txt" "$tmp/SHASUMS256.txt" 2>/dev/null; then

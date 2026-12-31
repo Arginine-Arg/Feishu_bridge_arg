@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.28.8
+
+- Add optional, per-profile Paper Factory setup for Codex and DSH. Install a reviewed Git revision for one workspace; ordinary Bridge profiles do not download or start Factory.
+- Show the six-stage research workflow and collaboration counts in Feishu. Authorized administrators can refresh the same card without sending prompts, manuscript contents, or credentials to chat.
+- Fix the cold installer so download progress cannot be mistaken for the path to the isolated Node runtime.
+
 ## 1.28.7
 
 - Report missing Project RSI runner, validator, or reviewer infrastructure once without resubmitting the same coding task. Completion still requires a fresh matching validator receipt and a completed read-only review.

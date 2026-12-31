@@ -87,9 +87,26 @@ program.command('settings')
   .description('Open the guided cc-switch/MixAgents/Project RSI settings flow')
   .option('--profile <name>', 'profile to inspect or edit (defaults to active profile)')
   .option('--rsi', 'inspect or configure only Project RSI entrypoints; does not select providers or restart a service')
+  .option('--paper-factory', 'inspect or opt into the optional Paper Factory integration')
   .option('--json', 'print a machine-readable, secret-free snapshot without prompting')
-  .action(async (opts: { profile?: string; json?: boolean; rsi?: boolean }) => {
+  .action(async (opts: { profile?: string; json?: boolean; rsi?: boolean; paperFactory?: boolean }) => {
+    if (opts.rsi && opts.paperFactory) throw new Error('Select one settings section at a time');
     await runSettings(opts);
+  });
+
+program.command('paper-factory [action]')
+  .description('Manage an optional, profile-scoped Paper Factory checkout (status, install, disable, mcp, call)')
+  .option('--profile <name>', 'Bridge profile (defaults to active profile)')
+  .option('--revision <sha>', 'install only this full Git commit')
+  .option('--workspace <path>', 'enable only for this workspace (default: profile workspace)')
+  .option('--node <path>', 'absolute path to a compatible Factory Node executable')
+  .option('--https', 'use HTTPS instead of the host’s existing GitHub SSH configuration')
+  .option('--dsh-descriptor <path>', 'opt in to a local DSH plugin descriptor when running the MCP server')
+  .option('--http-port <port>', 'with mcp, explicitly serve an authenticated endpoint on 127.0.0.1 for HTTP-only harnesses')
+  .option('--tool <id>', 'with call, select one Paper Factory MCP tool; JSON arguments are read from stdin')
+  .action(async (action: string | undefined, opts) => {
+    const { runPaperFactory } = await import('./commands/paper-factory');
+    await runPaperFactory(action ?? 'status', opts);
   });
 
 program.command('doctor')

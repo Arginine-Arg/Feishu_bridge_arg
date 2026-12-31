@@ -1,0 +1,175 @@
+import type { CardActionResponse, LarkChannel, SendOptions } from '@larksuite/channel';
+import { log } from '../core/logger';
+import { factoryDashboard, paperFactoryDirectory, readPaperFactorySelection, type PaperFactorySelection } from '../integrations/paper-factory';
+
+const stageLabels = {
+  DESIGN_METHOD: '方法设计',
+  IMPLEMENT_AND_BASELINE: '实现与基线',
+  RUN_ABLATIONS: '消融实验',
+  RUN_MAIN: '主实验',
+  DRAFT_PAPER: '证据成稿',
+  FINAL_REVIEW: '匿名盲审',
+} as const;
+type Stage = keyof typeof stageLabels;
+const statusLabels = { active: '进行中', paused: '已暂停', stopped: '已停止', completed: '已完成' } as const;
+const stageOrder = Object.keys(stageLabels) as Stage[];
+const cardLifetimeMs = 60 * 60_000;
+interface CardBinding {
+  scope: string; chatId: string; directory: string; workspace: string; expiresAt: number; refreshing?: boolean;
+}
+const cards = new WeakMap<LarkChannel, Map<string, CardBinding>>();
+
+function stage(value: unknown): value is Stage {
+  return typeof value === 'string' && Object.hasOwn(stageLabels, value);
+}
+
+function count(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 1_000_000) throw new Error('Invalid workflow count');
+  return value;
+}
+
+function collaborationDetails(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!raw || typeof raw !== 'object') return ['**跨 Harness 合作**：暂不可读。'];
+  const view = raw as Record<string, unknown>;
+  if (view.status === 'unavailable' || !Array.isArray(view.harnesses) || view.harnesses.length > 2 ||
+      !view.harnesses.every(value => value === 'codex' || value === 'dsh')) return ['**跨 Harness 合作**：暂不可读。'];
+  try {
+    const harnesses = view.harnesses.map(value => value === 'codex' ? 'Codex' : 'DSH').join(' / ');
+    return [`**跨 Harness 合作**：${harnesses || '暂无合作方'} · 运行 ${count(view.active)} · 已交证据 ${count(view.completed)} · 待核查 ${count(view.needsAttention)}`];
+  } catch {
+    return ['**跨 Harness 合作**：暂不可读。'];
+  }
+}
+
+function workflowContent(raw: unknown) {
+  if (!raw || typeof raw !== 'object') throw new Error('Invalid workflow view');
+  const view = raw as Record<string, unknown>;
+  if (view.schema !== 'paper-factory.workflow.v1') throw new Error('Unsupported workflow view');
+  if (view.status === 'uninitialized') return {
+    headline: '当前工作区尚未初始化 AutoResearch。可在已连接的 Codex 或 DSH 中开始科研流程。',
+    nodes: stageOrder.map((id, index) => ({ title: `${index + 1}. ${stageLabels[id]}`, state: '未纳入回路' })),
+    details: collaborationDetails(view.collaboration),
+  };
+  if (typeof view.status !== 'string' || !Object.hasOwn(statusLabels, view.status) ||
+      !Array.isArray(view.steps) || view.steps.length < 1 || view.steps.length > 6 ||
+      !view.steps.every(stage) || new Set(view.steps).size !== view.steps.length ||
+      (view.current !== null && !stage(view.current)) ||
+      (view.nextInLoop !== null && !stage(view.nextInLoop)) ||
+      (view.loopBack !== 'review-guided' && !stage(view.loopBack)) ||
+      ![null, 'paused', 'waiting-for-job'].includes(view.blocked as string | null)) throw new Error('Invalid workflow projection');
+  const metrics = view.experiments as Record<string, unknown> | undefined;
+  const steps = view.steps as Stage[];
+  const flow = steps.map(item => item === view.current ? `【${stageLabels[item]}】` : stageLabels[item]).join(' → ');
+  return {
+    headline: `**${statusLabels[view.status as keyof typeof statusLabels]}** · 修订 ${count(view.revision)}\n` +
+      `**回路**：${flow} ↩ ${view.loopBack === 'review-guided' ? '按盲审结果折返' : `返回${stageLabels[view.loopBack]}`}`,
+    nodes: stageOrder.map((id, index) => ({ title: `${index + 1}. ${stageLabels[id]}`,
+      state: id === view.current ? '▶ 当前阶段' : id === view.nextInLoop ? '→ 回路下一节点' : steps.includes(id) ? '已纳入回路' : '未纳入回路' })),
+    details: [
+      `**实验**：完成 ${count(metrics?.done)} / ${count(metrics?.total)} · 运行中 ${count(metrics?.running)} · 盲审 ${count(view.reviewCount)} 次`,
+      ...(view.nextInLoop ? [`**回路下一节点**：${stageLabels[view.nextInLoop]}（须先通过当前阶段）`] : []),
+      ...(view.blocked === 'waiting-for-job' ? ['**等待**：已有实验任务在运行。'] : []),
+      ...(view.blocked === 'paused' ? ['**阻塞**：流程已暂停；具体原因请在研究会话查看。'] : []),
+      ...collaborationDetails(view.collaboration),
+    ],
+  };
+}
+
+export function renderPaperFactoryWorkflow(raw: unknown): string[] {
+  const view = workflowContent(raw);
+  return [view.headline, ...view.nodes.map(node => `${node.title} · ${node.state}`), ...view.details];
+}
+
+function renderCardProjection(raw: unknown) {
+  const view = workflowContent(raw);
+  const checked = `读取于 ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC · 快照`;
+  return {
+    card: { schema: '2.0', config: { summary: { content: 'Paper Factory 科研流程' }, update_multi: true },
+      header: { title: { tag: 'plain_text', content: 'Paper Factory · 科研流程' }, template: 'blue' },
+      body: { elements: [
+        { tag: 'markdown', content: view.headline },
+        ...[view.nodes.slice(0, 3), view.nodes.slice(3)].map(row => ({ tag: 'column_set', horizontal_spacing: 'small',
+          columns: row.map(node => ({ tag: 'column', width: 'weighted', weight: 1,
+            elements: [{ tag: 'markdown', content: `**${node.title}**\n${node.state}` }] })) })),
+        { tag: 'markdown', content: [...view.details, checked].join('\n') },
+        { tag: 'button', text: { tag: 'plain_text', content: '刷新状态' }, type: 'default',
+          behaviors: [{ type: 'callback', value: { cmd: 'paper-factory' } }] },
+      ] } },
+    markdown: ['**Paper Factory · 科研流程**', ...renderPaperFactoryWorkflow(raw), checked].join('\n'),
+  };
+}
+
+interface PanelRequest {
+  channel: LarkChannel;
+  chatId: string;
+  scope: string;
+  configPath: string;
+  profile: string;
+  agentKind: string;
+  workspace?: string;
+  admin: boolean;
+}
+
+async function currentSelection(directory: string, expected: PaperFactorySelection): Promise<boolean> {
+  const next = await readPaperFactorySelection(directory).catch(() => undefined);
+  return Boolean(next?.enabled && next.workspace === expected.workspace && next.revision === expected.revision);
+}
+
+export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOptions: SendOptions }): Promise<boolean> {
+  if (input.agentKind !== 'codex' && input.agentKind !== 'dsh') return false;
+  const directory = paperFactoryDirectory(input.configPath, input.profile);
+  const selection = await readPaperFactorySelection(directory).catch(() => undefined);
+  if (!selection?.enabled) return false;
+  const { channel, chatId, sendOptions } = input;
+  if (!input.admin) {
+    await channel.send(chatId, { markdown: '❌ Paper Factory 看板仅管理员可查看。' }, sendOptions);
+    return true;
+  }
+  let panel;
+  try { panel = renderCardProjection(await factoryDashboard(directory, selection, input.workspace)); }
+  catch {
+    if (await currentSelection(directory, selection)) await channel.send(chatId,
+      { markdown: '当前工作区未启用 Factory，或已安装的看板入口不可用。常规 Bridge 功能不受影响。' }, sendOptions);
+    return true;
+  }
+  if (!await currentSelection(directory, selection)) return true;
+  try {
+    const { messageId } = await channel.send(chatId, { card: panel.card }, sendOptions);
+    const index = cards.get(channel) ?? new Map<string, CardBinding>();
+    for (const [id, entry] of index) if (entry.expiresAt <= Date.now()) index.delete(id);
+    const oldest = index.keys().next().value;
+    if (index.size >= 100 && oldest !== undefined) index.delete(oldest);
+    if (messageId) index.set(messageId, { chatId, scope: input.scope, directory, workspace: selection.workspace,
+      expiresAt: Date.now() + cardLifetimeMs });
+    cards.set(channel, index);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'format_error' || code === 230099) {
+      if (await currentSelection(directory, selection)) await channel.send(chatId, { markdown: panel.markdown }, sendOptions);
+    } else log.warn('paper-factory', 'card-send-unconfirmed');
+  }
+  return true;
+}
+
+export async function refreshPaperFactoryCard(input: PanelRequest & { messageId: string }): Promise<CardActionResponse> {
+  const toast = (content: string) => ({ toast: { type: 'info', content } });
+  if (!input.admin) return toast('Paper Factory 看板仅管理员可刷新。');
+  if (input.agentKind !== 'codex' && input.agentKind !== 'dsh') return toast('此 profile 未启用 Factory 看板。');
+  const directory = paperFactoryDirectory(input.configPath, input.profile);
+  const entry = cards.get(input.channel)?.get(input.messageId);
+  if (!entry || entry.expiresAt <= Date.now() || entry.directory !== directory || entry.chatId !== input.chatId || entry.scope !== input.scope) {
+    return toast('看板已失效，请在原会话重新发送 /paper-factory。');
+  }
+  if (entry.refreshing) return toast('正在刷新此看板。');
+  entry.refreshing = true;
+  try {
+    const selection = await readPaperFactorySelection(directory);
+    if (!selection?.enabled || selection.workspace !== entry.workspace) return toast('此工作区的 Factory 看板已停用或切换。');
+    const panel = renderCardProjection(await factoryDashboard(directory, selection, input.workspace, 1500));
+    if (!await currentSelection(directory, selection)) return toast('此工作区的 Factory 看板已停用或切换。');
+    return { card: { type: 'raw', data: panel.card } };
+  } catch {
+    return toast('未能读取此会话绑定的流程。看板保留上次快照。');
+  } finally { entry.refreshing = false; }
+}

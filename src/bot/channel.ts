@@ -1259,6 +1259,15 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
+  if (!route.forceNative && !pickerFollowup && /^\/paper-factory(?:\s+status)?$/u.test(routedMsg.content.trim())) {
+    const { maybeSendPaperFactoryCard } = await import('../card/paper-factory');
+    if (await maybeSendPaperFactoryCard({ channel, chatId: msg.chatId, scope,
+      sendOptions: { replyTo: msg.messageId, ...(chatMode === 'topic' && threadId ? { replyInThread: true } : {}) },
+      configPath: controls.configPath, profile: controls.profile, agentKind: controls.profileConfig.agentKind,
+      workspace: workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
+      admin: canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok })) return;
+  }
+
   if (!route.forceNative && !nativeModelCommand && !pickerFollowup && isBridgeCommand(routedMsg.content)) {
     const stopCommand = /^\/stop(?:\s|$)/iu.test(routedMsg.content.trim());
     // A remembered `active` side marker describes the terminal panel, not an
