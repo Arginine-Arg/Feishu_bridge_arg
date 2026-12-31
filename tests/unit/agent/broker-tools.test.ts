@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -428,7 +428,7 @@ describe('Bridge Broker dynamic tools', () => {
       workspace: outside,
     });
     expect(result.success).toBe(true);
-    expect(backend.spawns[0]?.cwd).toBe(outside);
+    expect(backend.spawns[0]?.cwd).toBe(await realpath(outside));
     await tool.close();
   });
 

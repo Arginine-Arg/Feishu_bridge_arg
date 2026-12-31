@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -409,7 +409,7 @@ describe('spawn preview and audit trail', () => {
     expect(entries[0]).toMatchObject({
       event: 'denied',
       reason: 'route_access_denied',
-      workspace: root,
+      workspace: await realpath(root),
       route: 'magpie-read',
       local_data_boundary: false,
     });
@@ -460,7 +460,7 @@ describe('spawn preview and audit trail', () => {
     expect(entry).toMatchObject({
       event: 'granted',
       caller: 'im:codex',
-      workspace: root,
+      workspace: await realpath(root),
       task,
       route: 'magpie-write',
       requested_access: 'workspace-write',
