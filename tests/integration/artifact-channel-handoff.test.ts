@@ -264,6 +264,8 @@ describe.skipIf(process.platform === 'win32')('artifact channel handoff through 
     expect(second.inboundMessages).toBe(h.first.inboundMessages);
     await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
     expect(next.send).toHaveBeenCalledWith('oc_owner', expect.anything(), { replyTo: queuedOnly.messageId });
+    await second.inboundMessages.flush();
+    expect(h.first.inboundMessages.size()).toBe(3);
     const callsBeforeReplay = next.channel.getChatMode.mock.calls.length;
     await next.handlers.message?.(duplicate);
     await h.previous.handlers.comment?.(queuedComment);

@@ -74,7 +74,7 @@ describe('hash media attachment resolver', () => {
     expect(pdf).toMatchObject({ decision: 'accepted', size: limit });
     expect(pdf?.path).toMatch(/\.pdf$/u);
     const [staged] = await stageWorkspaceFiles(await realpath(await tempDir()), [pdf!]);
-    expect(await readFile(staged!.path)).toEqual(bytes);
+    expect((await readFile(staged!.path)).equals(bytes)).toBe(true);
     const [oversize] = await cache.resolve([{ messageId: 'two', resource }], { maxFileBytes: limit - 1 });
     expect(oversize).toMatchObject({ decision: 'rejected', rejectionReason: 'file-too-large' });
     expect(await readdir(root)).toEqual([`${pdf!.hash}.pdf`]);
