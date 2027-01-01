@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.28.10
 
 - Install Paper Factory once per Bridge state directory instead of per Harness or project. Read the current session's workspace for Feishu and managed Codex/DSH use; leave legacy selections and existing research data intact.
 
