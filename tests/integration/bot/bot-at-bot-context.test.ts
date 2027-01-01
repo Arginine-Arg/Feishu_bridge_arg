@@ -100,12 +100,15 @@ describe('minimal prompt transport', () => {
     const workspace = await realpath(harness.tmp.workspace);
     const directory = paperFactoryDirectory(harness.controls.configPath, harness.controls.profile);
     const revision = 'e'.repeat(40);
-    const checkout = join(directory, 'checkouts', revision, 'src', 'headless');
-    await mkdir(checkout, { recursive: true });
+    const checkout = join(directory, 'checkouts', revision);
+    const headless = join(checkout, 'src', 'headless');
+    await mkdir(headless, { recursive: true });
+    await writeFile(join(checkout, 'package.json'), JSON.stringify({ name: '@local/paper-factory', version: '1.0.0',
+      engines: { node: '>=20.12.0 <27' } }));
     const state = { schema: 'paper-factory.workflow.v1', status: 'active', revision: 8, current: 'RUN_MAIN',
       steps: ['RUN_MAIN', 'DRAFT_PAPER', 'FINAL_REVIEW'], nextInLoop: 'DRAFT_PAPER', loopBack: 'RUN_MAIN',
       blocked: null, experiments: { total: 3, done: 1, running: 0 }, reviewCount: 0 };
-    await writeFile(join(checkout, 'dashboard.js'), `console.log(${JSON.stringify(JSON.stringify(state))});`);
+    await writeFile(join(headless, 'dashboard.js'), `console.log(${JSON.stringify(JSON.stringify(state))});`);
     await writeFile(join(directory, 'selection.json'), JSON.stringify({ protocol: 1, enabled: true, revision,
       version: '1.0.0', workspace, node: await realpath(process.execPath) }));
     const send = vi.spyOn(harness.channel, 'send');
