@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LarkChannel } from '@larksuite/channel';
@@ -8,12 +8,14 @@ import { isBridgeCommand } from '../../../src/commands';
 import { runSettings } from '../../../src/cli/commands/settings';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
 import { createRootConfig, saveRootConfig } from '../../../src/config/profile-store';
-import { callPaperFactory, disablePaperFactory, factoryMcpLaunch, installPaperFactory, paperFactoryDirectory,
+import { callPaperFactory, disablePaperFactory, factoryDashboard, factoryMcpLaunch, installPaperFactory, paperFactoryDirectory,
   readPaperFactorySelection } from '../../../src/integrations/paper-factory';
 
 const roots: string[] = [];
 const revision = '0123456789abcdef0123456789abcdef01234567';
 const manifest = { protocol: 1, mcp: 'src/headless/mcp-server.js', dashboard: 'src/headless/dashboard.js' };
+const factoryNodeRange = '^22.13.0 || ^24.0.0 || ^26.0.0';
+const legacyNodeRange = '^24.22.3 || >=26.13.1';
 const workflow = { schema: 'paper-factory.workflow.v1', status: 'active', revision: 4, current: 'RUN_MAIN',
   steps: ['RUN_MAIN', 'DRAFT_PAPER', 'FINAL_REVIEW'], nextInLoop: 'DRAFT_PAPER', loopBack: 'review-guided',
   blocked: 'waiting-for-job', experiments: { total: 5, done: 2, running: 1 }, reviewCount: 1,
@@ -41,12 +43,20 @@ async function setup(harness: 'codex' | 'dsh' = 'codex') {
   return { root, directory, configPath, original, send, request, profile: harness };
 }
 
-async function fakeCheckout(directory: string, output: unknown = workflow, contract = manifest) {
+async function fakeCheckout(directory: string, output: unknown = workflow, contract = manifest,
+  packageMetadata: Record<string, unknown> = { engines: { node: '>=20.12.0 <27' } }) {
   await mkdir(join(directory, 'src', 'headless'), { recursive: true });
   await writeFile(join(directory, 'bridge-api.json'), JSON.stringify(contract));
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@local/paper-factory', version: '1.0.0' }));
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@local/paper-factory', version: '1.0.0', ...packageMetadata }));
   await writeFile(join(directory, contract.mcp), '');
   await writeFile(join(directory, contract.dashboard), `process.stdout.write(${JSON.stringify(JSON.stringify(output))});`);
+}
+
+function factoryGit(commit: string, packageMetadata: Record<string, unknown>) {
+  return vi.fn(async (directory: string, args: string[]) => {
+    if (args[0] === 'checkout') await fakeCheckout(directory, workflow, manifest, packageMetadata);
+    return args[0] === 'rev-parse' ? `${commit}\n` : '';
+  });
 }
 
 describe('optional Paper Factory', () => {
@@ -81,9 +91,6 @@ describe('optional Paper Factory', () => {
       if (args[0] === 'checkout') await fakeCheckout(directory);
       return args[0] === 'rev-parse' ? `${revision}\n` : '';
     });
-    await expect(installPaperFactory(install, { runGit: git, probeNode: async () => 'v20.12.0' })).rejects.toThrow(/Node/);
-    expect(git).not.toHaveBeenCalled();
-    await expect(readPaperFactorySelection(fixture.directory)).resolves.toBeUndefined();
     const probeNode = async () => 'v24.22.3';
     const selected = await installPaperFactory(install, { runGit: git, probeNode });
     expect(git.mock.calls.find(([, args]) => args[0] === 'fetch')?.[1]).toContain('git@github.com:half-lang/paper-factory.git');
@@ -106,6 +113,71 @@ describe('optional Paper Factory', () => {
     expect(fixture.send).toHaveBeenCalledTimes(1);
     expect(await readFile(fixture.configPath, 'utf8')).toBe(fixture.original);
     await expect(factoryMcpLaunch(fixture.directory, { ...selected, enabled: false })).rejects.toThrow(/not enabled/);
+  });
+
+  it.each(['v22.13.0', 'v24.0.0', 'v24.20.0', 'v26.0.0'])('accepts %s when the selected commit declares support', async version => {
+    const fixture = await setup();
+    const runGit = factoryGit(revision, { engines: { node: factoryNodeRange } });
+    const node = await realpath(process.execPath);
+    const probeNode = vi.fn().mockResolvedValue(version);
+    await expect(installPaperFactory({ directory: fixture.directory, workspace: fixture.root, revision, node }, { runGit, probeNode }))
+      .resolves.toMatchObject({ enabled: true, revision, node });
+    expect(probeNode).toHaveBeenCalledWith(node, process.env);
+    expect(runGit.mock.calls.map(([, args]) => args[0])).toEqual(['init', 'fetch', 'checkout', 'rev-parse']);
+  });
+
+  it.each(['v20.12.0', 'v21.7.3', 'v22.12.0', 'v24.0.0-rc.1'])('rejects %s before promoting an unsupported checkout', async version => {
+    const fixture = await setup();
+    const runGit = factoryGit(revision, { engines: { node: factoryNodeRange } });
+    await expect(installPaperFactory({ directory: fixture.directory, workspace: fixture.root, revision }, { runGit, probeNode: async () => version }))
+      .rejects.toThrow(/requires Node.js .*--node/u);
+    expect(await readdir(join(fixture.directory, 'checkouts'))).toEqual([]);
+    expect(await readPaperFactorySelection(fixture.directory)).toBeUndefined();
+  });
+
+  it.each([{}, { engines: { node: ' ' } }, { engines: { node: 'not-a-range' } }])('rejects missing or invalid engine metadata: %j', async metadata => {
+    const fixture = await setup();
+    const runGit = factoryGit(revision, metadata);
+    const probeNode = vi.fn().mockResolvedValue('v24.20.0');
+    await expect(installPaperFactory({ directory: fixture.directory, workspace: fixture.root, revision }, { runGit, probeNode }))
+      .rejects.toThrow(/engines\.node/u);
+    expect(probeNode).not.toHaveBeenCalled();
+    expect(await readdir(join(fixture.directory, 'checkouts'))).toEqual([]);
+    expect(await readPaperFactorySelection(fixture.directory)).toBeUndefined();
+  });
+
+  it('honors the legacy range for a fresh or cached revision and preserves the current selection', async () => {
+    const fixture = await setup();
+    const current = { directory: fixture.directory, workspace: fixture.root, revision };
+    const legacyRevision = 'a'.repeat(40);
+    const legacy = { ...current, revision: legacyRevision };
+    const currentGit = factoryGit(revision, { engines: { node: factoryNodeRange } });
+    const legacyGit = factoryGit(legacyRevision, { engines: { node: legacyNodeRange } });
+    const probeNode = async () => 'v24.20.0';
+    const selected = await installPaperFactory(current, { runGit: currentGit, probeNode });
+    const settingsFile = join(fixture.directory, 'selection.json');
+    const original = await readFile(settingsFile, 'utf8');
+    const error = 'requires Node.js ^24.22.3 || >=26.13.1 (found 24.20.0)';
+    await expect(installPaperFactory(legacy, { runGit: legacyGit, probeNode })).rejects.toThrow(error);
+    expect(await readdir(join(fixture.directory, 'checkouts'))).toEqual([revision]);
+    expect(await readFile(settingsFile, 'utf8')).toBe(original);
+    await installPaperFactory(legacy, { runGit: legacyGit, probeNode: async () => 'v24.22.3' });
+    await installPaperFactory(current, { runGit: currentGit, probeNode });
+    legacyGit.mockClear();
+    await expect(installPaperFactory(legacy, { runGit: legacyGit, probeNode })).rejects.toThrow(error);
+    expect(legacyGit.mock.calls.map(([, args]) => args[0])).toEqual(['rev-parse']);
+    expect(await readPaperFactorySelection(fixture.directory)).toEqual(selected);
+    expect(await readFile(settingsFile, 'utf8')).toBe(original);
+  });
+
+  it('rechecks the saved executable on launch without rewriting a selection', async () => {
+    const fixture = await setup();
+    const selected = await installPaperFactory({ directory: fixture.directory, workspace: fixture.root, revision }, {
+      runGit: factoryGit(revision, { engines: { node: '^99.0.0' } }), probeNode: async () => 'v99.0.0',
+    });
+    await expect(factoryMcpLaunch(fixture.directory, selected)).rejects.toThrow(/\^99\.0\.0/u);
+    await expect(factoryDashboard(fixture.directory, selected, fixture.root)).rejects.toThrow(/\^99\.0\.0/u);
+    expect(await readPaperFactorySelection(fixture.directory)).toEqual(selected);
   });
 
   it('checks the chat viewer, uses the topic reply, and falls back from CardKit without extra fields', async () => {

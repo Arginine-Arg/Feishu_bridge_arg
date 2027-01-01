@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'nod
 import { devNull } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import semver from 'semver';
 import { resolveAppPaths } from '../config/app-paths';
 import { withConfigFileLock } from '../config/profile-store';
 import { writeFileAtomic } from '../platform/atomic-write';
@@ -61,7 +62,7 @@ async function verifyCheckout(directory: string, revision: string, runGit: GitCo
     throw new Error('This Paper Factory commit does not implement the Bridge protocol');
   }
   await Promise.all([checkedEntry(directory, mcpFile), checkedEntry(directory, dashboardFile)]);
-  return pkg.version;
+  return { version: pkg.version, nodeRange: declaredNodeRange(pkg) };
 }
 
 async function checkedEntry(checkout: string, file: string): Promise<string> {
@@ -78,6 +79,25 @@ type RuntimeVersion = (node: string, env: NodeJS.ProcessEnv) => Promise<string>;
 
 const runtimeVersion: RuntimeVersion = async (node, env) =>
   (await execute(node, ['--version'], { timeout: 4000, maxBuffer: 4096, env: runtimeEnvironment(env) })).stdout.trim();
+
+function declaredNodeRange(pkg: Record<string, unknown>): string {
+  const engines = pkg.engines;
+  const range = engines && typeof engines === 'object' && 'node' in engines ? engines.node : undefined;
+  if (typeof range !== 'string' || !range.trim() || !semver.validRange(range)) {
+    throw new Error('Paper Factory commit must declare a valid Node.js range in package.json (engines.node)');
+  }
+  return range.trim();
+}
+
+async function requireCompatibleNode(node: string, range: string, env: NodeJS.ProcessEnv, probe = runtimeVersion): Promise<void> {
+  let version: string | null;
+  try { version = semver.valid(await probe(node, env)); }
+  catch { throw new Error('Paper Factory Node executable is unavailable'); }
+  if (!version) throw new Error('Paper Factory Node executable did not report a valid Node.js version');
+  if (!semver.satisfies(version, range)) {
+    throw new Error(`This Paper Factory commit requires Node.js ${range} (found ${version}); use --node to select a compatible executable. Bridge's own Node requirement is unchanged.`);
+  }
+}
 
 function gitCommand(env: NodeJS.ProcessEnv): GitCommand {
   return async (cwd, args) => {
@@ -119,11 +139,11 @@ export async function installPaperFactory(input: {
   if (!(await stat(canonicalWorkspace)).isDirectory()) throw new Error('Select an existing Paper Factory workspace directory');
   if (input.node && !isAbsolute(input.node)) throw new Error('Use an absolute Node executable path');
   const node = await realpath(input.node ?? process.execPath);
-  let nodeVersion: string;
-  try {
-    nodeVersion = await (services.probeNode ?? runtimeVersion)(node, env);
-  } catch { throw new Error('Paper Factory Node executable is unavailable'); }
-  if (!supportedPaperFactoryNode(nodeVersion)) throw new Error('Paper Factory needs Node 24.22.3+ in major 24, or Node 26.13.1+; use --node. Bridge itself keeps its existing Node requirement.');
+  const verify = async (checkout: string) => {
+    const { version, nodeRange } = await verifyCheckout(checkout, input.revision, runGit);
+    await requireCompatibleNode(node, nodeRange, env, services.probeNode);
+    return version;
+  };
   const directory = input.directory;
   const settings = join(directory, 'selection.json');
   return withConfigFileLock(settings, async () => {
@@ -134,7 +154,7 @@ export async function installPaperFactory(input: {
     let version: string;
     const exists = await lstat(target).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
     if (exists) {
-      version = await verifyCheckout(target, input.revision, runGit);
+      version = await verify(target);
     } else {
       const staging = await mkdtemp(join(dirname(target), '.download-'));
       try {
@@ -142,7 +162,7 @@ export async function installPaperFactory(input: {
         await runGit(staging, ['init', '--quiet', '--template=']);
         await runGit(staging, ['fetch', '--quiet', '--depth=1', '--no-tags', '--no-recurse-submodules', source, input.revision]);
         await runGit(staging, ['checkout', '--quiet', '--detach', 'FETCH_HEAD']);
-        version = await verifyCheckout(staging, input.revision, runGit);
+        version = await verify(staging);
         await rename(staging, target);
       } finally {
         await rm(staging, { recursive: true, force: true });
@@ -153,16 +173,6 @@ export async function installPaperFactory(input: {
     await writeFileAtomic(settings, `${JSON.stringify(selection, null, 2)}\n`);
     return selection;
   });
-}
-
-function supportedPaperFactoryNode(version: string): boolean {
-  const match = /^v(\d+)\.(\d+)\.(\d+)$/u.exec(version);
-  if (!match) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  return major === 24 ? (minor > 22 || minor === 22 && patch >= 3)
-    : major > 26 || major === 26 && (minor > 13 || minor === 13 && patch >= 1);
 }
 
 export async function disablePaperFactory(directory: string): Promise<void> {
@@ -179,10 +189,18 @@ export function factoryRuntimeDirectory(directory: string, selection: PaperFacto
   return join(directory, 'workspaces', workspaceId);
 }
 
-export async function factoryMcpLaunch(directory: string, selection: PaperFactorySelection, dshDescriptor?: string) {
+async function factoryEntry(directory: string, selection: PaperFactorySelection, file: string, env: NodeJS.ProcessEnv) {
+  const checkout = checkoutPath(directory, selection.revision);
+  const entry = await checkedEntry(checkout, file);
+  const pkg = object(await readSmallJson(join(checkout, 'package.json')));
+  await requireCompatibleNode(selection.node, declaredNodeRange(pkg), env);
+  return entry;
+}
+
+export async function factoryMcpLaunch(directory: string, selection: PaperFactorySelection, dshDescriptor?: string, env = process.env) {
   if (!selection.enabled) throw new Error('Paper Factory is not enabled for this profile');
   if (dshDescriptor && !isAbsolute(dshDescriptor)) throw new Error('Use an absolute DSH descriptor path');
-  return { command: selection.node, args: [await checkedEntry(checkoutPath(directory, selection.revision), mcpFile),
+  return { command: selection.node, args: [await factoryEntry(directory, selection, mcpFile, env),
     '--workspace', selection.workspace, '--data-dir', factoryRuntimeDirectory(directory, selection),
     ...(dshDescriptor ? ['--dsh-descriptor', dshDescriptor] : [])] };
 }
@@ -194,7 +212,7 @@ export async function callPaperFactory(directory: string, selection: PaperFactor
       (tool === 'pf_orchestrate' && args.action === 'ar_dispatch_step')) {
     throw new Error('Use the persistent Paper Factory MCP connection for collaboration and asynchronous role dispatch');
   }
-  const launch = await factoryMcpLaunch(directory, selection, dshDescriptor);
+  const launch = await factoryMcpLaunch(directory, selection, dshDescriptor, env);
   const [{ Client }, { StdioClientTransport }] = await Promise.all([
     import('@modelcontextprotocol/sdk/client/index.js'), import('@modelcontextprotocol/sdk/client/stdio.js'),
   ]);
@@ -215,7 +233,7 @@ export function factoryMcpEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 
 export async function factoryDashboard(directory: string, selection: PaperFactorySelection, workspace?: string, timeout = 4000): Promise<unknown> {
   if (!selection.enabled || !workspace || relative(await realpath(workspace), selection.workspace)) throw new Error('Workspace is not enabled for Paper Factory');
-  const entry = await checkedEntry(checkoutPath(directory, selection.revision), dashboardFile);
+  const entry = await factoryEntry(directory, selection, dashboardFile, process.env);
   const result = await execute(selection.node, [entry, selection.workspace], {
     cwd: dirname(entry), env: runtimeEnvironment(), timeout, maxBuffer: 8192, windowsHide: true,
   });

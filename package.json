@@ -1,6 +1,6 @@
 {
   "name": "arg-bridge",
-  "version": "1.28.8",
+  "version": "1.28.9",
   "description": "Bridge Feishu and Lark with Claude Code, Codex CLI, and DeepSeek Harness",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -69,6 +69,7 @@
     "graceful-fs": "^4.2.11",
     "proper-lockfile": "^4.1.2",
     "qrcode-terminal": "^0.12.0",
+    "semver": "^7.8.6",
     "ws": "^8.21.3"
   },
   "devDependencies": {
@@ -77,6 +78,7 @@
     "@types/node": "^22.10.0",
     "@types/proper-lockfile": "^4.1.4",
     "@types/qrcode-terminal": "^0.12.2",
+    "@types/semver": "^7.7.0",
     "@types/ws": "^8.18.1",
     "tsup": "^8.3.5",
     "typescript": "^5.6.3",

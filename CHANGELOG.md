@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.28.9
+
+- Check the selected Paper Factory revision's `engines.node` at installation and launch instead of imposing a fixed Factory Node minimum. Use the existing Node when that revision supports it; a failed upgrade leaves the previous selection active. Bridge's standalone Node requirements are unchanged.
+
 ## 1.28.8
 
 - Add optional, per-profile Paper Factory setup for Codex and DSH. Install a reviewed Git revision for one workspace; ordinary Bridge profiles do not download or start Factory.

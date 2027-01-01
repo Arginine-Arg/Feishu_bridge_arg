@@ -73,7 +73,7 @@ export async function runPaperFactory(action: string, options: Options = {}): Pr
   } else if (action === 'mcp') {
     if (!current?.enabled) throw new Error('Paper Factory is not enabled for this profile');
     const selection = current;
-    const launch = await factoryMcpLaunch(directory, selection, options.dshDescriptor);
+    const launch = await factoryMcpLaunch(directory, selection, options.dshDescriptor, env);
     const childEnv = factoryMcpEnvironment(env);
     if (options.httpPort !== undefined) {
       const port = Number(options.httpPort);
