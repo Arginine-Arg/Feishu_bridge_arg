@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Install Paper Factory once per Bridge state directory instead of per Harness or project. Read the current session's workspace for Feishu and managed Codex/DSH use; leave legacy selections and existing research data intact.
+
 ## 1.28.9
 
 - Check the selected Paper Factory revision's `engines.node` at installation and launch instead of imposing a fixed Factory Node minimum. Use the existing Node when that revision supports it; a failed upgrade leaves the previous selection active. Bridge's standalone Node requirements are unchanged.

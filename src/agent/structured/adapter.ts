@@ -35,6 +35,8 @@ import {
 } from '../codex/provider';
 import { readCcSwitchCurrentProvider } from '../../integrations/cc-switch';
 import { materializeCcSwitchBrokerRuntime } from '../../integrations/cc-switch-provider';
+import { paperFactoryInstallDirectory, paperFactorySessionGuide, readPaperFactoryInstallation } from '../../integrations/paper-factory';
+import type { ManagedPaperFactoryMcp } from '../../integrations/paper-factory-mcp';
 import {
   DEFAULT_RSI_CONFIG,
   DEFAULT_SUBAGENT_CONFIG,
@@ -2777,6 +2779,10 @@ export class StructuredAdapter implements AgentAdapter {
         const payload = {
           ...options,
           prompt: target instanceof RemoteDshPaneSession && writeAuthorization ? `arg-bridge-write --workspace "${writeAuthorization.workspace}" --task ${prompt}` : prompt,
+          ...(!side && !options.liveInputMode && options.cwd && (this.id === 'codex' || this.id === 'dsh') &&
+            this.options.configFile && this.options.profile ? {
+              paperFactoryGuide: await paperFactorySessionGuide(this.options.configFile, this.options.profile, options.cwd).catch(() => undefined),
+            } : {}),
           ...(!side && !options.liveInputMode && target instanceof CodexStructuredSession && options.cwd ? {
             rsiDraftGuide: await projectRsiDraftGuide(options.cwd, await this.currentRsiConfig(), {
               threadId: target.id, taskHash: createHash('sha256').update(options.prompt).digest('hex'), turnStartedAt,
@@ -3384,6 +3390,7 @@ export class StructuredAdapter implements AgentAdapter {
         );
       }
       let restored: CodexStructuredSession | undefined;
+      let factory: ManagedPaperFactoryMcp | undefined;
       try {
         let brokerDeveloperInstructions: string | undefined;
         if (!saved && brokerState.enabled) {
@@ -3400,16 +3407,18 @@ export class StructuredAdapter implements AgentAdapter {
         const brokerConfig = brokerState.enabled
           ? brokerCodexThreadConfig(brokerState.config)
           : undefined;
+        factory = !options.liveInputMode && options.sandbox === 'danger-full-access' ? await this.openPaperFactoryMcp(cwd) : undefined;
         const common = {
           cwd,
           ...(!saved && options.model ? { model: options.model } : {}),
-          ...((!saved && options.reasoningEffort) || brokerConfig
+          ...((!saved && options.reasoningEffort) || brokerConfig || factory
             ? {
                 config: {
                   ...(!saved && options.reasoningEffort
                     ? { model_reasoning_effort: options.reasoningEffort }
                     : {}),
                   ...brokerConfig,
+                  ...factory?.codexConfig,
                 },
               }
             : {}),
@@ -3459,10 +3468,9 @@ export class StructuredAdapter implements AgentAdapter {
               brokerState.config.toolNamespace,
             )
           : undefined;
-        restored = saved && brokerState.enabled
-          ? await this.createMainSession(saved.id, endpoint, rpc, brokerTools)
-          : undefined;
-        main = restored ?? await this.createMainSession(id, endpoint, rpc, brokerTools);
+        if (saved && id !== saved.id) throw new Error('App Server returned a different thread on resume');
+        restored = await this.createMainSession(id, endpoint, rpc, brokerTools, factory);
+        main = restored;
         if (saved) (main as CodexStructuredSession).inheritThreadPermissions(result);
         await (main as CodexStructuredSession).syncState();
         const nativeSpec = this.options.nativeView !== false ? {
@@ -3493,7 +3501,7 @@ export class StructuredAdapter implements AgentAdapter {
               }
             : {}),
         }));
-      } catch (error) { await restored?.close(); rpc.close(); throw error; }
+      } catch (error) { await factory?.close(); await restored?.close(); rpc.close(); throw error; }
     } else if (this.id === 'dsh') {
       const config = this.options.dsh ?? { binaryPath: this.options.binary };
       const modelFile = `${stateFile}.models.json`;
@@ -3532,6 +3540,7 @@ export class StructuredAdapter implements AgentAdapter {
         sandbox: this.options.sandbox,
         sandboxStateDir: directory,
         loadSandboxPath: async () => (await this.currentSubagentsConfig()).sandboxPath,
+        factoryMcp: () => this.openPaperFactoryMcp(cwd),
         sessionId: state?.id === '' ? undefined : options.sessionId ?? saved?.id,
         onSessionId: async id => {
           const history = state?.history ?? (saved ? [{ id: saved.id, updatedAt: 0 }] : []);
@@ -3596,7 +3605,21 @@ export class StructuredAdapter implements AgentAdapter {
       log.info('agent', 'provider-recovery-attached', { scope, thread: id });
     } catch (error) { await observer?.close(); rpc.close(); throw error; }
   }
-  private async createMainSession(id: string, endpoint: string, rpc: RpcClient, brokerTools?: BrokerToolController): Promise<CodexStructuredSession> {
+  private async openPaperFactoryMcp(cwd: string): Promise<ManagedPaperFactoryMcp | undefined> {
+    const { configFile, profile } = this.options;
+    if (!configFile || !profile) return undefined;
+    try {
+      if (!(await readPaperFactoryInstallation(paperFactoryInstallDirectory(configFile)))?.enabled) return undefined;
+      const { openManagedPaperFactoryMcp } = await import('../../integrations/paper-factory-mcp');
+      return await openManagedPaperFactoryMcp({ configPath: configFile, profile, workspace: cwd, env: this.options.env });
+    } catch {
+      log.warn('agent', 'paper-factory-mcp-unavailable');
+      return undefined;
+    }
+  }
+
+  private async createMainSession(id: string, endpoint: string, rpc: RpcClient, brokerTools?: BrokerToolController,
+    factory?: ManagedPaperFactoryMcp): Promise<CodexStructuredSession> {
     const root = this.options.configFile ? await loadRootConfig(this.options.configFile) : undefined;
     const profile = this.options.profile ? root?.profiles[this.options.profile] : undefined;
     const policy = normalizeProviderRecovery(profile?.codex?.providerRecovery ?? this.options.providerRecovery);
@@ -3612,7 +3635,7 @@ export class StructuredAdapter implements AgentAdapter {
       if (typeof config.config?.model_provider === 'string') providerIds.push(config.config.model_provider);
     }
     const recovery = await codexRecoveryOptions({ profileDir: this.options.profileDir, threadId: id, policy, providerIds });
-    const session = new CodexStructuredSession(id, endpoint, rpc, brokerTools, recovery);
+    const session = new CodexStructuredSession(id, endpoint, rpc, brokerTools, recovery, factory);
     const codexHome = rpc.codexHome ?? this.options.codexHome ?? (rpc instanceof RpcClient ? defaultCodexHome(this.options.env ?? process.env) : undefined);
     if (codexHome) await session.initializeLifecycle(codexHome, this.options.profile ?? 'unknown', {
       canRelease: () => {

@@ -133,6 +133,7 @@ export interface AgentRunOptions {
   sideConversationConfirmed?: boolean;
   prompt: string;
   rsiDraftGuide?: string;
+  paperFactoryGuide?: string;
   cwd?: string;
   sessionId?: string;
   threadId?: string;

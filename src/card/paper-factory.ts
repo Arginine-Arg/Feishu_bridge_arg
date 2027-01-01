@@ -1,6 +1,7 @@
 import type { CardActionResponse, LarkChannel, SendOptions } from '@larksuite/channel';
+import { stat } from 'node:fs/promises';
 import { log } from '../core/logger';
-import { factoryDashboard, paperFactoryDirectory, readPaperFactorySelection, type PaperFactorySelection } from '../integrations/paper-factory';
+import { factoryDashboard, findPaperFactoryInstallation, resolvePaperFactoryWorkspace, supportsPaperFactory } from '../integrations/paper-factory';
 
 const stageLabels = {
   DESIGN_METHOD: '方法设计',
@@ -15,7 +16,7 @@ const statusLabels = { active: '进行中', paused: '已暂停', stopped: '已�
 const stageOrder = Object.keys(stageLabels) as Stage[];
 const cardLifetimeMs = 60 * 60_000;
 interface CardBinding {
-  scope: string; chatId: string; directory: string; workspace: string; expiresAt: number; refreshing?: boolean;
+  scope: string; chatId: string; profile: string; key: string; expiresAt: number; refreshing?: boolean;
 }
 const cards = new WeakMap<LarkChannel, Map<string, CardBinding>>();
 
@@ -108,45 +109,55 @@ interface PanelRequest {
   profile: string;
   agentKind: string;
   workspace?: string;
+  readWorkspace?: () => string | undefined;
   admin: boolean;
 }
 
-async function currentSelection(directory: string, expected: PaperFactorySelection): Promise<boolean> {
-  const next = await readPaperFactorySelection(directory).catch(() => undefined);
-  return Boolean(next?.enabled && next.workspace === expected.workspace && next.revision === expected.revision);
+async function panelWorkspace(input: PanelRequest) {
+  const workspace = input.readWorkspace ? input.readWorkspace() : input.workspace;
+  if (!workspace) throw new Error('Current session has no workspace');
+  const target = await resolvePaperFactoryWorkspace(input.configPath, input.profile, workspace);
+  if (!target) throw new Error('Paper Factory is not enabled');
+  const { directory, selection } = target;
+  const { dev, ino } = await stat(selection.workspace, { bigint: true });
+  return { ...target, key: JSON.stringify([directory, selection.revision, selection.node, selection.workspace, `${dev}:${ino}`]) };
+}
+
+async function samePanelWorkspace(input: PanelRequest, key: string): Promise<boolean> {
+  return (await panelWorkspace(input).catch(() => undefined))?.key === key;
 }
 
 export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOptions: SendOptions }): Promise<boolean> {
-  if (input.agentKind !== 'codex' && input.agentKind !== 'dsh') return false;
-  const directory = paperFactoryDirectory(input.configPath, input.profile);
-  const selection = await readPaperFactorySelection(directory).catch(() => undefined);
-  if (!selection?.enabled) return false;
+  if (!supportsPaperFactory(input.agentKind)) return false;
+  const found = await findPaperFactoryInstallation(input.configPath, input.profile).catch(() => undefined);
+  if (!found?.installation.enabled) return false;
   const { channel, chatId, sendOptions } = input;
   if (!input.admin) {
     await channel.send(chatId, { markdown: '❌ Paper Factory 看板仅管理员可查看。' }, sendOptions);
     return true;
   }
-  let panel;
-  try { panel = renderCardProjection(await factoryDashboard(directory, selection, input.workspace)); }
-  catch {
-    if (await currentSelection(directory, selection)) await channel.send(chatId,
-      { markdown: '当前工作区未启用 Factory，或已安装的看板入口不可用。常规 Bridge 功能不受影响。' }, sendOptions);
+  const target = await panelWorkspace(input).catch(() => undefined);
+  const panel = target && await factoryDashboard(target.directory, target.selection, target.selection.workspace)
+    .then(renderCardProjection).catch(() => undefined);
+  if (!target || !panel) {
+    if (!target || await samePanelWorkspace(input, target.key)) await channel.send(chatId,
+      { markdown: '当前工作区无法使用 Factory，或已安装的看板入口不可用。请用 /status 核对工作目录。' }, sendOptions);
     return true;
   }
-  if (!await currentSelection(directory, selection)) return true;
+  if (!await samePanelWorkspace(input, target.key)) return true;
   try {
     const { messageId } = await channel.send(chatId, { card: panel.card }, sendOptions);
     const index = cards.get(channel) ?? new Map<string, CardBinding>();
     for (const [id, entry] of index) if (entry.expiresAt <= Date.now()) index.delete(id);
     const oldest = index.keys().next().value;
     if (index.size >= 100 && oldest !== undefined) index.delete(oldest);
-    if (messageId) index.set(messageId, { chatId, scope: input.scope, directory, workspace: selection.workspace,
+    if (messageId) index.set(messageId, { chatId, scope: input.scope, profile: input.profile, key: target.key,
       expiresAt: Date.now() + cardLifetimeMs });
     cards.set(channel, index);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     if (code === 'format_error' || code === 230099) {
-      if (await currentSelection(directory, selection)) await channel.send(chatId, { markdown: panel.markdown }, sendOptions);
+      if (await samePanelWorkspace(input, target.key)) await channel.send(chatId, { markdown: panel.markdown }, sendOptions);
     } else log.warn('paper-factory', 'card-send-unconfirmed');
   }
   return true;
@@ -155,19 +166,18 @@ export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOpti
 export async function refreshPaperFactoryCard(input: PanelRequest & { messageId: string }): Promise<CardActionResponse> {
   const toast = (content: string) => ({ toast: { type: 'info', content } });
   if (!input.admin) return toast('Paper Factory 看板仅管理员可刷新。');
-  if (input.agentKind !== 'codex' && input.agentKind !== 'dsh') return toast('此 profile 未启用 Factory 看板。');
-  const directory = paperFactoryDirectory(input.configPath, input.profile);
+  if (!supportsPaperFactory(input.agentKind)) return toast('此 Harness 不支持 Factory 看板。');
   const entry = cards.get(input.channel)?.get(input.messageId);
-  if (!entry || entry.expiresAt <= Date.now() || entry.directory !== directory || entry.chatId !== input.chatId || entry.scope !== input.scope) {
+  if (!entry || entry.expiresAt <= Date.now() || entry.profile !== input.profile || entry.chatId !== input.chatId || entry.scope !== input.scope) {
     return toast('看板已失效，请在原会话重新发送 /paper-factory。');
   }
   if (entry.refreshing) return toast('正在刷新此看板。');
   entry.refreshing = true;
   try {
-    const selection = await readPaperFactorySelection(directory);
-    if (!selection?.enabled || selection.workspace !== entry.workspace) return toast('此工作区的 Factory 看板已停用或切换。');
-    const panel = renderCardProjection(await factoryDashboard(directory, selection, input.workspace, 1500));
-    if (!await currentSelection(directory, selection)) return toast('此工作区的 Factory 看板已停用或切换。');
+    const target = await panelWorkspace(input).catch(() => undefined);
+    if (!target || target.key !== entry.key) return toast('此工作区的 Factory 看板已停用或切换，请重新打开。');
+    const panel = renderCardProjection(await factoryDashboard(target.directory, target.selection, target.selection.workspace, 1500));
+    if (!await samePanelWorkspace(input, entry.key)) return toast('此工作区的 Factory 看板已停用或切换，请重新打开。');
     return { card: { type: 'raw', data: panel.card } };
   } catch {
     return toast('未能读取此会话绑定的流程。看板保留上次快照。');

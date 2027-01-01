@@ -1264,7 +1264,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     if (await maybeSendPaperFactoryCard({ channel, chatId: msg.chatId, scope,
       sendOptions: { replyTo: msg.messageId, ...(chatMode === 'topic' && threadId ? { replyInThread: true } : {}) },
       configPath: controls.configPath, profile: controls.profile, agentKind: controls.profileConfig.agentKind,
-      workspace: workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
+      readWorkspace: () => workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
       admin: canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok })) return;
   }
 

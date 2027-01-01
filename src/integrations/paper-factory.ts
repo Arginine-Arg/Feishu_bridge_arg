@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,20 +8,35 @@ import semver from 'semver';
 import { resolveAppPaths } from '../config/app-paths';
 import { withConfigFileLock } from '../config/profile-store';
 import { writeFileAtomic } from '../platform/atomic-write';
+import { resolveWorkingDirectory } from '../policy/workspace';
 
 export const PAPER_FACTORY_REPO = 'half-lang/paper-factory';
+export const PAPER_FACTORY_REVISION = 'dcbd49cbcaf4f47dc3b6ada116157a629982c647';
 const revisionPattern = /^[0-9a-f]{40}$/u;
 const mcpFile = 'src/headless/mcp-server.js';
 const dashboardFile = 'src/headless/dashboard.js';
 const execute = promisify(execFile);
 
-export interface PaperFactorySelection {
+export interface PaperFactoryInstallation {
   protocol: 1;
   enabled: boolean;
   revision: string;
   version: string;
-  workspace: string;
   node: string;
+}
+
+export interface PaperFactorySelection extends PaperFactoryInstallation {
+  workspace: string;
+}
+
+export interface PaperFactoryWorkspace {
+  directory: string;
+  selection: PaperFactorySelection;
+  dataDirectory: string;
+}
+
+export function paperFactoryInstallDirectory(configPath: string): string {
+  return join(dirname(resolve(configPath)), 'paper-factory');
 }
 
 export function paperFactoryDirectory(configPath: string, profile: string): string {
@@ -39,18 +54,80 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export async function readPaperFactorySelection(directory: string): Promise<PaperFactorySelection | undefined> {
+function readInstallation(directory: string, scoped: true): Promise<PaperFactorySelection | undefined>;
+function readInstallation(directory: string, scoped: false): Promise<PaperFactoryInstallation | undefined>;
+async function readInstallation(directory: string, scoped: boolean): Promise<PaperFactoryInstallation | PaperFactorySelection | undefined> {
   let raw;
-  try { raw = object(await readSmallJson(join(directory, 'selection.json'))); }
+  try {
+    const info = await lstat(directory);
+    if (!info.isDirectory()) throw new Error('Paper Factory install directory may not be redirected');
+    raw = object(await readSmallJson(join(directory, 'selection.json')));
+  }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
   if (raw.protocol !== 1 || typeof raw.enabled !== 'boolean' ||
       typeof raw.revision !== 'string' || !revisionPattern.test(raw.revision) ||
       typeof raw.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(raw.version) ||
-      typeof raw.workspace !== 'string' || !isAbsolute(raw.workspace) ||
       typeof raw.node !== 'string' || !isAbsolute(raw.node)) throw new Error('Invalid Paper Factory selection');
-  return { protocol: 1, enabled: raw.enabled, revision: raw.revision, version: raw.version, workspace: raw.workspace, node: raw.node };
+  const installation: PaperFactoryInstallation = { protocol: 1, enabled: raw.enabled, revision: raw.revision, version: raw.version, node: raw.node };
+  if (!scoped && raw.workspace === undefined) return installation;
+  if (!scoped || typeof raw.workspace !== 'string' || !isAbsolute(raw.workspace)) throw new Error('Invalid Paper Factory selection scope');
+  return { ...installation, workspace: raw.workspace };
 }
 
+export function readPaperFactoryInstallation(directory: string): Promise<PaperFactoryInstallation | undefined> {
+  return readInstallation(directory, false);
+}
+
+export function readPaperFactorySelection(directory: string): Promise<PaperFactorySelection | undefined> {
+  return readInstallation(directory, true);
+}
+
+export function supportsPaperFactory(agentKind: string): boolean {
+  return agentKind === 'codex' || agentKind === 'dsh';
+}
+
+export async function findPaperFactoryInstallation(configPath: string, profile?: string) {
+  const directory = paperFactoryInstallDirectory(configPath);
+  const shared = await readPaperFactoryInstallation(directory);
+  if (shared?.enabled) return { directory, installation: shared, scope: 'shared' as const };
+  if (profile) {
+    const legacyDirectory = paperFactoryDirectory(configPath, profile);
+    const selection = await readPaperFactorySelection(legacyDirectory);
+    if (selection?.enabled || (!shared && selection)) {
+      return { directory: legacyDirectory, installation: selection, scope: 'legacy' as const };
+    }
+  }
+  return shared ? { directory, installation: shared, scope: 'shared' as const } : undefined;
+}
+
+export async function resolvePaperFactoryWorkspace(configPath: string, profile: string | undefined, workspace: string | undefined): Promise<PaperFactoryWorkspace | undefined> {
+  const found = await findPaperFactoryInstallation(configPath, profile);
+  if (!found?.installation.enabled) return undefined;
+  const requested = workspace ?? (found.scope === 'legacy' ? found.installation.workspace : undefined);
+  if (!requested || !isAbsolute(requested)) throw new Error('Open Paper Factory from an existing absolute session workspace');
+  const resolved = await resolveWorkingDirectory(requested);
+  if (!resolved.ok) throw new Error(resolved.userVisible);
+  const { cwdRealpath } = resolved;
+  if (found.scope === 'legacy' && relative(cwdRealpath, found.installation.workspace)) {
+    throw new Error('Workspace is not enabled for the legacy Paper Factory selection');
+  }
+  const selection = { ...found.installation, workspace: cwdRealpath };
+  const dataRoot = profile ? paperFactoryDirectory(configPath, profile) : found.directory;
+  return { directory: found.directory, selection, dataDirectory: factoryRuntimeDirectory(dataRoot, selection) };
+}
+
+export async function paperFactorySessionGuide(configPath: string, profile: string, workspace: string): Promise<string | undefined> {
+  const shared = await readPaperFactoryInstallation(paperFactoryInstallDirectory(configPath));
+  if (!shared?.enabled) return undefined;
+  const active = await resolvePaperFactoryWorkspace(configPath, profile, workspace);
+  if (!active?.selection.enabled) return undefined;
+  return `[Bridge: Paper Factory is installed for this conversation's current workspace. ` +
+    `When the user requests Factory, prefer the arg_bridge_paper_factory MCP tools if available. ` +
+    `Otherwise use the permitted local shell in the current workspace: send a JSON argument object such as {"action":"ar_status"} ` +
+    `to arg-bridge paper-factory call --profile ${JSON.stringify(profile)} --tool pf_orchestrate on stdin. ` +
+    `Use a persistent workspace-bound MCP connection for collaboration and asynchronous dispatch. ` +
+    `Never switch workspaces, change approvals, start research, or send material to a collaborator without user authorization.]`;
+}
 async function verifyCheckout(directory: string, revision: string, runGit: GitCommand) {
   const commit = (await runGit(directory, ['rev-parse', 'HEAD'])).trim();
   if (commit !== revision) throw new Error('Paper Factory checkout does not match the selected revision');
@@ -124,19 +201,25 @@ function checkoutPath(directory: string, revision: string): string {
   return join(directory, 'checkouts', revision);
 }
 
-export async function installPaperFactory(input: {
+interface InstallInput {
   directory: string;
   revision: string;
-  workspace: string;
+  workspace?: string;
   node?: string;
   https?: boolean;
   env?: NodeJS.ProcessEnv;
-}, services: { runGit?: GitCommand; probeNode?: RuntimeVersion } = {}): Promise<PaperFactorySelection> {
+}
+
+interface InstallServices { runGit?: GitCommand; probeNode?: RuntimeVersion; }
+
+export function installPaperFactory(input: InstallInput & { workspace: string }, services?: InstallServices): Promise<PaperFactorySelection>;
+export function installPaperFactory(input: InstallInput, services?: InstallServices): Promise<PaperFactoryInstallation>;
+export async function installPaperFactory(input: InstallInput, services: InstallServices = {}): Promise<PaperFactoryInstallation> {
   const env = input.env ?? process.env;
   const runGit = services.runGit ?? gitCommand(env);
   if (!revisionPattern.test(input.revision)) throw new Error('Paper Factory requires an exact 40-character Git commit');
-  const canonicalWorkspace = await realpath(input.workspace);
-  if (!(await stat(canonicalWorkspace)).isDirectory()) throw new Error('Select an existing Paper Factory workspace directory');
+  const workspace = input.workspace === undefined ? undefined : await resolveWorkingDirectory(input.workspace);
+  if (workspace && !workspace.ok) throw new Error(workspace.userVisible);
   if (input.node && !isAbsolute(input.node)) throw new Error('Use an absolute Node executable path');
   const node = await realpath(input.node ?? process.execPath);
   const verify = async (checkout: string) => {
@@ -146,6 +229,8 @@ export async function installPaperFactory(input: {
   };
   const directory = input.directory;
   const settings = join(directory, 'selection.json');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!(await lstat(directory)).isDirectory()) throw new Error('Paper Factory install directory may not be redirected');
   return withConfigFileLock(settings, async () => {
     if (!(await lstat(directory)).isDirectory()) throw new Error('Paper Factory install directory may not be redirected');
     const target = checkoutPath(await realpath(directory), input.revision);
@@ -168,18 +253,19 @@ export async function installPaperFactory(input: {
         await rm(staging, { recursive: true, force: true });
       }
     }
-    const selection: PaperFactorySelection = { protocol: 1, enabled: true, revision: input.revision, version,
-      workspace: canonicalWorkspace, node };
+    const selection = { protocol: 1 as const, enabled: true, revision: input.revision, version, node,
+      ...(workspace?.ok ? { workspace: workspace.cwdRealpath } : {}) };
     await writeFileAtomic(settings, `${JSON.stringify(selection, null, 2)}\n`);
     return selection;
   });
 }
 
-export async function disablePaperFactory(directory: string): Promise<void> {
+export async function disablePaperFactory(directory: string, scoped = true): Promise<void> {
   const settings = join(directory, 'selection.json');
-  if (!await readPaperFactorySelection(directory)) return;
+  const read = scoped ? readPaperFactorySelection : readPaperFactoryInstallation;
+  if (!await read(directory)) return;
   await withConfigFileLock(settings, async () => {
-    const selection = await readPaperFactorySelection(directory);
+    const selection = await read(directory);
     if (selection?.enabled) await writeFileAtomic(settings, `${JSON.stringify({ ...selection, enabled: false }, null, 2)}\n`);
   });
 }
@@ -189,7 +275,7 @@ export function factoryRuntimeDirectory(directory: string, selection: PaperFacto
   return join(directory, 'workspaces', workspaceId);
 }
 
-async function factoryEntry(directory: string, selection: PaperFactorySelection, file: string, env: NodeJS.ProcessEnv) {
+async function factoryEntry(directory: string, selection: PaperFactoryInstallation, file: string, env: NodeJS.ProcessEnv) {
   const checkout = checkoutPath(directory, selection.revision);
   const entry = await checkedEntry(checkout, file);
   const pkg = object(await readSmallJson(join(checkout, 'package.json')));
@@ -197,22 +283,23 @@ async function factoryEntry(directory: string, selection: PaperFactorySelection,
   return entry;
 }
 
-export async function factoryMcpLaunch(directory: string, selection: PaperFactorySelection, dshDescriptor?: string, env = process.env) {
+export async function factoryMcpLaunch(directory: string, selection: PaperFactorySelection, dshDescriptor?: string, env = process.env,
+  dataDirectory = factoryRuntimeDirectory(directory, selection)) {
   if (!selection.enabled) throw new Error('Paper Factory is not enabled for this profile');
   if (dshDescriptor && !isAbsolute(dshDescriptor)) throw new Error('Use an absolute DSH descriptor path');
   return { command: selection.node, args: [await factoryEntry(directory, selection, mcpFile, env),
-    '--workspace', selection.workspace, '--data-dir', factoryRuntimeDirectory(directory, selection),
+    '--workspace', selection.workspace, '--data-dir', dataDirectory,
     ...(dshDescriptor ? ['--dsh-descriptor', dshDescriptor] : [])] };
 }
 
 export async function callPaperFactory(directory: string, selection: PaperFactorySelection, tool: string,
-  args: Record<string, unknown>, env: NodeJS.ProcessEnv, dshDescriptor?: string): Promise<unknown> {
+  args: Record<string, unknown>, env: NodeJS.ProcessEnv, dshDescriptor?: string, dataDirectory?: string): Promise<unknown> {
   if (relative(await realpath(process.cwd()), selection.workspace)) throw new Error('Run Paper Factory from the enabled workspace');
   if (!/^pf_[a-z_]{1,42}$/u.test(tool) || tool === 'pf_collaborate' || tool === 'pf_dsh_bridge' ||
       (tool === 'pf_orchestrate' && args.action === 'ar_dispatch_step')) {
     throw new Error('Use the persistent Paper Factory MCP connection for collaboration and asynchronous role dispatch');
   }
-  const launch = await factoryMcpLaunch(directory, selection, dshDescriptor, env);
+  const launch = await factoryMcpLaunch(directory, selection, dshDescriptor, env, dataDirectory);
   const [{ Client }, { StdioClientTransport }] = await Promise.all([
     import('@modelcontextprotocol/sdk/client/index.js'), import('@modelcontextprotocol/sdk/client/stdio.js'),
   ]);

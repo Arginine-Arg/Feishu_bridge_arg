@@ -112,7 +112,7 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<CardActi
       const { refreshPaperFactoryCard } = await import('./paper-factory');
       return refreshPaperFactoryCard({ channel: deps.channel, chatId, scope, messageId: deps.evt.messageId,
         configPath: deps.controls.configPath, profile: deps.controls.profile, agentKind: deps.controls.profileConfig.agentKind,
-        workspace: deps.workspaces.cwdFor(scope) ?? deps.controls.profileConfig.workspaces.default,
+        readWorkspace: () => deps.workspaces.cwdFor(scope) ?? deps.controls.profileConfig.workspaces.default,
         admin: canRunAdminCommand(deps.controls.profileConfig, deps.controls, operatorId).ok });
     }
     if (cmd === 'live.input') {

@@ -34,6 +34,7 @@ import { DshSteerChannel } from './steer-channel';
 import { DSH_STEER_FD_IN, DSH_STEER_FD_OUT, dshSteerPatchEntry, dshSteerPlugin } from './steer-plugin';
 import type { BrokerToolHost } from '../subagents/broker-tools';
 import { managedSandboxEnv } from '../subagents/sandbox';
+import type { ManagedPaperFactoryMcp } from '../../integrations/paper-factory-mcp';
 
 interface DshSessionOptions {
   config: DshConfig;
@@ -59,6 +60,7 @@ interface DshSessionOptions {
     release?(controller: BrokerToolHost): void;
   } | undefined>;
   closeBroker?(): Promise<void>;
+  factoryMcp?(): Promise<ManagedPaperFactoryMcp | undefined>;
 }
 
 /** What one running DSH turn exposes to `/model` and `/steer`. */
@@ -91,6 +93,7 @@ const IMAGE_MIMES: Record<string, string> = {
 };
 
 export class DshStructuredSession implements StructuredSession {
+  private paperFactory?: ManagedPaperFactoryMcp;
   private sessionId: string | undefined;
   private active?: { cancel(): Promise<void>; goal?: (command: string) => Promise<string> };
   private live?: LiveTurn;
@@ -358,6 +361,7 @@ export class DshStructuredSession implements StructuredSession {
   async close(): Promise<void> {
     this.closed = true;
     await this.interrupt();
+    await this.paperFactory?.close();
     await this.settings.closeBroker?.();
   }
 
@@ -658,7 +662,12 @@ export class DshStructuredSession implements StructuredSession {
           clientCapabilities: {},
         }), START_TIMEOUT);
         if (!info.agentCapabilities?.sessionCapabilities?.close) throw new Error('当前 DSH 版缺少 ACP 会话关闭支持');
-        const mcpServers = mcp ? [mcp.descriptor] : [];
+        let factory: ManagedPaperFactoryMcp | undefined;
+        if (!prepareOnly && (options.sandbox ?? this.settings.sandbox) === 'danger-full-access' &&
+            info.agentCapabilities?.mcpCapabilities?.http) {
+          factory = this.paperFactory ??= await this.settings.factoryMcp?.();
+        }
+        const mcpServers = [...(mcp ? [mcp.descriptor] : []), ...(factory ? [factory.descriptor] : [])];
         let configOptions;
         if (this.sessionId) {
           const resumed = await request('session/resume', connection.resumeSession({ sessionId: this.sessionId, cwd: this.settings.cwd, mcpServers }), START_TIMEOUT);
@@ -696,6 +705,7 @@ export class DshStructuredSession implements StructuredSession {
         if (signal.aborted) return 'interrupted';
         if (prepareOnly) return 'normal';
         const prompt: PromptRequest['prompt'] = [{ type: 'text', text: options.prompt }];
+        if (options.paperFactoryGuide) prompt.push({ type: 'text', text: options.paperFactoryGuide });
         if (options.images?.length) {
           if (!info.agentCapabilities.promptCapabilities?.image) throw new Error('当前 DeepSeek Harness 模型未声明图片输入支持');
           for (const path of options.images) {
@@ -709,7 +719,10 @@ export class DshStructuredSession implements StructuredSession {
         const steerLoaded = channel ? await channel.ready() : false;
         this.live = { sessionId, selection, ...(steerLoaded ? { steer: channel! } : {}), switch: applySelection };
         if (!steerLoaded) log.warn('agent', 'dsh-steer-unavailable', { sessionId });
-        const result = await request('session/prompt', connection.prompt({ sessionId, prompt }));
+        const releaseFactory = factory?.allowTurn(signal);
+        let result;
+        try { result = await request('session/prompt', connection.prompt({ sessionId, prompt })); }
+        finally { releaseFactory?.(); }
         if (signal.aborted || result.stopReason === 'cancelled') return 'interrupted';
         if (result.stopReason !== 'end_turn') throw new Error(`DeepSeek Harness 终止原因：${result.stopReason}；未确认任务完成。`);
         return 'normal';

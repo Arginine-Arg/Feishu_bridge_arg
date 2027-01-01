@@ -1,7 +1,9 @@
-import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LarkChannel } from '@larksuite/channel';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { maybeSendPaperFactoryCard, refreshPaperFactoryCard, renderPaperFactoryWorkflow } from '../../../src/card/paper-factory';
 import { isBridgeCommand } from '../../../src/commands';
@@ -9,7 +11,9 @@ import { runSettings } from '../../../src/cli/commands/settings';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
 import { createRootConfig, saveRootConfig } from '../../../src/config/profile-store';
 import { callPaperFactory, disablePaperFactory, factoryDashboard, factoryMcpLaunch, installPaperFactory, paperFactoryDirectory,
-  readPaperFactorySelection } from '../../../src/integrations/paper-factory';
+  paperFactoryInstallDirectory, paperFactorySessionGuide, readPaperFactoryInstallation, readPaperFactorySelection,
+  resolvePaperFactoryWorkspace } from '../../../src/integrations/paper-factory';
+import { openManagedPaperFactoryMcp } from '../../../src/integrations/paper-factory-mcp';
 
 const roots: string[] = [];
 const revision = '0123456789abcdef0123456789abcdef01234567';
@@ -81,6 +85,143 @@ describe('optional Paper Factory', () => {
     expect(await readFile(fixture.configPath, 'utf8')).toBe(fixture.original);
     expect(await readPaperFactorySelection(fixture.directory)).toBeUndefined();
     await expect(readFile(join(fixture.directory, 'selection.json.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await paperFactorySessionGuide(fixture.configPath, harness, fixture.root)).toBeUndefined();
+  });
+
+  it('installs one pinned checkout without a config, profile or workspace and resolves each session only on use', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'ab-pf-shared-')));
+    roots.push(root);
+    const configPath = join(root, 'config.json');
+    const directory = paperFactoryInstallDirectory(configPath);
+    const runGit = factoryGit(revision, { engines: { node: '>=20.12.0 <27' } });
+    const [first, second] = await Promise.all([installPaperFactory({ directory, revision }, { runGit }),
+      installPaperFactory({ directory, revision }, { runGit })]);
+    expect(first).toEqual(second);
+    expect(first).not.toHaveProperty('workspace');
+    expect(await readPaperFactoryInstallation(directory)).toEqual(first);
+    expect(runGit.mock.calls.filter(([, args]) => args[0] === 'fetch')).toHaveLength(1);
+    expect((await readdir(root)).sort()).toEqual(['paper-factory']);
+    const [workspaceA, workspaceB] = [join(root, 'study-a'), join(root, 'study-b')];
+    await Promise.all([mkdir(workspaceA), mkdir(workspaceB)]);
+    const [codexA, dshB, codexB] = await Promise.all([
+      resolvePaperFactoryWorkspace(configPath, 'codex', workspaceA), resolvePaperFactoryWorkspace(configPath, 'dsh', workspaceB),
+      resolvePaperFactoryWorkspace(configPath, 'codex', workspaceB),
+    ]);
+    expect([codexA, dshB, codexB].map(scope => scope?.directory)).toEqual([directory, directory, directory]);
+    expect([codexA, dshB, codexB].map(scope => scope?.selection.workspace)).toEqual([workspaceA, workspaceB, workspaceB]);
+    expect(new Set([codexA?.dataDirectory, dshB?.dataDirectory, codexB?.dataDirectory]).size).toBe(3);
+    expect(await paperFactorySessionGuide(configPath, 'codex', workspaceA)).toContain('paper-factory call --profile "codex"');
+    expect(await paperFactorySessionGuide(configPath, 'dsh', workspaceB)).toContain('paper-factory call --profile "dsh"');
+    await expect(resolvePaperFactoryWorkspace(configPath, 'dsh', undefined)).rejects.toThrow(/session workspace/u);
+    await expect(resolvePaperFactoryWorkspace(configPath, 'dsh', tmpdir())).rejects.toThrow(/工作目录/u);
+    expect((await readdir(root)).sort()).toEqual(['paper-factory', 'study-a', 'study-b']);
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runSettings({ paperFactory: true, json: true, env: { LARK_CHANNEL_HOME: root } });
+    expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({ scope: 'shared', state: 'enabled', workspaceMode: 'session' });
+  });
+
+  it('uses the new shared revision without moving legacy project data or re-enabling a disabled legacy selection', async () => {
+    const fixture = await setup();
+    const globalDirectory = paperFactoryInstallDirectory(fixture.configPath);
+    const sharedRevision = 'b'.repeat(40);
+    const metadata = { engines: { node: '>=20.12.0 <27' } };
+    await installPaperFactory({ directory: fixture.directory, revision, workspace: fixture.root }, { runGit: factoryGit(revision, metadata) });
+    const legacyBytes = await readFile(join(fixture.directory, 'selection.json'), 'utf8');
+    const legacyScope = await resolvePaperFactoryWorkspace(fixture.configPath, fixture.profile, fixture.root);
+    await installPaperFactory({ directory: globalDirectory, revision: sharedRevision }, { runGit: factoryGit(sharedRevision, metadata) });
+    const sharedScope = await resolvePaperFactoryWorkspace(fixture.configPath, fixture.profile, fixture.root);
+    expect(sharedScope).toMatchObject({ directory: globalDirectory, dataDirectory: legacyScope?.dataDirectory, selection: { revision: sharedRevision } });
+    expect(await readFile(join(fixture.directory, 'selection.json'), 'utf8')).toBe(legacyBytes);
+    await disablePaperFactory(globalDirectory, false);
+    expect(await resolvePaperFactoryWorkspace(fixture.configPath, fixture.profile, fixture.root)).toEqual(legacyScope);
+    await disablePaperFactory(fixture.directory);
+    expect(await resolvePaperFactoryWorkspace(fixture.configPath, fixture.profile, fixture.root)).toBeUndefined();
+    expect(await readFile(fixture.configPath, 'utf8')).toBe(fixture.original);
+  });
+
+  it('shows different Codex and DSH workspaces from one install and fails closed after a topic changes cwd', async () => {
+    const fixture = await setup();
+    const directory = paperFactoryInstallDirectory(fixture.configPath);
+    await installPaperFactory({ directory, revision }, { runGit: factoryGit(revision, { engines: { node: '>=20.12.0 <27' } }) });
+    const workspaceA = join(fixture.root, 'study-a');
+    const workspaceB = join(fixture.root, 'study-b');
+    await Promise.all([mkdir(workspaceA), mkdir(workspaceB)]);
+    await Promise.all([writeFile(join(workspaceA, 'revision'), '41'), writeFile(join(workspaceB, 'revision'), '72')]);
+    await writeFile(join(directory, 'checkouts', revision, manifest.dashboard),
+      `const fs = require('node:fs'); const path = require('node:path'); const revision = Number(fs.readFileSync(path.join(process.argv[2], 'revision'), 'utf8')); console.log(JSON.stringify({...${JSON.stringify(workflow)}, revision}));`);
+    fixture.send.mockResolvedValueOnce({ messageId: 'panel-a' }).mockResolvedValueOnce({ messageId: 'panel-b' });
+    let current = workspaceA;
+    const topicA = { ...fixture.request, readWorkspace: () => current };
+    const topicB = { ...fixture.request, scope: 'oc_test:study-b', profile: 'dsh', agentKind: 'dsh', workspace: workspaceB };
+    expect(await maybeSendPaperFactoryCard(topicA)).toBe(true);
+    expect(await maybeSendPaperFactoryCard(topicB)).toBe(true);
+    expect(JSON.stringify(fixture.send.mock.calls[0]?.[1])).toContain('修订 41');
+    expect(JSON.stringify(fixture.send.mock.calls[1]?.[1])).toContain('修订 72');
+    expect(await refreshPaperFactoryCard({ ...topicA, messageId: 'panel-a' })).toHaveProperty('card.type', 'raw');
+    expect(await refreshPaperFactoryCard({ ...topicB, messageId: 'panel-a' })).not.toHaveProperty('card');
+    current = workspaceB;
+    expect(await refreshPaperFactoryCard({ ...topicA, messageId: 'panel-a' })).not.toHaveProperty('card');
+    expect(await refreshPaperFactoryCard({ ...topicB, messageId: 'panel-b', admin: false })).not.toHaveProperty('card');
+    expect(await maybeSendPaperFactoryCard({ ...topicA, agentKind: 'claude' })).toBe(false);
+    await rename(workspaceB, join(fixture.root, 'previous-study-b'));
+    await mkdir(workspaceB);
+    await writeFile(join(workspaceB, 'revision'), '99');
+    expect(await refreshPaperFactoryCard({ ...topicB, messageId: 'panel-b' })).not.toHaveProperty('card');
+  });
+
+  it('binds native MCP to one real workspace and a live authorization without inheriting unrelated secrets', async () => {
+    const fixture = await setup();
+    const directory = paperFactoryInstallDirectory(fixture.configPath);
+    const other = join(fixture.root, 'another-project');
+    await mkdir(other);
+    const stdinServer = join(directory, 'checkouts', revision, manifest.mcp);
+    const open = () => openManagedPaperFactoryMcp({ configPath: fixture.configPath, profile: fixture.profile, workspace: fixture.root,
+      env: { ...process.env, SECRET_FIXTURE: 'must-not-inherit' } });
+    expect(await open()).toBeUndefined();
+    await installPaperFactory({ directory, revision }, { runGit: factoryGit(revision, { engines: { node: '>=20.12.0 <27' } }) });
+    await writeFile(stdinServer, `
+      const readline = require('node:readline').createInterface({ input: process.stdin });
+      readline.on('line', line => {
+        const request = JSON.parse(line);
+        if (request.id === undefined) return;
+        let result;
+        if (request.method === 'initialize') result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
+        if (request.method === 'tools/list') result = { tools: [{ name: 'pf_fixture', inputSchema: { type: 'object' } }] };
+        if (request.method === 'tools/call') result = { content: [{ type: 'text', text: 'confirmed' }], structuredContent: {
+          workspace: process.argv[3], cwd: process.cwd(), dataDir: process.argv[5], hasOtherSecret: Boolean(process.env.SECRET_FIXTURE),
+        } };
+        console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+      });
+    `);
+    const relay = await open();
+    expect(relay?.descriptor.url).toMatch(/^http:\/\/127\.0\.0\.1:/u);
+    const endpoint = new URL(relay!.descriptor.url);
+    const headers = Object.fromEntries(relay!.descriptor.headers.map(({ name, value }) => [name, value]));
+    const client = new Client({ name: 'factory-test', version: '1' });
+    try {
+      expect((await fetch(endpoint)).status).toBe(404);
+      expect((await fetch(endpoint, { headers: { ...headers, Origin: 'https://example.test' } })).status).toBe(404);
+      await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers } }));
+      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['pf_fixture']);
+      await expect(client.callTool({ name: 'pf_fixture' })).resolves.toMatchObject({ isError: true });
+      const controller = new AbortController();
+      const finish = relay!.allowTurn(controller.signal);
+      await expect(client.callTool({ name: 'pf_fixture', arguments: { workspacePath: other } })).resolves.toMatchObject({ isError: true });
+      const scope = await resolvePaperFactoryWorkspace(fixture.configPath, fixture.profile, fixture.root);
+      await expect(client.callTool({ name: 'pf_fixture' })).resolves.toMatchObject({ structuredContent: {
+        workspace: fixture.root, cwd: fixture.root, dataDir: scope?.dataDirectory, hasOtherSecret: false,
+      } });
+      controller.abort();
+      await expect(client.callTool({ name: 'pf_fixture' })).resolves.toMatchObject({ isError: true });
+      finish();
+      const release = relay!.allowTurn(new AbortController().signal);
+      await disablePaperFactory(directory, false);
+      await expect(client.callTool({ name: 'pf_fixture' })).resolves.toMatchObject({ isError: true });
+      release();
+    } finally {
+      await client.close();
+      await relay!.close();
+    }
   });
 
   it.each(['codex', 'dsh'] as const)('uses a scoped installation for %s and disables without modifying the profile', async harness => {

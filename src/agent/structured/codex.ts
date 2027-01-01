@@ -23,6 +23,7 @@ import { threadIsIdle } from './thread-idle';
 import { isManualRecoveryCommand } from '../native-commands';
 import { BRIDGE_CODEX_INPUT_PREFIX, isTerminalInput } from './input-origin';
 import { parseWriteAuthorizationPrompt } from './write-authorization';
+import type { ManagedPaperFactoryMcp } from '../../integrations/paper-factory-mcp';
 
 const toolItems = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'collabAgentToolCall', 'webSearch', 'imageGeneration', 'dynamicToolCall']);
 const FINAL_PROVIDER_ERROR_CHECK_MS = 1_000;
@@ -103,6 +104,7 @@ export class CodexStructuredSession implements StructuredSession {
     private readonly rpc: RpcClient,
     private readonly brokerTools?: BrokerToolHost,
     private readonly recovery?: CodexRecoveryOptions,
+    private readonly paperFactory?: ManagedPaperFactoryMcp,
   ) {
     this.ledger = new RecoveryLedger(id);
     this.recoveryEnabled = recovery?.enabled ?? recovery?.policy.enabled !== false;
@@ -963,6 +965,7 @@ export class CodexStructuredSession implements StructuredSession {
     let completion = new Promise<void>(resolve => { this.complete = resolve; });
     const abort = () => { void this.interrupt().catch(error => this.disconnected(error)); };
     signal.addEventListener('abort', abort, { once: true });
+    let releaseFactory: (() => void) | undefined;
     try {
       if (options.liveInputMode === 'command' || options.liveInputMode === 'control') {
         for (const event of [...await this.command(options.prompt), ...this.drainCommands()]) emit(event);
@@ -987,8 +990,12 @@ export class CodexStructuredSession implements StructuredSession {
         this.phase = 'submitted';
         const input: Wire[] = [{ type: 'text', text: this.selectedSkill ? `$${this.selectedSkill.name}\n${options.prompt}` : options.prompt }];
         if (options.rsiDraftGuide) input.push({ type: 'text', text: options.rsiDraftGuide });
+        if (options.paperFactoryGuide) input.push({ type: 'text', text: options.paperFactoryGuide });
         if (this.selectedSkill) { input.push({ type: 'skill', ...this.selectedSkill }); this.selectedSkill = undefined; }
         for (const path of options.images ?? []) input.push({ type: 'localImage', path });
+        if (options.sandbox === 'danger-full-access' && (!this.threadPermissions || this.threadPermissions.sandbox?.type === 'dangerFullAccess')) {
+          releaseFactory = this.paperFactory?.allowTurn(signal);
+        }
         const result = await this.rpc.request('turn/start', {
           threadId: this.id,
           input,
@@ -1002,7 +1009,7 @@ export class CodexStructuredSession implements StructuredSession {
         if (signal.aborted) await this.interrupt();
       }
       await completion;
-    } finally { signal.removeEventListener('abort', abort); this.emit = undefined; this.complete = undefined; this.waitingForPriorTurn = false; }
+    } finally { releaseFactory?.(); signal.removeEventListener('abort', abort); this.emit = undefined; this.complete = undefined; this.waitingForPriorTurn = false; }
   }
   setBrokerWriteAuthorization(authorization: WriteAuthorization | undefined): void {
     this.brokerTools?.setWriteAuthorization?.(authorization);
@@ -1387,6 +1394,7 @@ export class CodexStructuredSession implements StructuredSession {
     await this.close();
   }
   async close(): Promise<void> {
+    await this.paperFactory?.close();
     await this.unregisterHandoff?.(); this.unregisterHandoff = undefined;
     this.recoveryBlocked = true; this.cancelRecovery();
     await this.recoveryEvents;
