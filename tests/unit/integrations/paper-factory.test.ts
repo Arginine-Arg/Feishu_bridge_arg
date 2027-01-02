@@ -405,6 +405,7 @@ describe('optional Paper Factory', () => {
     expect(enqueue).toHaveBeenCalledOnce();
     expect(enqueue.mock.calls[0]?.[0]).toContain('"action":"start_auto"');
     expect(enqueue.mock.calls[0]?.[0]).toContain('"expectedRevision":2');
+    expect(enqueue.mock.calls[0]?.[0]).toContain('如果工具回执显示 ready，立即');
     expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ minutes:'10',steps:'2' } })).not.toHaveProperty('card');
     expect(enqueue).toHaveBeenCalledOnce();
     const verify = enqueue.mock.calls[0]![1];
