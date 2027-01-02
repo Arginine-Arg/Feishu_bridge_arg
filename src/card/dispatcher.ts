@@ -72,13 +72,10 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<CardActi
   const operatorId = deps.evt.operator.openId;
   const chatId = deps.evt.chatId;
 
-  // CardKit 2.0 form submits drop user-input values from action.value; they
-  // arrive on raw.action.form_value. The SDK forwards the raw event when
-  // includeRawEvent: true is set on the channel options.
   const raw = (deps.evt as CardActionEvent & { raw?: unknown }).raw as
     | { action?: { form_value?: Record<string, unknown> } }
     | undefined;
-  const formValue = raw?.action?.form_value;
+  const formValue = deps.evt.action.formValue ?? raw?.action?.form_value;
 
   // Resolve the click's session scope. For topic groups we need to know
   // the message's thread_id so the action targets the right topic's
@@ -109,10 +106,26 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<CardActi
   const cmd = typeof payload.cmd === 'string' ? payload.cmd : '';
   if (cmd) {
     if (cmd === 'paper-factory') {
-      const { refreshPaperFactoryCard } = await import('./paper-factory');
+      const [{ refreshPaperFactoryCard }, { rememberFactoryControl }] = await Promise.all([import('./paper-factory'), import('./paper-factory-controls')]);
       return refreshPaperFactoryCard({ channel: deps.channel, chatId, scope, messageId: deps.evt.messageId,
         configPath: deps.controls.configPath, profile: deps.controls.profile, agentKind: deps.controls.profileConfig.agentKind,
         readWorkspace: () => deps.workspaces.cwdFor(scope) ?? deps.controls.profileConfig.workspaces.default,
+        operator: operatorId, formValue,
+        ...(['ticket','screen','operation'].some(key => Object.hasOwn(payload,key))
+          ? { action: { ticket: payload.ticket, screen: payload.screen, operation: payload.operation } } : {}),
+        enqueue: (content, verify) => {
+          if (deps.activeRuns.get(scope) || deps.activeRuns.getSide(scope) ||
+              deps.pending.snapshot(scope).some(entry => entry.blocked || entry.queued || entry.deferred)) return false;
+          const message: NormalizedMessage = { ...makeFakeMsg(deps.evt, threadId), chatType: mode === 'p2p' ? 'p2p' : 'group',
+            rawContentType: 'card_action', content };
+          rememberFactoryControl(message, async () => {
+            const access = mode === 'p2p' ? canUseDm(deps.controls.profileConfig, deps.controls, operatorId)
+              : canUseGroup(deps.controls.profileConfig, deps.controls, chatId, operatorId);
+            return access.ok && canRunAdminCommand(deps.controls.profileConfig, deps.controls, operatorId).ok && await verify();
+          });
+          deps.pending.push(scope, message);
+          return true;
+        },
         admin: canRunAdminCommand(deps.controls.profileConfig, deps.controls, operatorId).ok });
     }
     if (cmd === 'live.input') {

@@ -7,7 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { factoryMcpLaunch, findPaperFactoryInstallation, resolvePaperFactoryWorkspace, runtimeEnvironment } from './paper-factory';
+import { factoryConversationId, factoryMcpLaunch, findPaperFactoryInstallation, resolvePaperFactoryWorkspace, runtimeEnvironment } from './paper-factory';
 
 export const FACTORY_MCP_NAME = 'arg_bridge_paper_factory';
 
@@ -15,6 +15,7 @@ interface FactoryMcpOptions {
   configPath: string;
   profile: string;
   workspace: string;
+  scope?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -27,6 +28,7 @@ export interface ManagedPaperFactoryMcp {
 
 export async function openManagedPaperFactoryMcp(input: FactoryMcpOptions): Promise<ManagedPaperFactoryMcp | undefined> {
   const { configPath, profile, workspace, env = process.env } = input;
+  const sessionId = input.scope ? factoryConversationId(profile, input.scope) : undefined;
   const installed = await findPaperFactoryInstallation(configPath, profile);
   if (installed?.scope !== 'shared' || !installed.installation.enabled) return undefined;
   const target = await resolvePaperFactoryWorkspace(configPath, profile, workspace);
@@ -89,13 +91,18 @@ export async function openManagedPaperFactoryMcp(input: FactoryMcpOptions): Prom
           (params.arguments?.workspacePath !== undefined && params.arguments.workspacePath !== selection.workspace)) {
         return factoryError('Paper Factory tool is restricted to the current session workspace');
       }
+      const guided = params.name === 'pf_workflow' && sessionId;
+      if (guided && params.arguments?.sessionId !== undefined && params.arguments.sessionId !== sessionId) {
+        return factoryError('Paper Factory workflow authorization is bound to the current Bridge conversation');
+      }
       try {
         if (!await currentWorkspace()) return factoryError('Paper Factory installation or workspace changed; reopen the connection');
         const client = await (connecting ??= connectFactory());
         const signal = AbortSignal.any([turn, controller.signal, context.signal]);
         if (!await currentWorkspace()) return factoryError('Paper Factory installation or workspace changed; reopen the connection');
         signal.throwIfAborted();
-        return await client.callTool(params, undefined, { signal, timeout: 90_000 });
+        return await client.callTool(guided ? { ...params, arguments: { ...params.arguments, sessionId } } : params,
+          undefined, { signal, timeout: 90_000 });
       } catch {
         return factoryError('Paper Factory call did not confirm a result. Inspect existing task handles before retrying.');
       }

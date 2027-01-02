@@ -116,15 +116,21 @@ export async function resolvePaperFactoryWorkspace(configPath: string, profile: 
   return { directory: found.directory, selection, dataDirectory: factoryRuntimeDirectory(dataRoot, selection) };
 }
 
-export async function paperFactorySessionGuide(configPath: string, profile: string, workspace: string): Promise<string | undefined> {
+export function factoryConversationId(profile: string, scope: string): string {
+  return 'bridge-' + createHash('sha256').update(profile).update('\0').update(scope).digest('hex').slice(0, 32);
+}
+
+export async function paperFactorySessionGuide(configPath: string, profile: string, workspace: string, scope?: string): Promise<string | undefined> {
   const shared = await readPaperFactoryInstallation(paperFactoryInstallDirectory(configPath));
   if (!shared?.enabled) return undefined;
   const active = await resolvePaperFactoryWorkspace(configPath, profile, workspace);
   if (!active?.selection.enabled) return undefined;
   return `[Bridge: Paper Factory is installed for this conversation's current workspace. ` +
     `When the user requests Factory, prefer the arg_bridge_paper_factory MCP tools if available. ` +
-    `Otherwise use the permitted local shell in the current workspace: send a JSON argument object such as {"action":"ar_status"} ` +
-    `to arg-bridge paper-factory call --profile ${JSON.stringify(profile)} --tool pf_orchestrate on stdin. ` +
+    `For research-tree controls use pf_workflow status when available. ar_init initializes the separate AutoResearch loop, not tree automation. ` +
+    (scope ? `Use sessionId ${factoryConversationId(profile, scope)} for this scope's pf_workflow requests, including shell fallback. ` : '') +
+    `Otherwise use the permitted local shell in the current workspace: send {"action":"status"} ` +
+    `to arg-bridge paper-factory call --profile ${JSON.stringify(profile)} --tool pf_workflow on stdin (older Factory: pf_orchestrate with ar_status). ` +
     `Use a persistent workspace-bound MCP connection for collaboration and asynchronous dispatch. ` +
     `Never switch workspaces, change approvals, start research, or send material to a collaborator without user authorization.]`;
 }
@@ -318,10 +324,10 @@ export function factoryMcpEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   return { ...runtimeEnvironment(env), HOME: env.HOME, USERPROFILE: env.USERPROFILE, SSH_AUTH_SOCK: env.SSH_AUTH_SOCK };
 }
 
-export async function factoryDashboard(directory: string, selection: PaperFactorySelection, workspace?: string, timeout = 4000): Promise<unknown> {
+export async function factoryDashboard(directory: string, selection: PaperFactorySelection, workspace?: string, timeout = 4000, sessionId?: string): Promise<unknown> {
   if (!selection.enabled || !workspace || relative(await realpath(workspace), selection.workspace)) throw new Error('Workspace is not enabled for Paper Factory');
   const entry = await factoryEntry(directory, selection, dashboardFile, process.env);
-  const result = await execute(selection.node, [entry, selection.workspace], {
+  const result = await execute(selection.node, [entry, selection.workspace, ...(sessionId ? [sessionId] : [])], {
     cwd: dirname(entry), env: runtimeEnvironment(), timeout, maxBuffer: 8192, windowsHide: true,
   });
   return JSON.parse(result.stdout) as unknown;

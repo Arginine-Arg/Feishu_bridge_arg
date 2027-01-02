@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LarkChannel } from '@larksuite/channel';
@@ -365,6 +365,103 @@ describe('optional Paper Factory', () => {
     await disablePaperFactory(fixture.directory);
     expect(await refreshPaperFactoryCard(request)).toHaveProperty('toast.content', expect.stringContaining('停用'));
     expect(fixture.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the tree separately and accepts budget confirmation only once in the issuing topic and workspace', async () => {
+    const fixture = await setup('dsh');
+    const checkout = join(fixture.directory, 'checkouts', revision);
+    const guide = { schema:'paper-factory.research-controls.v1', revision:2, initialized:true, mode:'manual', methodReady:false,
+      next:'method_initialize', authorization:'missing', execution:'not-started', remaining:0, requiresIdeaDirectory:false,
+      canStart:true, canDraft:true, title:'PRIVATE_IDEA' };
+    await fakeCheckout(checkout, { ...workflow, guide });
+    await writeFile(join(fixture.directory, 'selection.json'), JSON.stringify({ protocol:1, enabled:true, revision,
+      version:'1.0.0', workspace:fixture.root, node:await realpath(process.execPath) }));
+    const enqueue = vi.fn((_prompt: string, _verify: () => Promise<boolean>) => true);
+    const request = { ...fixture.request, operator:'ou_owner', messageId:'om_reply', enqueue };
+    expect(await maybeSendPaperFactoryCard(request)).toBe(true);
+    const content = fixture.send.mock.calls[0]?.[1].card;
+    expect(JSON.stringify(content)).toContain('尚未设置自动执行授权');
+    expect(JSON.stringify(content)).toContain('起草并归档首份 Method');
+    expect(JSON.stringify(content)).not.toMatch(/PRIVATE_|127\.0\.0\.1/u);
+    const methodIntent = content.body.elements.find((element: { text?: { content: string } }) => element.text?.content === '归档 Method').behaviors[0].value;
+    const method = await refreshPaperFactoryCard({ ...request, action:methodIntent });
+    const methodForm = (method.card as { data: typeof content }).data.body.elements.find((element: { name?: string }) => element.name === 'factory_method');
+    expect(methodForm.elements[0]).toMatchObject({ name:'markdown', input_type:'multiline_text', max_length:1000, required:true });
+    const archive = methodForm.elements.at(-1).behaviors[0].value;
+    expect(await refreshPaperFactoryCard({ ...request, action:archive, formValue:{ markdown:'X'.repeat(1001) } })).toHaveProperty('toast');
+    expect(enqueue).not.toHaveBeenCalled();
+    const overview = (await refreshPaperFactoryCard(request)).card as { data: typeof content };
+    const intent = overview.data.body.elements.find((element: { text?: { content: string } }) => element.text?.content === '检查执行授权').behaviors[0].value;
+    expect(await refreshPaperFactoryCard({ ...request, operator:'ou_other', action:intent })).not.toHaveProperty('card');
+    const form = await refreshPaperFactoryCard({ ...request, action:intent });
+    expect(enqueue).not.toHaveBeenCalled();
+    const panel = (form.card as { data: typeof content }).data;
+    const submit = panel.body.elements.find((element: { name?: string }) => element.name === 'factory_budget').elements.at(-1).behaviors[0].value;
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, scope:'oc_test:another', formValue:{ minutes:'10',steps:'2' } })).not.toHaveProperty('card');
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ minutes:'10000',steps:'2' } })).toHaveProperty('toast.content',expect.stringContaining('预算'));
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ minutes:'10',steps:'2',workspacePath:'/PRIVATE_PATH' } })).not.toHaveProperty('card');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ minutes:'10',steps:'2' } })).toHaveProperty('toast.type','success');
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue.mock.calls[0]?.[0]).toContain('"action":"start_auto"');
+    expect(enqueue.mock.calls[0]?.[0]).toContain('"expectedRevision":2');
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ minutes:'10',steps:'2' } })).not.toHaveProperty('card');
+    expect(enqueue).toHaveBeenCalledOnce();
+    const verify = enqueue.mock.calls[0]![1];
+    await expect(verify()).resolves.toBe(true);
+    await fakeCheckout(checkout, { ...workflow, guide:{ ...guide, revision:3 } });
+    await expect(verify()).resolves.toBe(false);
+  });
+
+  it.skipIf(!process.env.ARG_BRIDGE_GUIDED_FACTORY)('sends a scoped Feishu confirmation through the actual Factory MCP and reads back the tree', async () => {
+    const source = process.env.ARG_BRIDGE_GUIDED_FACTORY!;
+    const fixture = await setup();
+    const shared = paperFactoryInstallDirectory(fixture.configPath);
+    const checkout = join(shared, 'checkouts', revision);
+    await mkdir(checkout, { recursive: true });
+    for (const file of ['src', 'templates', 'bridge-api.json', 'package.json']) await cp(join(source, file), join(checkout, file), { recursive: true });
+    await writeFile(join(shared, 'selection.json'), JSON.stringify({ protocol:1, enabled:true, revision, version:'1.0.0', node:await realpath(process.execPath) }));
+    const request = { ...fixture.request, operator:'ou_author', messageId:'om_reply' };
+    expect(await maybeSendPaperFactoryCard(request)).toBe(true);
+    const card = fixture.send.mock.calls[0]?.[1].card;
+    const navigation = card.body.elements.find((element: { text?: { content: string } }) => element.text?.content === '导入 Idea').behaviors[0].value;
+    const form = await refreshPaperFactoryCard({ ...request, action:navigation });
+    const submit = (form.card as { data: typeof card }).data.body.elements.find((element: { name?: string }) => element.name === 'factory_idea').elements.at(-1).behaviors[0].value;
+    const enqueue = vi.fn((_prompt: string) => true);
+    expect(await refreshPaperFactoryCard({ ...request, action:submit, formValue:{ title:'组合测试', note:'PRIVATE_FIXTURE note' }, enqueue })).toHaveProperty('toast.type','success');
+    const confirmed = enqueue.mock.calls[0]![0];
+    const payload = JSON.parse(confirmed.match(/使用给定参数：(\{.*\})。表单/u)![1]!);
+    const relay = await openManagedPaperFactoryMcp({ configPath:fixture.configPath, profile:fixture.profile, workspace:fixture.root, scope:request.scope });
+    const client = new Client({ name:'operator-test', version:'1' });
+    const active = new AbortController();
+    const finish = relay!.allowTurn(active.signal);
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(relay!.descriptor.url), {
+        requestInit: { headers:Object.fromEntries(relay!.descriptor.headers.map(({ name,value }) => [name,value])) },
+      }));
+      const result = await client.callTool({ name:'pf_workflow', arguments:payload });
+      expect(result).toMatchObject({ structuredContent:{ view:{ mode:'manual', next:'method_initialize', authorization:'missing' } } });
+      const refreshed = await refreshPaperFactoryCard(request);
+      expect(JSON.stringify(refreshed)).toContain('起草并归档首份 Method');
+      expect(JSON.stringify(refreshed)).not.toContain('PRIVATE_FIXTURE');
+      const budget = (refreshed.card as { data: typeof card }).data.body.elements
+        .find((element: { text?: { content: string } }) => element.text?.content === '检查执行授权').behaviors[0].value;
+      const authorize = await refreshPaperFactoryCard({ ...request, action:budget });
+      const start = (authorize.card as { data: typeof card }).data.body.elements
+        .find((element: { name?: string }) => element.name === 'factory_budget').elements.at(-1).behaviors[0].value;
+      expect(await refreshPaperFactoryCard({ ...request, action:start, formValue:{ minutes:'12',steps:'3' }, enqueue })).toHaveProperty('toast.type','success');
+      const grant = JSON.parse(enqueue.mock.calls[1]![0].match(/使用给定参数：(\{.*\})。表单/u)![1]!);
+      expect(await client.callTool({ name:'pf_workflow', arguments:grant })).toMatchObject({ structuredContent:{ view:{
+        mode:'auto', authorization:'valid', execution:'ready', next:'method_initialize', remaining:3,
+      } } });
+      expect(await client.callTool({ name:'pf_workflow', arguments:{ action:'status' } })).toMatchObject({ structuredContent:{ view:{ authorization:'valid' } } });
+      expect(await client.callTool({ name:'pf_workflow', arguments:{ action:'status', sessionId:'another-owner' } })).toMatchObject({ isError:true });
+      expect(JSON.stringify(await refreshPaperFactoryCard(request))).toContain('等待主会话推进');
+    } finally {
+      finish();
+      await client.close();
+      await relay!.close();
+    }
   });
 
   it('does not resend a second message after an unknown card delivery result', async () => {

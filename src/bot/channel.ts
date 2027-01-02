@@ -99,6 +99,7 @@ import { recordRunSessionEvent, startRunFlow } from './run-flow';
 import { commandSessionCatalogIdentity } from './session-catalog-identity';
 import { startKeepalive } from './keepalive';
 import { PendingQueue } from './pending-queue';
+import { factoryControlCheck } from '../card/paper-factory-controls';
 import { sendStructuredCard } from '../card/structured-interaction';
 import { ProcessPool } from './process-pool';
 import { fetchQuotedContext, fetchTopicContext, type QuotedContext } from './quote';
@@ -461,7 +462,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         // a debounced batch there turns separate IM messages into one multiline
         // paste. Keep every live-mode message as its own terminal turn while
         // preserving their FIFO order.
-        const runBatches = splitNativeLiveBatches(
+        const runBatches = batch.some(factoryControlCheck) ? batch.map(message => [message]) : splitNativeLiveBatches(
           batch,
           getAgentSessionMode(controls.cfg) === 'live',
         );
@@ -473,6 +474,13 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           });
         }
         for (const runBatch of runBatches) {
+          const verifyFactoryControl = factoryControlCheck(runBatch[0]!);
+          if (verifyFactoryControl && !await verifyFactoryControl().catch(() => false)) {
+            await channel.send(firstMsg.chatId, { markdown: 'Factory 操作已失效（研究状态、工作区或会话权限已变化），未执行。请重新打开看板。' }, {
+              replyTo: runBatch[0]!.messageId, ...(mode === 'topic' && firstMsg.threadId ? { replyInThread: true } : {}),
+            });
+            continue;
+          }
           const runInputMode = liveInputModeForMessage(runBatch[0]!);
           const runStopGenerationTarget =
             runInputMode === 'side' || runInputMode === 'side-exit' ? 'side' : 'main';
@@ -1265,6 +1273,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       sendOptions: { replyTo: msg.messageId, ...(chatMode === 'topic' && threadId ? { replyInThread: true } : {}) },
       configPath: controls.configPath, profile: controls.profile, agentKind: controls.profileConfig.agentKind,
       readWorkspace: () => workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default,
+      operator: msg.senderId,
       admin: canRunAdminCommand(controls.profileConfig, controls, msg.senderId).ok })) return;
   }
 
