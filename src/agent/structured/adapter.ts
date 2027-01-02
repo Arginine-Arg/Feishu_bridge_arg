@@ -2781,7 +2781,7 @@ export class StructuredAdapter implements AgentAdapter {
           prompt: target instanceof RemoteDshPaneSession && writeAuthorization ? `arg-bridge-write --workspace "${writeAuthorization.workspace}" --task ${prompt}` : prompt,
           ...(!side && !options.liveInputMode && options.cwd && (this.id === 'codex' || this.id === 'dsh') &&
             this.options.configFile && this.options.profile ? {
-              paperFactoryGuide: await paperFactorySessionGuide(this.options.configFile, this.options.profile, options.cwd).catch(() => undefined),
+              paperFactoryGuide: await paperFactorySessionGuide(this.options.configFile, this.options.profile, options.cwd, options.scopeId).catch(() => undefined),
             } : {}),
           ...(!side && !options.liveInputMode && target instanceof CodexStructuredSession && options.cwd ? {
             rsiDraftGuide: await projectRsiDraftGuide(options.cwd, await this.currentRsiConfig(), {
@@ -3407,7 +3407,7 @@ export class StructuredAdapter implements AgentAdapter {
         const brokerConfig = brokerState.enabled
           ? brokerCodexThreadConfig(brokerState.config)
           : undefined;
-        factory = !options.liveInputMode && options.sandbox === 'danger-full-access' ? await this.openPaperFactoryMcp(cwd) : undefined;
+        factory = !options.liveInputMode && options.sandbox === 'danger-full-access' ? await this.openPaperFactoryMcp(cwd, scope) : undefined;
         const common = {
           cwd,
           ...(!saved && options.model ? { model: options.model } : {}),
@@ -3540,7 +3540,7 @@ export class StructuredAdapter implements AgentAdapter {
         sandbox: this.options.sandbox,
         sandboxStateDir: directory,
         loadSandboxPath: async () => (await this.currentSubagentsConfig()).sandboxPath,
-        factoryMcp: () => this.openPaperFactoryMcp(cwd),
+        factoryMcp: () => this.openPaperFactoryMcp(cwd, scope),
         sessionId: state?.id === '' ? undefined : options.sessionId ?? saved?.id,
         onSessionId: async id => {
           const history = state?.history ?? (saved ? [{ id: saved.id, updatedAt: 0 }] : []);
@@ -3605,13 +3605,13 @@ export class StructuredAdapter implements AgentAdapter {
       log.info('agent', 'provider-recovery-attached', { scope, thread: id });
     } catch (error) { await observer?.close(); rpc.close(); throw error; }
   }
-  private async openPaperFactoryMcp(cwd: string): Promise<ManagedPaperFactoryMcp | undefined> {
+  private async openPaperFactoryMcp(cwd: string, scope: string): Promise<ManagedPaperFactoryMcp | undefined> {
     const { configFile, profile } = this.options;
     if (!configFile || !profile) return undefined;
     try {
       if (!(await readPaperFactoryInstallation(paperFactoryInstallDirectory(configFile)))?.enabled) return undefined;
       const { openManagedPaperFactoryMcp } = await import('../../integrations/paper-factory-mcp');
-      return await openManagedPaperFactoryMcp({ configPath: configFile, profile, workspace: cwd, env: this.options.env });
+      return await openManagedPaperFactoryMcp({ configPath: configFile, profile, workspace: cwd, scope, env: this.options.env });
     } catch {
       log.warn('agent', 'paper-factory-mcp-unavailable');
       return undefined;

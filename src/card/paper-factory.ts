@@ -1,7 +1,9 @@
 import type { CardActionResponse, LarkChannel, SendOptions } from '@larksuite/channel';
+import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { log } from '../core/logger';
-import { factoryDashboard, findPaperFactoryInstallation, resolvePaperFactoryWorkspace, supportsPaperFactory } from '../integrations/paper-factory';
+import { factoryConversationId, factoryDashboard, findPaperFactoryInstallation, resolvePaperFactoryWorkspace, supportsPaperFactory } from '../integrations/paper-factory';
+import { allowedScreen, controlSummary, factoryTurn, renderControlElements, researchControls, type FactoryScreen } from './paper-factory-controls';
 
 const stageLabels = {
   DESIGN_METHOD: '方法设计',
@@ -17,6 +19,7 @@ const stageOrder = Object.keys(stageLabels) as Stage[];
 const cardLifetimeMs = 60 * 60_000;
 interface CardBinding {
   scope: string; chatId: string; profile: string; key: string; expiresAt: number; refreshing?: boolean;
+  owner?: string; screen: FactoryScreen; ticket: string; revision?: number;
 }
 const cards = new WeakMap<LarkChannel, Map<string, CardBinding>>();
 
@@ -82,13 +85,16 @@ export function renderPaperFactoryWorkflow(raw: unknown): string[] {
   return [view.headline, ...view.nodes.map(node => `${node.title} · ${node.state}`), ...view.details];
 }
 
-function renderCardProjection(raw: unknown) {
+function renderCardProjection(raw: unknown, { screen = 'overview', ticket, owner }: { screen?: FactoryScreen; ticket?: string; owner?: string } = {}) {
   const view = workflowContent(raw);
   const checked = `读取于 ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC · 快照`;
+  const guide = researchControls(raw);
   return {
     card: { schema: '2.0', config: { summary: { content: 'Paper Factory 科研流程' }, update_multi: true },
       header: { title: { tag: 'plain_text', content: 'Paper Factory · 科研流程' }, template: 'blue' },
       body: { elements: [
+        ...(guide ? ticket && owner ? renderControlElements(guide, screen, ticket) : [{ tag:'markdown', content:controlSummary(guide).join('\n') }] : []),
+        ...(guide ? [{ tag:'markdown', content:'**独立的 AutoResearch 六阶段回路**（进入阶段不等于运行作业）' }] : []),
         { tag: 'markdown', content: view.headline },
         ...[view.nodes.slice(0, 3), view.nodes.slice(3)].map(row => ({ tag: 'column_set', horizontal_spacing: 'small',
           columns: row.map(node => ({ tag: 'column', width: 'weighted', weight: 1,
@@ -97,7 +103,7 @@ function renderCardProjection(raw: unknown) {
         { tag: 'button', text: { tag: 'plain_text', content: '刷新状态' }, type: 'default',
           behaviors: [{ type: 'callback', value: { cmd: 'paper-factory' } }] },
       ] } },
-    markdown: ['**Paper Factory · 科研流程**', ...renderPaperFactoryWorkflow(raw), checked].join('\n'),
+    markdown: ['**Paper Factory · 科研流程**', ...(guide ? controlSummary(guide) : []), ...renderPaperFactoryWorkflow(raw), checked].join('\n'),
   };
 }
 
@@ -111,6 +117,7 @@ interface PanelRequest {
   workspace?: string;
   readWorkspace?: () => string | undefined;
   admin: boolean;
+  operator?: string;
 }
 
 async function panelWorkspace(input: PanelRequest) {
@@ -137,8 +144,11 @@ export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOpti
     return true;
   }
   const target = await panelWorkspace(input).catch(() => undefined);
-  const panel = target && await factoryDashboard(target.directory, target.selection, target.selection.workspace)
-    .then(renderCardProjection).catch(() => undefined);
+  const ticket = randomUUID();
+  const raw = target && await factoryDashboard(target.directory, target.selection, target.selection.workspace, 4000,
+    factoryConversationId(input.profile, input.scope)).catch(() => undefined);
+  let panel: ReturnType<typeof renderCardProjection> | undefined;
+  try { if (raw) panel = renderCardProjection(raw, { ticket, owner: input.operator }); } catch { panel = undefined; }
   if (!target || !panel) {
     if (!target || await samePanelWorkspace(input, target.key)) await channel.send(chatId,
       { markdown: '当前工作区无法使用 Factory，或已安装的看板入口不可用。请用 /status 核对工作目录。' }, sendOptions);
@@ -151,7 +161,8 @@ export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOpti
     for (const [id, entry] of index) if (entry.expiresAt <= Date.now()) index.delete(id);
     const oldest = index.keys().next().value;
     if (index.size >= 100 && oldest !== undefined) index.delete(oldest);
-    if (messageId) index.set(messageId, { chatId, scope: input.scope, profile: input.profile, key: target.key,
+    if (messageId) index.set(messageId, { chatId, scope: input.scope, profile: input.profile, key: target.key, owner: input.operator,
+      ticket, screen: 'overview', revision: researchControls(raw)?.revision,
       expiresAt: Date.now() + cardLifetimeMs });
     cards.set(channel, index);
   } catch (error) {
@@ -163,7 +174,12 @@ export async function maybeSendPaperFactoryCard(input: PanelRequest & { sendOpti
   return true;
 }
 
-export async function refreshPaperFactoryCard(input: PanelRequest & { messageId: string }): Promise<CardActionResponse> {
+export async function refreshPaperFactoryCard(input: PanelRequest & {
+  messageId: string;
+  action?: { ticket: unknown; screen: unknown; operation: unknown };
+  formValue?: Record<string, unknown>;
+  enqueue?: (prompt: string, verify: () => Promise<boolean>) => boolean;
+}): Promise<CardActionResponse> {
   const toast = (content: string) => ({ toast: { type: 'info', content } });
   if (!input.admin) return toast('Paper Factory 看板仅管理员可刷新。');
   if (!supportsPaperFactory(input.agentKind)) return toast('此 Harness 不支持 Factory 看板。');
@@ -171,13 +187,49 @@ export async function refreshPaperFactoryCard(input: PanelRequest & { messageId:
   if (!entry || entry.expiresAt <= Date.now() || entry.profile !== input.profile || entry.chatId !== input.chatId || entry.scope !== input.scope) {
     return toast('看板已失效，请在原会话重新发送 /paper-factory。');
   }
+  const action = input.action;
+  if (action && (!entry.owner || entry.owner !== input.operator || action.ticket !== entry.ticket)) {
+    return toast('操作已失效或不属于你，请重新打开工作台。');
+  }
   if (entry.refreshing) return toast('正在刷新此看板。');
   entry.refreshing = true;
   try {
     const target = await panelWorkspace(input).catch(() => undefined);
     if (!target || target.key !== entry.key) return toast('此工作区的 Factory 看板已停用或切换，请重新打开。');
-    const panel = renderCardProjection(await factoryDashboard(target.directory, target.selection, target.selection.workspace, 1500));
+    const sessionId = factoryConversationId(input.profile, input.scope);
+    const raw = await factoryDashboard(target.directory, target.selection, target.selection.workspace, 1500, sessionId);
     if (!await samePanelWorkspace(input, entry.key)) return toast('此工作区的 Factory 看板已停用或切换，请重新打开。');
+    const guide = researchControls(raw);
+    if (action?.operation !== undefined) {
+      if (!guide || typeof action.operation !== 'string' || action.screen !== undefined || guide.revision !== entry.revision) {
+        return toast('执行条件已变更，请刷新后再确认。');
+      }
+      const { operation } = action;
+      const screenOnSubmit = entry.screen;
+      let prompt: string | undefined;
+      try { prompt = factoryTurn(guide, screenOnSubmit, operation, input.formValue, target.selection.workspace, sessionId); }
+      catch { return toast('请检查表单必填项和预算范围。'); }
+      if (!prompt) return toast('当前步骤不允许此操作，请刷新。');
+      if (!input.enqueue?.(prompt, async () => {
+        if (entry.expiresAt <= Date.now() || !await samePanelWorkspace(input, entry.key)) return false;
+        const latest = researchControls(await factoryDashboard(target.directory, target.selection, target.selection.workspace, 1500, sessionId));
+        return Boolean(latest && latest.revision === guide.revision && factoryTurn(latest, screenOnSubmit, operation, input.formValue,
+          target.selection.workspace, sessionId)) && await samePanelWorkspace(input, entry.key);
+      })) {
+        return toast('当前会话仍忙或不可运行；没有提交此操作。');
+      }
+      entry.ticket = randomUUID();
+      entry.screen = 'overview';
+      return { toast: { type: 'success', content: '已交给当前主会话。以工具执行和刷新结果为准。' } };
+    }
+    const screen = action?.screen ?? 'overview';
+    if (typeof screen !== 'string' || !['overview','idea','method','budget'].includes(screen) ||
+        (screen !== 'overview' && (!guide || !allowedScreen(guide, screen as FactoryScreen)))) return toast('当前步骤不可用，请刷新。');
+    const ticket = randomUUID();
+    const panel = renderCardProjection(raw, { screen: screen as FactoryScreen, ticket, owner: entry.owner });
+    entry.ticket = ticket;
+    entry.screen = screen as FactoryScreen;
+    entry.revision = guide?.revision;
     return { card: { type: 'raw', data: panel.card } };
   } catch {
     return toast('未能读取此会话绑定的流程。看板保留上次快照。');
